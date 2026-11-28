@@ -136,6 +136,21 @@ def build_server(
     resolved = config or MCPConfig.from_env()
     owned = client or ArtDaemonClient(resolved)
     server = MCPServer(SERVER_NAME)
+    _register_image_tools(server, owned, resolved)
+    _register_status_tools(server, owned, resolved)
+    _register_video_tools(server, resolved)
+    return server
+
+
+def _register_image_tools(server, owned, resolved) -> None:
+    """Register the image generation tools for one MCP server."""
+    _register_single_image_tool(server, owned, resolved)
+    _register_batch_image_tool(server, owned, resolved)
+    _register_background_tool(server, owned, resolved)
+
+
+def _register_single_image_tool(server, owned, resolved) -> None:
+    """Register the single-prompt image generation tool."""
 
     @server.tool(structured_output=False)
     def generate_image(
@@ -179,6 +194,10 @@ def build_server(
         )
         return _to_content_list(run_generation(owned, resolved, payload))
 
+
+def _register_batch_image_tool(server, owned, resolved) -> None:
+    """Register the multi-prompt image batch generation tool."""
+
     @server.tool(structured_output=False)
     def generate_image_batch(
         prompts: list[str],
@@ -219,6 +238,10 @@ def build_server(
             run_generation_batch(owned, resolved, payloads)
         )
 
+
+def _register_background_tool(server, owned, resolved) -> None:
+    """Register the background-removal tool for one MCP server."""
+
     @server.tool(structured_output=False)
     def remove_background(input_image_path: str) -> list[ContentBlock]:
         """Remove the background from one image and return its PNG.
@@ -230,6 +253,10 @@ def build_server(
         return _to_content_list(
             run_background_removal(owned, resolved, input_image_path)
         )
+
+
+def _register_status_tools(server, owned, resolved) -> None:
+    """Register the generation status/result/cancel tools."""
 
     @server.tool()
     def get_generation_status(job_id: str) -> dict[str, Any]:
@@ -256,6 +283,9 @@ def build_server(
             "registry": owned.list_registry_models(),
         }
 
+
+def _register_video_tools(server, resolved) -> None:
+    """Register the video generation tools for one MCP server."""
     video = VideoDaemonClient(resolved)
 
     @server.tool()
@@ -303,8 +333,6 @@ def build_server(
     def list_video_models() -> dict[str, Any]:
         """List LTX checkpoints and 720p VRAM estimates."""
         return {"models": video.list_models()}
-
-    return server
 
 
 def main() -> None:
