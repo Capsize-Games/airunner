@@ -870,6 +870,24 @@ class TTSGeneratorWorker(Worker):
 		if client is not None:
 			response = self._generate_via_daemon(message, model)
 
+		tts_req = self._build_local_tts_request(model_type, message)
+
+		if response is None and self.tts and tts_req and client is None:
+			response = self.tts.generate(tts_req)
+
+		if self.do_interrupt:
+			return
+
+		if response is not None:
+			if self._forward_gui_audio_response(response):
+				return
+			self.emit_signal(
+				SignalCode.TTS_GENERATOR_WORKER_ADD_TO_STREAM_SIGNAL,
+				{"message": response},
+			)
+
+	def _build_local_tts_request(self, model_type, message):
+		"""Build the local backend request for one model type, if any."""
 		tts_req: Optional[Type[TTSRequest]] = None
 		if model_type is TTSModel.OPENVOICE:
 			tts_req = OpenVoiceTTSRequest(
@@ -886,20 +904,7 @@ class TTSGeneratorWorker(Worker):
 				voice=self.espeak_settings.voice,
 				language=self.espeak_settings.language,
 			)
-
-		if response is None and self.tts and tts_req and client is None:
-			response = self.tts.generate(tts_req)
-
-		if self.do_interrupt:
-			return
-
-		if response is not None:
-			if self._forward_gui_audio_response(response):
-				return
-			self.emit_signal(
-				SignalCode.TTS_GENERATOR_WORKER_ADD_TO_STREAM_SIGNAL,
-				{"message": response},
-			)
+		return tts_req
 
 	def _generate_via_daemon(
 		self,
