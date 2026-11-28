@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Any, List, Optional, TypeVar
 
 from sqlalchemy.inspection import inspect
-from sqlalchemy.orm import Query, joinedload, subqueryload
+from sqlalchemy.orm import Query, subqueryload
 
 from airunner_common.settings import AIRUNNER_LOG_LEVEL
 from airunner_services.utils.application.get_logger import get_logger
@@ -34,6 +34,10 @@ SECRET_KEY_HINTS = (
 
 #: Default page size for unbounded list queries (N+1 guard).
 DEFAULT_LIST_LIMIT = 500
+
+#: Sentinel distinguishing "limit omitted" (apply DEFAULT_LIST_LIMIT)
+#: from an explicit ``limit=None`` (opt-in unbounded full read).
+_LIMIT_UNSET = object()
 
 #: Refuse single bulk deletes larger than this (row-cap guard).
 MAX_BULK_DELETE_ROWS = 1000
@@ -94,9 +98,13 @@ class RealBaseManager:
     def _bounded_limit(limit: Optional[int]) -> Optional[int]:
         """Return an effective row limit, or None for unbounded.
 
-        ``None`` preserves the historical unbounded behavior; an explicit
-        value is clamped into [1, DEFAULT_LIST_LIMIT * 10].
+        An omitted limit (``_LIMIT_UNSET``) defaults to
+        ``DEFAULT_LIST_LIMIT``; an explicit ``None`` opts into the
+        historical unbounded full read. An explicit value is clamped
+        into [1, DEFAULT_LIST_LIMIT * 10].
         """
+        if limit is _LIMIT_UNSET:
+            return DEFAULT_LIST_LIMIT
         if limit is None:
             return None
         try:
@@ -264,15 +272,16 @@ class RealBaseManager:
     def all(
         self,
         eager_load: Optional[List[str]] = None,
-        limit: Optional[int] = None,
+        limit: Optional[int] = _LIMIT_UNSET,  # type: ignore[assignment]
         offset: Optional[int] = None,
         order_clauses: Optional[List[Any]] = None,
     ) -> List[_T]:
-        """Return rows converted to dataclasses, with optional paging.
+        """Return rows converted to dataclasses, with paging.
 
-        Omitting ``limit`` intentionally preserves the legacy full-read
-        behavior for internal consumers. Public HTTP list routes must provide
-        their own bounded default and maximum.
+        An omitted ``limit`` defaults to ``DEFAULT_LIST_LIMIT``; pass an
+        explicit ``limit=None`` only for internal callers that truly need
+        the legacy unbounded full read. Public HTTP list routes must
+        provide their own bounded default and maximum.
         """
         with session_scope() as session:
             try:
@@ -291,12 +300,16 @@ class RealBaseManager:
         self,
         *positional: object,
         eager_load: Optional[List[str]] = None,
-        limit: Optional[int] = None,
+        limit: Optional[int] = _LIMIT_UNSET,  # type: ignore[assignment]
         offset: Optional[int] = None,
         order_clauses: Optional[List[Any]] = None,
         **kwargs,
     ) -> Optional[List[_T]]:
-        """Return equality matches; omitted limits preserve full internal reads."""
+        """Return equality matches with paging.
+
+        An omitted ``limit`` defaults to ``DEFAULT_LIST_LIMIT``; an
+        explicit ``limit=None`` opts into the unbounded full read.
+        """
         if positional:
             raise TypeError(
                 "filter_by() takes no positional filters; "
@@ -319,13 +332,18 @@ class RealBaseManager:
                 )
                 return None
 
-    def filter_first(self, *args) -> Optional[_T]:
+    def filter_first(
+        self,
+        *args,
+        eager_load: Optional[List[str]] = None,
+    ) -> Optional[_T]:
         """Return the first row matching arbitrary filters."""
         with session_scope() as session:
             try:
-                result = (
-                    session.query(self.cls).filter(*args).first()
+                query = self._apply_eager_load(
+                    session.query(self.cls).filter(*args), eager_load
                 )
+                result = query.first()
                 session.expunge_all()
                 return result.to_dataclass() if result else None
             except Exception as exc:
@@ -338,11 +356,15 @@ class RealBaseManager:
         self,
         *args,
         eager_load: Optional[List[str]] = None,
-        limit: Optional[int] = None,
+        limit: Optional[int] = _LIMIT_UNSET,  # type: ignore[assignment]
         offset: Optional[int] = None,
         order_clauses: Optional[List[Any]] = None,
     ) -> Optional[List[_T]]:
-        """Return arbitrary-filter matches with optional list controls."""
+        """Return arbitrary-filter matches with list controls.
+
+        An omitted ``limit`` defaults to ``DEFAULT_LIST_LIMIT``; an
+        explicit ``limit=None`` opts into the unbounded full read.
+        """
         with session_scope() as session:
             try:
                 query = session.query(self.cls).filter(*args)
@@ -366,22 +388,9 @@ class RealBaseManager:
         """Return the first row matching equality filters."""
         with session_scope() as session:
             try:
-                query = session.query(self.cls)
-                if eager_load:
-                    for relationship in eager_load:
-                        try:
-                            query = query.options(
-                                joinedload(
-                                    getattr(self.cls, relationship)
-                                )
-                            )
-                        except AttributeError:
-                            self.logger.warning(
-                                "Class %s does not have "
-                                "relationship %s",
-                                self.cls.__name__,
-                                relationship,
-                            )
+                query = self._apply_eager_load(
+                    session.query(self.cls), eager_load
+                )
                 result = query.filter_by(**kwargs).first()
                 session.expunge_all()
                 return result.to_dataclass() if result else None

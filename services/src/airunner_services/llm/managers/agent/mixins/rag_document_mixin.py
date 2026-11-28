@@ -29,7 +29,7 @@ class RAGDocumentMixin:
             List of DBDocument instances that need indexing
         """
         try:
-            all_docs = DBDocument.objects.all()
+            all_docs = DBDocument.objects.all(limit=None)
             unindexed = []
 
             for doc in all_docs:
@@ -69,7 +69,9 @@ class RAGDocumentMixin:
         """
         try:
             active_docs = DBDocument.objects.filter(
-                DBDocument.active == True, DBDocument.indexed == True
+                DBDocument.active == True,
+                DBDocument.indexed == True,
+                limit=None,
             )
             doc_ids = []
             for doc in active_docs:
@@ -89,7 +91,9 @@ class RAGDocumentMixin:
         """
         try:
             active_docs = DBDocument.objects.filter(
-                DBDocument.active == True, DBDocument.indexed == True
+                DBDocument.active == True,
+                DBDocument.indexed == True,
+                limit=None,
             )
             names = []
             for doc in active_docs:

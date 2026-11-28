@@ -767,7 +767,7 @@ class RAGIndexManagementMixin(RAGDeletionValidationMixin, RAGIndexLoadingMixin):
 
         try:
             migrated = 0
-            for document in DBDocument.objects.all():
+            for document in DBDocument.objects.all(limit=None):
                 if not os.path.exists(document.path):
                     continue
                 if self._index_single_document(document):

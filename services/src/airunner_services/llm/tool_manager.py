@@ -276,7 +276,9 @@ class ToolManager(
             from airunner_services.database.models.llm_tool import LLMTool
 
             custom_tools = []
-            enabled_tools = LLMTool.objects.filter_by(enabled=True) or []
+            enabled_tools = (
+                LLMTool.objects.filter_by(enabled=True, limit=None) or []
+            )
 
             for tool_record in enabled_tools:
                 try:
