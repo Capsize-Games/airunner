@@ -275,6 +275,15 @@ class RAGIndexManagementMixin:
         return pending_by_operation
 
     def _validate_deletion_operation(self, operation: dict[str, Any]) -> None:
+        records, directories = self._validate_deletion_header(operation)
+        self._validate_deletion_snapshot(operation.get("registry_before_b64"))
+        records_by_id = self._validate_deletion_records(records)
+        self._validate_deletion_directories(directories, records_by_id)
+
+    def _validate_deletion_header(
+        self, operation: dict[str, Any]
+    ) -> tuple[list, list]:
+        """Validate operation id/phase/shape and registry path."""
         operation_id = operation.get("operation_id")
         if not isinstance(operation_id, str) or not _HEX_UUID.fullmatch(operation_id):
             raise ValueError("deletion journal operation ID is invalid")
@@ -293,22 +302,29 @@ class RAGIndexManagementMixin:
         if os.path.abspath(str(operation.get("registry_path", ""))) != os.path.abspath(self.registry_path):
             raise ValueError("deletion journal registry path is invalid")
         _validate_generated_index_path(self.registry_path, (self.doc_indexes_dir,))
-        snapshot = operation.get("registry_before_b64")
-        if snapshot is not None:
-            if not isinstance(snapshot, str) or len(snapshot) > 8 * 1024 * 1024:
-                raise ValueError("deletion journal registry snapshot is invalid")
-            try:
-                decoded_snapshot = base64.b64decode(snapshot, validate=True)
-                parsed_snapshot = json.loads(decoded_snapshot)
-            except (ValueError, json.JSONDecodeError) as exc:
-                raise ValueError(
-                    "deletion journal registry snapshot is invalid"
-                ) from exc
-            if (
-                not isinstance(parsed_snapshot, dict)
-                or not isinstance(parsed_snapshot.get("documents"), dict)
-            ):
-                raise ValueError("deletion journal registry snapshot schema is invalid")
+        return records, directories
+
+    def _validate_deletion_snapshot(self, snapshot) -> None:
+        """Validate the optional pre-delete registry snapshot payload."""
+        if snapshot is None:
+            return
+        if not isinstance(snapshot, str) or len(snapshot) > 8 * 1024 * 1024:
+            raise ValueError("deletion journal registry snapshot is invalid")
+        try:
+            decoded_snapshot = base64.b64decode(snapshot, validate=True)
+            parsed_snapshot = json.loads(decoded_snapshot)
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                "deletion journal registry snapshot is invalid"
+            ) from exc
+        if (
+            not isinstance(parsed_snapshot, dict)
+            or not isinstance(parsed_snapshot.get("documents"), dict)
+        ):
+            raise ValueError("deletion journal registry snapshot schema is invalid")
+
+    def _validate_deletion_records(self, records: list) -> dict:
+        """Validate document records and return them keyed by record id."""
         records_by_id = {}
         for record in records:
             if not isinstance(record, dict):
@@ -329,6 +345,12 @@ class RAGIndexManagementMixin:
             ):
                 raise ValueError("deletion journal document identity is invalid")
             records_by_id[record_id] = (source_path, doc_id)
+        return records_by_id
+
+    def _validate_deletion_directories(
+        self, directories: list, records_by_id: dict
+    ) -> None:
+        """Validate one journal directory's staged/pending path pair."""
         for entry in directories:
             if not isinstance(entry, dict):
                 raise ValueError("deletion journal directory entry is invalid")
