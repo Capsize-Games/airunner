@@ -139,22 +139,8 @@ class HeadlessDownloadProgress:
 class ModelDownloadMixin:
     """Handle LLM model download requests for GUI and headless flows."""
 
-    def on_llm_model_download_required_signal(self, data: Dict) -> None:
-        """Start a model download through the headless or GUI flow."""
-        model_type = data.get("model_type", "llm")
-        if model_type == "embedding":
-            self.logger.debug(
-                "Ignoring embedding model download request - "
-                "handled by RAG system"
-            )
-            return
-
-        if self._download_dialog_showing:
-            self.logger.debug(
-                "Download dialog already showing, ignoring duplicate signal"
-            )
-            return
-
+    def _resolve_download_context(self, data: Dict, model_type):
+        """Resolve the download target, upgrading to GGUF when resolved."""
         model_path = data.get("model_path", "")
         model_name = data.get("model_name", "Unknown Model")
         repo_id = data.get("repo_id", "")
@@ -186,15 +172,47 @@ class ModelDownloadMixin:
 
         self._pending_convert_to_gguf = convert_to_gguf
 
-        is_gguf = model_type == "gguf" or gguf_filename is not None
-
         self.logger.info(
             "Model download required: %s at %s (GGUF: %s, convert_after: %s)",
             model_name,
             model_path,
-            is_gguf,
+            model_type == "gguf" or gguf_filename is not None,
             convert_to_gguf,
         )
+        return (
+            model_type,
+            model_name,
+            repo_id,
+            gguf_filename,
+            convert_to_gguf,
+        )
+
+    def on_llm_model_download_required_signal(self, data: Dict) -> None:
+        """Start a model download through the headless or GUI flow."""
+        model_type = data.get("model_type", "llm")
+        if model_type == "embedding":
+            self.logger.debug(
+                "Ignoring embedding model download request - "
+                "handled by RAG system"
+            )
+            return
+
+        if self._download_dialog_showing:
+            self.logger.debug(
+                "Download dialog already showing, ignoring duplicate signal"
+            )
+            return
+
+        model_path = data.get("model_path", "")
+        (
+            model_type,
+            model_name,
+            repo_id,
+            gguf_filename,
+            convert_to_gguf,
+        ) = self._resolve_download_context(data, model_type)
+
+        is_gguf = model_type == "gguf" or gguf_filename is not None
 
         if not repo_id:
             self.logger.error("No repo_id provided in download request")

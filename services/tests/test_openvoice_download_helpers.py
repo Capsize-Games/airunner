@@ -9,15 +9,16 @@ filtering, and the language dedup via the manager entry point.
 import os
 import sys
 import types
-from unittest.mock import MagicMock
 
-if "librosa" not in sys.modules:
-    try:
-        import librosa  # noqa: F401
-    except ImportError:
-        _librosa = types.ModuleType("librosa")
-        _librosa.load = lambda *args, **kwargs: ([0.0], 24000)
-        sys.modules["librosa"] = _librosa
+
+def _stub_package(name, **attrs):
+    module = types.ModuleType(name)
+    module.__path__ = []
+    for key, value in attrs.items():
+        setattr(module, key, value)
+    sys.modules[name] = module
+    return module
+
 
 if "lingua" not in sys.modules:
     try:
@@ -46,6 +47,14 @@ if "lingua" not in sys.modules:
         lingua.Language = _Language
         lingua.LanguageDetectorBuilder = _Builder
         sys.modules["lingua"] = lingua
+
+if "librosa" not in sys.modules:
+    try:
+        import librosa  # noqa: F401
+    except ImportError:
+        _librosa = types.ModuleType("librosa")
+        _librosa.load = lambda *args, **kwargs: ([0.0], 24000)
+        sys.modules["librosa"] = _librosa
 
 for _name in (
     "airunner_tts_vendor",
