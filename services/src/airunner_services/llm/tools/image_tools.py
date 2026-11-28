@@ -188,7 +188,29 @@ def generate_image(
         prompt, effective_second_prompt
     )
 
+    return _dispatch_image_generation(
+        api,
+        generator_name,
+        enhanced_prompt,
+        enhanced_second,
+        caps,
+        prompt,
+        width,
+        height,
+    )
 
+
+def _dispatch_image_generation(
+    api,
+    generator_name,
+    enhanced_prompt,
+    enhanced_second,
+    caps,
+    prompt,
+    width,
+    height,
+) -> str:
+    """Dispatch generation and build the tool result payload."""
     api.art.llm_image_generated(
         prompt=enhanced_prompt,
         second_prompt=enhanced_second,

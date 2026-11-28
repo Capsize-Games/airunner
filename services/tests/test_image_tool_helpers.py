@@ -8,6 +8,7 @@ second-prompt merging, and the safety gate mapping.
 
 import json
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 from airunner_services.llm.tools import image_tools
 
@@ -69,3 +70,47 @@ def test_safety_rejection_returns_json_when_denied(monkeypatch):
     payload = json.loads(out)
     assert payload["status"] == "rejected"
     assert payload["message"] == image_tools.GENERIC_REJECTION_MESSAGE
+
+
+def test_dispatch_builds_generating_payload():
+    import json
+
+    api = MagicMock()
+    api.art.llm_image_generated = MagicMock()
+    caps = SimpleNamespace(
+        supports_negative_prompt=True, supports_second_prompt=False
+    )
+    from airunner_services.llm.tools.image_tools import (
+        _dispatch_image_generation,
+    )
+
+    out = _dispatch_image_generation(
+        api, "gen", "enh", "", caps, "orig", 512, 512
+    )
+    payload = json.loads(out)
+    assert payload["status"] == "generating"
+    assert payload["generator"] == "gen"
+    assert payload["prompt"] == "enh"
+    assert payload["second_prompt"] is None
+    assert payload["original_prompt"] == "orig"
+    api.art.llm_image_generated.assert_called_once_with(
+        prompt="enh", second_prompt="", section="txt2img", width=512, height=512
+    )
+
+
+def test_dispatch_includes_second_prompt_when_supported():
+    import json
+
+    api = MagicMock()
+    caps = SimpleNamespace(
+        supports_negative_prompt=False, supports_second_prompt=True
+    )
+    from airunner_services.llm.tools.image_tools import (
+        _dispatch_image_generation,
+    )
+
+    out = _dispatch_image_generation(
+        api, "gen", "enh", "second", caps, "orig", 512, 512
+    )
+    payload = json.loads(out)
+    assert payload["second_prompt"] == "second"
