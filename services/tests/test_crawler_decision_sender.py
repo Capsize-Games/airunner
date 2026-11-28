@@ -17,6 +17,10 @@ from unittest.mock import MagicMock
 def _stub_package(name, **attrs):
     module = types.ModuleType(name)
     module.__path__ = []
+    # find_spec() requires a real __spec__ on stubbed modules.
+    import importlib.util
+
+    module.__spec__ = importlib.util.spec_from_loader(name, None, is_package=True)
     for key, value in attrs.items():
         setattr(module, key, value)
     sys.modules[name] = module
@@ -24,10 +28,15 @@ def _stub_package(name, **attrs):
 
 
 if "scrapy" not in sys.modules:
+
+    class _FakeRequest:
+        def __init__(self, url, callback=None, errback=None, dont_filter=False):
+            self.url = url
+
     _scrapy = _stub_package(
         "scrapy",
         Spider=object,
-        Request=object,
+        Request=_FakeRequest,
         http=types.SimpleNamespace(Response=object),
     )
     _stub_package("scrapy.crawler", CrawlerProcess=object)

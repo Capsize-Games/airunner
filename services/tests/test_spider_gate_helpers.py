@@ -15,6 +15,10 @@ import pytest
 def _stub_package(name, **attrs):
     module = types.ModuleType(name)
     module.__path__ = []
+    # find_spec() requires a real __spec__ on stubbed modules.
+    import importlib.util
+
+    module.__spec__ = importlib.util.spec_from_loader(name, None, is_package=True)
     for key, value in attrs.items():
         setattr(module, key, value)
     sys.modules[name] = module
