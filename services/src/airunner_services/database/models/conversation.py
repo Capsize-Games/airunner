@@ -107,65 +107,10 @@ class Conversation(BaseModel):
 		user: Optional[User] = None,
 	) -> Optional["Conversation"]:
 		"""Create one new conversation using current or fallback actors."""
-		prev_chatbot_id = None
-		prev_user_id = None
-		try:
-			with session_scope() as session:
-				row = (
-					session.query(cls.chatbot_id, cls.user_id)
-					.order_by(cls.id.desc())
-					.first()
-				)
-				if row:
-					prev_chatbot_id, prev_user_id = row
-		except Exception as exc:
-			logger.error(f"Error retrieving previous conversation: {exc}")
-
-		chatbot_id = None
-		chatbot_botname = None
-		if not chatbot:
-			chatbot = None
-			if prev_chatbot_id is not None:
-				try:
-					chatbot = Chatbot.objects.get(prev_chatbot_id)
-				except Exception as exc:
-					logger.error(
-						"Error retrieving chatbot from previous "
-						f"conversation: {exc}"
-					)
-					chatbot = None
-			if not chatbot:
-				try:
-					chatbot = Chatbot.objects.first()
-				except Exception as exc:
-					logger.error(f"Error retrieving first chatbot: {exc}")
-					chatbot = None
-			if not chatbot:
-				try:
-					unique_name = f"DefaultChatbot_{uuid.uuid4()}"
-					chatbot = Chatbot.objects.create(
-						name=unique_name,
-						botname="Computer",
-					)
-					Chatbot.make_current(chatbot.id)
-				except Exception as exc:
-					logger.error(f"Error creating default chatbot: {exc}")
-					chatbot = None
-			if not chatbot:
-				logger.error(
-					"All attempts to retrieve or create a Chatbot failed. "
-					"Using in-memory fallback Chatbot."
-				)
-				chatbot = Chatbot(name="Fallback", botname="Computer")
-			if not hasattr(chatbot, "id") or chatbot.id is None:
-				chatbot.id = 0
-			if not hasattr(chatbot, "botname") or chatbot.botname is None:
-				chatbot.botname = "Computer"
-			chatbot_id = chatbot.id
-			chatbot_botname = chatbot.botname
-		else:
-			chatbot_id = getattr(chatbot, "id", 0)
-			chatbot_botname = getattr(chatbot, "botname", "Computer")
+		prev_chatbot_id, prev_user_id = cls._previous_actor_ids()
+		chatbot = cls._resolve_chatbot(chatbot, prev_chatbot_id)
+		chatbot_id = getattr(chatbot, "id", 0)
+		chatbot_botname = getattr(chatbot, "botname", "Computer")
 		if chatbot_id is None:
 			logger.error(
 				"Failed to create or retrieve a valid Chatbot. "
@@ -173,27 +118,7 @@ class Conversation(BaseModel):
 			)
 			return None
 
-		if not user:
-			if prev_user_id:
-				try:
-					user = User.objects.get(prev_user_id)
-				except Exception as exc:
-					logger.error(
-						"Error retrieving user from previous conversation: "
-						f"{exc}"
-					)
-			if not user:
-				user = User.objects.first()
-			if not user:
-				user_dc = User.objects.create(username="User")
-				user_id = user_dc.id
-				user_username = user_dc.username
-			else:
-				user_id = user.id
-				user_username = user.username
-		else:
-			user_id = user.id
-			user_username = user.username
+		user_id, user_username = cls._resolve_user(user, prev_user_id)
 
 		conversation_dc = cls.objects.create(
 			timestamp=datetime.datetime.now(datetime.timezone.utc),
@@ -211,6 +136,88 @@ class Conversation(BaseModel):
 			except Exception:
 				pass
 		return conversation_dc
+
+	@classmethod
+	def _previous_actor_ids(cls):
+		"""Return the most recent conversation's chatbot and user ids."""
+		prev_chatbot_id = None
+		prev_user_id = None
+		try:
+			with session_scope() as session:
+				row = (
+					session.query(cls.chatbot_id, cls.user_id)
+					.order_by(cls.id.desc())
+					.first()
+				)
+				if row:
+					prev_chatbot_id, prev_user_id = row
+		except Exception as exc:
+			logger.error(f"Error retrieving previous conversation: {exc}")
+		return prev_chatbot_id, prev_user_id
+
+	@classmethod
+	def _resolve_chatbot(cls, chatbot, prev_chatbot_id):
+		"""Resolve one chatbot via previous, first, created, or in-memory."""
+		if chatbot:
+			return chatbot
+		chatbot = None
+		if prev_chatbot_id is not None:
+			try:
+				chatbot = Chatbot.objects.get(prev_chatbot_id)
+			except Exception as exc:
+				logger.error(
+					"Error retrieving chatbot from previous "
+					f"conversation: {exc}"
+				)
+				chatbot = None
+		if not chatbot:
+			try:
+				chatbot = Chatbot.objects.first()
+			except Exception as exc:
+				logger.error(f"Error retrieving first chatbot: {exc}")
+				chatbot = None
+		if not chatbot:
+			try:
+				unique_name = f"DefaultChatbot_{uuid.uuid4()}"
+				chatbot = Chatbot.objects.create(
+					name=unique_name,
+					botname="Computer",
+				)
+				Chatbot.make_current(chatbot.id)
+			except Exception as exc:
+				logger.error(f"Error creating default chatbot: {exc}")
+				chatbot = None
+		if not chatbot:
+			logger.error(
+				"All attempts to retrieve or create a Chatbot failed. "
+				"Using in-memory fallback Chatbot."
+			)
+			chatbot = Chatbot(name="Fallback", botname="Computer")
+		if not hasattr(chatbot, "id") or chatbot.id is None:
+			chatbot.id = 0
+		if not hasattr(chatbot, "botname") or chatbot.botname is None:
+			chatbot.botname = "Computer"
+		return chatbot
+
+	@classmethod
+	def _resolve_user(cls, user, prev_user_id):
+		"""Resolve one user via previous, first, or a newly created row."""
+		if user:
+			return user.id, user.username
+		if prev_user_id:
+			try:
+				user = User.objects.get(prev_user_id)
+			except Exception as exc:
+				logger.error(
+					"Error retrieving user from previous conversation: "
+					f"{exc}"
+				)
+		if not user:
+			user = User.objects.first()
+		if not user:
+			user_dc = User.objects.create(username="User")
+			return user_dc.id, user_dc.username
+		return user.id, user.username
 
 	@classmethod
 	def most_recent(cls) -> Optional["Conversation"]:
