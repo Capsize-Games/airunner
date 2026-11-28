@@ -230,48 +230,39 @@ class NextDiT(NextDiTTokenMixin, nn.Module):
         axes_lens = axes_lens or [1, 512, 512]
 
         self._set_core_hparams(
-            patch_size,
-            in_channels,
-            dim,
-            n_heads,
-            n_kv_heads,
-            time_scale,
-            pad_tokens_multiple,
-            z_image_modulation,
-            dtype,
+            patch_size, in_channels, dim, n_heads, n_kv_heads, time_scale,
+            pad_tokens_multiple, z_image_modulation, dtype,
         )
         self._init_embeddings(dim, cap_feat_dim, norm_eps, device, dtype)
-        self._init_refiners(
-            n_refiner_layers,
-            dim,
-            n_heads,
-            n_kv_heads,
-            multiple_of,
-            ffn_dim_multiplier,
-            norm_eps,
-            qk_norm,
-            z_image_modulation,
-            device,
-            dtype,
+        self._init_transformer_blocks(
+            n_layers, n_refiner_layers, dim, n_heads, n_kv_heads, multiple_of,
+            ffn_dim_multiplier, norm_eps, qk_norm, z_image_modulation,
+            patch_size, device, dtype,
         )
-        self._init_main_layers(
-            n_layers,
-            dim,
-            n_heads,
-            n_kv_heads,
-            multiple_of,
-            ffn_dim_multiplier,
-            norm_eps,
-            qk_norm,
-            z_image_modulation,
-            device,
-            dtype,
-        )
-
-        self._init_final_norm(dim, norm_eps, z_image_modulation, patch_size, device, dtype)
 
         self._init_padding_tokens(dim, device, dtype)
         self._init_rope(axes_dims, axes_lens, rope_theta, dim, n_heads)
+
+    def _init_transformer_blocks(
+        self, n_layers: int, n_refiner_layers: int, dim: int, n_heads: int,
+        n_kv_heads: Optional[int], multiple_of: int,
+        ffn_dim_multiplier: float, norm_eps: float, qk_norm: bool,
+        z_image_modulation: bool, patch_size: int, device, dtype,
+    ) -> None:
+        """Build refiner, main, and final transformer layers."""
+        self._init_refiners(
+            n_refiner_layers, dim, n_heads, n_kv_heads, multiple_of,
+            ffn_dim_multiplier, norm_eps, qk_norm, z_image_modulation,
+            device, dtype,
+        )
+        self._init_main_layers(
+            n_layers, dim, n_heads, n_kv_heads, multiple_of,
+            ffn_dim_multiplier, norm_eps, qk_norm, z_image_modulation,
+            device, dtype,
+        )
+        self._init_final_norm(
+            dim, norm_eps, z_image_modulation, patch_size, device, dtype,
+        )
 
     def _init_final_norm(
         self, dim: int, norm_eps: float, z_image_modulation: bool,
