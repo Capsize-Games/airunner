@@ -369,54 +369,53 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
             zip_url: For ZIP downloads, the direct URL to download
 
         """
-        resolved_version = version
-        resolved_pipeline_action = pipeline_action
-        if model_type == "art":
-            resolved_version, resolved_pipeline_action = self._resolve_art_download_context(
-                repo_id=repo_id,
-                version=version,
-                pipeline_action=pipeline_action,
+        resolved_version, resolved_pipeline_action = (
+            self._resolve_download_versions(
+                repo_id, model_type, version, pipeline_action
             )
-            if not resolved_version:
-                error = (
-                    f"Unable to resolve art model version for repo {repo_id}. "
-                    "Provide version/pipeline metadata when queueing the download."
-                )
-                self.logger.error(error)
-                self.emit_signal(self._failed_signal, {"error": error})
-                return
-
-            if not version:
-                self.logger.info(
-                    "Resolved art download context from repo_id=%s to version=%s pipeline_action=%s",
-                    repo_id,
-                    resolved_version,
-                    resolved_pipeline_action,
-                )
+        )
+        if model_type == "art" and not resolved_version:
+            error = (
+                f"Unable to resolve art model version for repo {repo_id}. "
+                "Provide version/pipeline metadata when queueing the download."
+            )
+            self.logger.error(error)
+            self.emit_signal(self._failed_signal, {"error": error})
+            return
 
         # Store model_type and pipeline_action immediately for use in completion signals
         self._current_model_type = model_type
         self._current_pipeline_action = resolved_pipeline_action or pipeline_action
-        
+
         self.logger.info(
             f"_download_model called with repo_id={repo_id}, model_type={model_type}, "
             f"output_dir={output_dir}, version={resolved_version}, pipeline_action={resolved_pipeline_action}, "
             f"missing_files={missing_files}, gguf_filename={gguf_filename}, zip_url={zip_url}"
         )
 
-        stt_model_spec = None
-        if model_type == "stt":
-            try:
-                stt_model_spec = get_whisper_cpp_model_spec(
-                    repo_id=repo_id,
-                    filenames=missing_files,
-                )
-            except UnsupportedWhisperModelError as error:
-                message = str(error)
-                self.logger.error("Refusing unsupported STT download: %s", message)
-                self.emit_signal(self._failed_signal, {"error": message})
-                return
+        stt_model_spec, completed = self._resolve_stt_download_spec(
+            model_type, repo_id, missing_files
+        )
+        if completed:
+            return
+        self._drive_download_model(
+            repo_id,
+            model_type,
+            output_dir,
+            gguf_filename,
+            zip_url,
+            stt_model_spec,
+            resolved_version,
+            resolved_pipeline_action,
+            missing_files,
+        )
 
+    def _drive_download_model(
+        self, repo_id, model_type, output_dir, gguf_filename, zip_url,
+        stt_model_spec, resolved_version, resolved_pipeline_action,
+        missing_files,
+    ) -> None:
+        """Run one non-special download to its terminal signal."""
         # Handle ZIP file downloads (OpenVoice checkpoints)
         if model_type == "openvoice_zip" and zip_url:
             self._download_and_extract_zip(zip_url, output_dir)
@@ -424,20 +423,9 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
 
         # Handle GGUF downloads specially - just download the single file
         if model_type == "gguf" and gguf_filename:
-            if not output_dir:
-                from airunner_services.llm.config.provider_config import (
-                    LLMProviderConfig,
-                )
-
-                output_dir = LLMProviderConfig.get_local_storage_path(
-                    AIRUNNER_BASE_PATH,
-                    "local",
-                    repo_id=repo_id,
-                    prefer_pre_quantized=True,
-                )
             self._download_gguf_model(
                 repo_id,
-                output_dir,
+                output_dir or self._default_gguf_output_dir(repo_id),
                 gguf_filename,
                 revision=self._resolve_bootstrap_revision(repo_id),
             )
@@ -446,7 +434,110 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
         # The pinned whisper.cpp artifact is public. Do not attach any saved
         # Hugging Face credential to this download request.
         api_key = "" if stt_model_spec else get_setting("huggingface/api_key", "")
+        output_dir, model_path = self._resolve_model_output_path(
+            model_type, repo_id, output_dir
+        )
+        self._prepare_model_download_state(repo_id, model_path)
+        files_to_download = self._select_and_collect_files(
+            repo_id,
+            model_type,
+            resolved_version,
+            resolved_pipeline_action,
+            missing_files,
+            model_path,
+            stt_model_spec,
+        )
+        if files_to_download is None:
+            return
+        self._begin_model_download_threads(
+            repo_id, api_key, files_to_download, model_path
+        )
 
+    def _select_and_collect_files(
+        self, repo_id, model_type, resolved_version,
+        resolved_pipeline_action, missing_files, model_path, stt_model_spec,
+    ):
+        """Select bootstrap files and collect entries; None aborts."""
+        (
+            missing_files,
+            full_bootstrap_data,
+            bootstrap_files,
+            failed,
+        ) = self._select_bootstrap_files(
+            model_type,
+            repo_id,
+            resolved_version,
+            resolved_pipeline_action,
+            missing_files,
+            model_path,
+            stt_model_spec,
+        )
+        if failed:
+            return None
+        if (
+            (model_type == "art" or model_type in ("stt", "tts_openvoice") or model_type == "rmbg")
+            and bootstrap_files
+        ):
+            return self._collect_bootstrap_files_to_download(
+                bootstrap_files, model_path, stt_model_spec, missing_files
+            )
+        return self._collect_api_files_to_download(
+            repo_id, model_type, model_path
+        )
+
+    def _resolve_download_versions(
+        self, repo_id, model_type, version, pipeline_action
+    ):
+        """Resolve art lookup keys, or pass through non-art inputs."""
+        if model_type != "art":
+            return version, pipeline_action
+        resolved_version, resolved_pipeline_action = (
+            self._resolve_art_download_context(
+                repo_id=repo_id,
+                version=version,
+                pipeline_action=pipeline_action,
+            )
+        )
+        if not version:
+            self.logger.info(
+                "Resolved art download context from repo_id=%s to version=%s pipeline_action=%s",
+                repo_id,
+                resolved_version,
+                resolved_pipeline_action,
+            )
+        return resolved_version, resolved_pipeline_action
+
+    def _resolve_stt_download_spec(self, model_type, repo_id, missing_files):
+        """Return (spec, completed); completed ends the download early."""
+        if model_type != "stt":
+            return None, False
+        try:
+            spec = get_whisper_cpp_model_spec(
+                repo_id=repo_id,
+                filenames=missing_files,
+            )
+        except UnsupportedWhisperModelError as error:
+            message = str(error)
+            self.logger.error("Refusing unsupported STT download: %s", message)
+            self.emit_signal(self._failed_signal, {"error": message})
+            return None, True
+        return spec, False
+
+    def _default_gguf_output_dir(self, repo_id: str) -> str:
+        """Resolve the local storage directory for one GGUF download."""
+        from airunner_services.llm.config.provider_config import (
+            LLMProviderConfig,
+        )
+
+        return LLMProviderConfig.get_local_storage_path(
+            AIRUNNER_BASE_PATH,
+            "local",
+            repo_id=repo_id,
+            prefer_pre_quantized=True,
+        )
+
+    def _resolve_model_output_path(self, model_type, repo_id, output_dir):
+        """Return (output_dir, model_path) for one model download."""
         if not output_dir:
             output_dir = os.path.join(MODELS_DIR, "text/models/llm/causallm")
 
@@ -465,7 +556,10 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
             self.logger.info(
                 f"Creating subdirectory for LLM model: {model_path}"
             )
+        return output_dir, model_path
 
+    def _prepare_model_download_state(self, repo_id, model_path) -> None:
+        """Initialize download state and emit the start log line."""
         # Initialize download state
         self.is_cancelled = False
         self._completed_files.clear()
@@ -486,59 +580,28 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
             {"message": f"Starting download: {repo_id}"},
         )
 
+    def _select_bootstrap_files(
+        self, model_type, repo_id, resolved_version,
+        resolved_pipeline_action, missing_files, model_path, stt_model_spec,
+    ):
+        """Filter explicit missing files or fall back to bootstrap data.
+
+        Returns (missing_files, full_bootstrap_data, bootstrap_files,
+        failed); failed ends the download with a signal already emitted.
+        """
         # Filter files to download
         # If specific missing_files list is provided, use ONLY those files
         # Otherwise, use the comprehensive bootstrap data
         is_art_model = model_type == "art"
         is_stt_tts_model = model_type in ("stt", "tts_openvoice")
         is_rmbg_model = model_type == "rmbg"
-        is_llm_model = model_type in ("llm", "gguf")
 
         # For art/stt/tts/rmbg models, use bootstrap data directly.
         # For LLM models, we still need API to discover model shards
         bootstrap_files = None
-        full_bootstrap_data = None  # Full bootstrap data for size lookups
-
-        # First, get the full bootstrap data based on model type
-        if is_art_model:
-            full_bootstrap_data = get_required_files_for_model(
-                "art",
-                resolved_version,
-                resolved_version,
-                resolved_pipeline_action,
-            )
-            if full_bootstrap_data:
-                self.logger.info(
-                    f"Found bootstrap data for {resolved_version} with {len(full_bootstrap_data)} files"
-                )
-        elif is_stt_tts_model:
-            # For STT/TTS models, get the list of required files from bootstrap data
-            full_bootstrap_data = get_required_files_for_model(
-                model_type, repo_id
-            )
-            if full_bootstrap_data:
-                self.logger.info(
-                    f"Found bootstrap data for {model_type}/{repo_id} with {len(full_bootstrap_data)} files"
-                )
-        elif is_rmbg_model:
-            full_bootstrap_data = get_required_files_for_model(
-                "rmbg", repo_id
-            )
-            if full_bootstrap_data:
-                self.logger.info(
-                    f"Found bootstrap data for rmbg/{repo_id} with {len(full_bootstrap_data)} files"
-                )
-        elif is_llm_model:
-            # For LLM models, get bootstrap data for file size validation
-            full_bootstrap_data = get_required_files_for_model("llm", repo_id)
-            if full_bootstrap_data:
-                self.logger.info(
-                    f"Found bootstrap data for llm/{repo_id} with {len(full_bootstrap_data)} files"
-                )
-            else:
-                self.logger.warning(
-                    f"No bootstrap data found for llm/{repo_id} - file sizes will be fetched from API"
-                )
+        full_bootstrap_data = self._bootstrap_for_model(
+            model_type, repo_id, resolved_version, resolved_pipeline_action
+        )
 
         if is_art_model and resolved_version == "Z-Image Turbo":
             missing_files = self._prune_zimage_missing_files(
@@ -552,220 +615,327 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
                 )
 
         if missing_files:
-            # Use the explicitly provided missing files list
-            # Look up expected sizes from bootstrap data
-            self.logger.info(
-                f"Using explicitly provided missing_files list ({len(missing_files)} files)"
+            bootstrap_files = self._bootstrap_from_missing_files(
+                missing_files, full_bootstrap_data, stt_model_spec
             )
-            bootstrap_files = {}
-            for f in missing_files:
-                # Get expected size from full bootstrap data if available
-                expected_size = 0
-                if stt_model_spec and f == stt_model_spec.filename:
-                    expected_size = stt_model_spec.size_bytes
-                elif full_bootstrap_data and isinstance(full_bootstrap_data, dict) and f in full_bootstrap_data:
-                    expected_size = full_bootstrap_data[f]
-                    self.logger.info(f"Missing file {f}: expected size {expected_size} (from bootstrap)")
-                else:
-                    self.logger.warning(f"Missing file {f}: no expected size found in bootstrap data")
-                bootstrap_files[f] = expected_size
-        elif is_art_model:
-            if bootstrap_files is None:
-                bootstrap_files = full_bootstrap_data
-
-            if bootstrap_files is None or len(bootstrap_files) == 0:
-                self.logger.error(
-                    f"No bootstrap data found for {model_type} (version={resolved_version}, pipeline_action={resolved_pipeline_action})! Cannot determine required files."
-                )
-                self.emit_signal(
-                    self._failed_signal,
-                    {
-                        "error": f"No bootstrap data found for {model_type} (version={resolved_version}, pipeline_action={resolved_pipeline_action})"
-                    },
-                )
-                return
-        elif is_stt_tts_model or is_rmbg_model:
+            return missing_files, full_bootstrap_data, bootstrap_files, False
+        if is_art_model:
+            bootstrap_files, failed = self._art_bootstrap_or_fail(
+                model_type, full_bootstrap_data,
+                resolved_version, resolved_pipeline_action,
+            )
+            return missing_files, full_bootstrap_data, bootstrap_files, failed
+        if is_stt_tts_model or is_rmbg_model:
             # For STT/TTS/RMBG models, bootstrap data is a list of filenames.
+            bootstrap_files, failed = self._stt_bootstrap_or_fail(
+                model_type, repo_id, full_bootstrap_data, stt_model_spec
+            )
+            return missing_files, full_bootstrap_data, bootstrap_files, failed
+        return missing_files, full_bootstrap_data, None, False
+
+    def _art_bootstrap_or_fail(self, model_type, full_bootstrap_data, resolved_version, resolved_pipeline_action):
+        """Return art bootstrap files, or (None, True) with a failure."""
+        bootstrap_files = full_bootstrap_data
+        if bootstrap_files is None or len(bootstrap_files) == 0:
+            self.logger.error(
+                f"No bootstrap data found for {model_type} (version={resolved_version}, pipeline_action={resolved_pipeline_action})! Cannot determine required files."
+            )
+            self.emit_signal(
+                self._failed_signal,
+                {
+                    "error": f"No bootstrap data found for {model_type} (version={resolved_version}, pipeline_action={resolved_pipeline_action})"
+                },
+            )
+            return None, True
+        return bootstrap_files, False
+
+    def _stt_bootstrap_or_fail(self, model_type, repo_id, full_bootstrap_data, stt_model_spec):
+        """Return stt/rmbg bootstrap files, or (None, True) with a failure."""
+        if full_bootstrap_data:
+            if stt_model_spec:
+                return {stt_model_spec.filename: stt_model_spec.size_bytes}, False
+            return {f: 0 for f in full_bootstrap_data}, False
+        self.logger.error(
+            f"No bootstrap data found for {model_type}/{repo_id}! Cannot determine required files."
+        )
+        self.emit_signal(
+            self._failed_signal,
+            {
+                "error": f"No bootstrap data found for {model_type}/{repo_id}"
+            },
+        )
+        return None, True
+
+    def _bootstrap_for_model(
+        self, model_type, repo_id, resolved_version, resolved_pipeline_action
+    ):
+        """Return bootstrap data for one model type, logging the outcome."""
+        is_art_model = model_type == "art"
+        is_stt_tts_model = model_type in ("stt", "tts_openvoice")
+        is_rmbg_model = model_type == "rmbg"
+        is_llm_model = model_type in ("llm", "gguf")
+
+        if is_art_model:
+            full_bootstrap_data = get_required_files_for_model(
+                "art",
+                resolved_version,
+                resolved_version,
+                resolved_pipeline_action,
+            )
             if full_bootstrap_data:
-                if stt_model_spec:
-                    bootstrap_files = {
-                        stt_model_spec.filename: stt_model_spec.size_bytes
-                    }
-                else:
-                    bootstrap_files = {f: 0 for f in full_bootstrap_data}
+                self.logger.info(
+                    f"Found bootstrap data for {resolved_version} with {len(full_bootstrap_data)} files"
+                )
+            return full_bootstrap_data
+        if is_stt_tts_model:
+            # For STT/TTS models, get the list of required files from bootstrap data
+            full_bootstrap_data = get_required_files_for_model(
+                model_type, repo_id
+            )
+            if full_bootstrap_data:
+                self.logger.info(
+                    f"Found bootstrap data for {model_type}/{repo_id} with {len(full_bootstrap_data)} files"
+                )
+            return full_bootstrap_data
+        if is_rmbg_model:
+            full_bootstrap_data = get_required_files_for_model(
+                "rmbg", repo_id
+            )
+            if full_bootstrap_data:
+                self.logger.info(
+                    f"Found bootstrap data for rmbg/{repo_id} with {len(full_bootstrap_data)} files"
+                )
+            return full_bootstrap_data
+        if is_llm_model:
+            # For LLM models, get bootstrap data for file size validation
+            full_bootstrap_data = get_required_files_for_model("llm", repo_id)
+            if full_bootstrap_data:
+                self.logger.info(
+                    f"Found bootstrap data for llm/{repo_id} with {len(full_bootstrap_data)} files"
+                )
             else:
-                self.logger.error(
-                    f"No bootstrap data found for {model_type}/{repo_id}! Cannot determine required files."
+                self.logger.warning(
+                    f"No bootstrap data found for llm/{repo_id} - file sizes will be fetched from API"
                 )
-                self.emit_signal(
-                    self._failed_signal,
-                    {
-                        "error": f"No bootstrap data found for {model_type}/{repo_id}"
-                    },
+            return full_bootstrap_data
+        return None
+
+    def _bootstrap_from_missing_files(
+        self, missing_files, full_bootstrap_data, stt_model_spec
+    ) -> dict:
+        """Build the bootstrap map from an explicit missing-files list."""
+        # Use the explicitly provided missing_files list
+        # Look up expected sizes from bootstrap data
+        self.logger.info(
+            f"Using explicitly provided missing_files list ({len(missing_files)} files)"
+        )
+        bootstrap_files = {}
+        for f in missing_files:
+            # Get expected size from full bootstrap data if available
+            expected_size = 0
+            if stt_model_spec and f == stt_model_spec.filename:
+                expected_size = stt_model_spec.size_bytes
+            elif full_bootstrap_data and isinstance(full_bootstrap_data, dict) and f in full_bootstrap_data:
+                expected_size = full_bootstrap_data[f]
+                self.logger.info(f"Missing file {f}: expected size {expected_size} (from bootstrap)")
+            else:
+                self.logger.warning(f"Missing file {f}: no expected size found in bootstrap data")
+            bootstrap_files[f] = expected_size
+        return bootstrap_files
+
+    def _collect_bootstrap_files_to_download(
+        self, bootstrap_files, model_path, stt_model_spec, missing_files
+    ) -> list:
+        """Select files to download from bootstrap data."""
+        files_to_download = []
+
+        for filename, expected_size in bootstrap_files.items():
+            # Check if file already exists and is complete
+            final_path = model_path / filename
+
+            if final_path.exists():
+                action = self._classify_existing_file(
+                    final_path, filename, expected_size, stt_model_spec
                 )
-                return
-
-        # For art/stt/tts/rmbg models with bootstrap data, skip the API call.
-        if (is_art_model or is_stt_tts_model or is_rmbg_model) and bootstrap_files:
-            files_to_download = []
-
-            for filename, expected_size in bootstrap_files.items():
-                # Check if file already exists and is complete
-                final_path = model_path / filename
-
-                if final_path.exists():
-                    actual_size = final_path.stat().st_size
-                    if stt_model_spec and filename == stt_model_spec.filename:
-                        if (
-                            actual_size == stt_model_spec.size_bytes
-                            and self._file_sha256(final_path)
-                            == stt_model_spec.sha256
-                        ):
-                            self.logger.debug(
-                                "Pinned STT model %s already matches its digest",
-                                filename,
-                            )
-                            continue
-                        # Preserve the existing user file until a complete,
-                        # digest-verified replacement can be atomically moved.
-                        self.logger.warning(
-                            "Existing STT model %s does not match the pinned "
-                            "size/digest; downloading a verified replacement",
-                            filename,
-                        )
-                    elif expected_size > 0 and actual_size < expected_size:
-                        # File is incomplete - needs re-download
-                        self.logger.warning(
-                            f"File {filename} is incomplete: {actual_size} bytes vs expected {expected_size} bytes. "
-                            "Will re-download."
-                        )
-                        self.emit_signal(
-                            SignalCode.UPDATE_DOWNLOAD_LOG,
-                            {
-                                "message": f"Incomplete file detected: {filename} ({actual_size / (1024**2):.1f} MB / {expected_size / (1024**2):.1f} MB). Re-downloading..."
-                            },
-                        )
-                        # Delete incomplete file so it can be re-downloaded
-                        try:
-                            final_path.unlink()
-                        except Exception as e:
-                            self.logger.error(f"Failed to delete incomplete file {filename}: {e}")
-                            continue
-                    elif expected_size == 0 and actual_size < 1024:
-                        # No expected size known, but file is suspiciously small (< 1KB)
-                        # This likely means the download was interrupted very early
-                        self.logger.warning(
-                            f"File {filename} exists but is very small ({actual_size} bytes) with unknown expected size. "
-                            "Assuming incomplete and re-downloading."
-                        )
-                        try:
-                            final_path.unlink()
-                        except Exception as e:
-                            self.logger.error(f"Failed to delete suspicious file {filename}: {e}")
-                            continue
-                    else:
-                        # File exists and appears complete (or we can't verify)
-                        self.logger.debug(f"File {filename} exists ({actual_size} bytes), skipping")
+                if action == "skip":
+                    continue
+                if action != "append":
+                    if not self._unlink_incomplete_file(
+                        final_path, filename, action
+                    ):
                         continue
 
-                # Skip transformer weights if using GGUF (only when not explicitly provided)
-                if (
-                    not missing_files
-                    and "transformer/diffusion_pytorch_model" in filename
-                    and filename.endswith(".safetensors")
-                ):
-                    self.logger.info(
-                        f"Skipping transformer weights (using GGUF): {filename}"
-                    )
-                    continue
-
-                files_to_download.append(
-                    {
-                        "filename": filename,
-                        "size": expected_size,
-                        "sha256": (
-                            stt_model_spec.sha256
-                            if stt_model_spec
-                            and filename == stt_model_spec.filename
-                            else None
-                        ),
-                    }
+            # Skip transformer weights if using GGUF (only when not explicitly provided)
+            if (
+                not missing_files
+                and "transformer/diffusion_pytorch_model" in filename
+                and filename.endswith(".safetensors")
+            ):
+                self.logger.info(
+                    f"Skipping transformer weights (using GGUF): {filename}"
                 )
+                continue
 
-        else:
-            # For LLM models, get list of files from HuggingFace API
-            self.logger.info(f"Fetching file list from HuggingFace API for {repo_id}...")
+            files_to_download.append(
+                {
+                    "filename": filename,
+                    "size": expected_size,
+                    "sha256": (
+                        stt_model_spec.sha256
+                        if stt_model_spec
+                        and filename == stt_model_spec.filename
+                        else None
+                    ),
+                }
+            )
+        return files_to_download
+
+    def _classify_existing_file(
+        self, final_path, filename, expected_size, stt_model_spec
+    ) -> str:
+        """Classify one existing file: 'skip', 'append', or a delete label."""
+        actual_size = final_path.stat().st_size
+        if stt_model_spec and filename == stt_model_spec.filename:
+            if (
+                actual_size == stt_model_spec.size_bytes
+                and self._file_sha256(final_path)
+                == stt_model_spec.sha256
+            ):
+                self.logger.debug(
+                    "Pinned STT model %s already matches its digest",
+                    filename,
+                )
+                return "skip"
+            # Preserve the existing user file until a complete,
+            # digest-verified replacement can be atomically moved.
+            self.logger.warning(
+                "Existing STT model %s does not match the pinned "
+                "size/digest; downloading a verified replacement",
+                filename,
+            )
+            return "append"
+        if expected_size > 0 and actual_size < expected_size:
+            # File is incomplete - needs re-download
+            self.logger.warning(
+                f"File {filename} is incomplete: {actual_size} bytes vs expected {expected_size} bytes. "
+                "Will re-download."
+            )
             self.emit_signal(
                 SignalCode.UPDATE_DOWNLOAD_LOG,
-                {"message": f"Fetching file list from HuggingFace..."},
+                {
+                    "message": f"Incomplete file detected: {filename} ({actual_size / (1024**2):.1f} MB / {expected_size / (1024**2):.1f} MB). Re-downloading..."
+                },
             )
+            return "incomplete"
+        if expected_size == 0 and actual_size < 1024:
+            # No expected size known, but file is suspiciously small (< 1KB)
+            # This likely means the download was interrupted very early
+            self.logger.warning(
+                f"File {filename} exists but is very small ({actual_size} bytes) with unknown expected size. "
+                "Assuming incomplete and re-downloading."
+            )
+            return "suspicious"
+        # File exists and appears complete (or we can't verify)
+        self.logger.debug(f"File {filename} exists ({actual_size} bytes), skipping")
+        return "skip"
+
+    def _unlink_incomplete_file(self, final_path, filename, action: str) -> bool:
+        """Unlink one incomplete file; False when deletion failed."""
+        try:
+            final_path.unlink()
+        except Exception as e:
+            label = "incomplete" if action == "incomplete" else "suspicious"
+            self.logger.error(f"Failed to delete {label} file {filename}: {e}")
+            return False
+        return True
+    def _collect_api_files_to_download(
+        self, repo_id: str, model_type: str, model_path
+    ):
+        """Fetch the API file list and filter it into download entries."""
+        # For LLM models, get list of files from HuggingFace API
+        self.logger.info(f"Fetching file list from HuggingFace API for {repo_id}...")
+        self.emit_signal(
+            SignalCode.UPDATE_DOWNLOAD_LOG,
+            {"message": f"Fetching file list from HuggingFace..."},
+        )
+        try:
+            all_files = self.downloader.get_model_files(repo_id)
+            self.logger.info(f"Got {len(all_files)} files from HuggingFace API")
+        except Exception as e:
+            self.logger.error(f"Failed to get file list: {e}")
+            self.emit_signal(self._failed_signal, {"error": str(e)})
+            return None
+
+        # For LLM models, use the minimal required files from downloader
+        required_files = self.downloader.REQUIRED_FILES.get(
+            model_type, self.downloader.REQUIRED_FILES["llm"]
+        )
+
+        files_to_download = []
+        for file_info in all_files:
+            entry = self._api_file_entry(file_info, required_files, model_path)
+            if entry is not None:
+                files_to_download.append(entry)
+        return files_to_download
+
+    def _api_file_entry(self, file_info, required_files, model_path):
+        """Return one download entry, or None for files to skip."""
+        # Skip directories
+        if file_info.get("type") == "directory":
+            return None
+
+        filename = file_info.get("path", "")
+        expected_size = file_info.get("size", 0)
+
+        # Check if file already exists and is complete
+        final_path = model_path / filename
+        if final_path.exists():
+            if not self._file_needs_redownload(final_path, filename, expected_size):
+                return None
+
+        # Include required files (config, tokenizer files) for LLM models
+        if filename in required_files:
+            return {"filename": filename, "size": expected_size}
+
+        # For LLM models: Include model shards and config files
+        # EXCLUDE consolidated.safetensors - we need individual shards for gradual loading
+        if filename == "consolidated.safetensors":
+            return None
+
+        # Include all config/tokenizer/model files (.json, .txt, .model, .jinja, .safetensors)
+        if filename.endswith((".safetensors", ".json", ".txt", ".model", ".jinja")):
+            return {"filename": filename, "size": expected_size}
+        return None
+
+    def _file_needs_redownload(self, final_path, filename, expected_size) -> bool:
+        """Return True when an incomplete file must be re-downloaded."""
+        actual_size = final_path.stat().st_size
+        if expected_size > 0 and actual_size < expected_size:
+            # File is incomplete - needs re-download
+            self.logger.warning(
+                f"File {filename} is incomplete: {actual_size} bytes vs expected {expected_size} bytes. "
+                "Will re-download."
+            )
+            self.emit_signal(
+                SignalCode.UPDATE_DOWNLOAD_LOG,
+                {
+                    "message": f"Incomplete file detected: {filename} ({actual_size / (1024**2):.1f} MB / {expected_size / (1024**2):.1f} MB). Re-downloading..."
+                },
+            )
+            # Delete incomplete file so it can be re-downloaded
             try:
-                all_files = self.downloader.get_model_files(repo_id)
-                self.logger.info(f"Got {len(all_files)} files from HuggingFace API")
+                final_path.unlink()
             except Exception as e:
-                self.logger.error(f"Failed to get file list: {e}")
-                self.emit_signal(self._failed_signal, {"error": str(e)})
-                return
+                self.logger.error(f"Failed to delete incomplete file {filename}: {e}")
+                return False
+            return True
+        # File exists and appears complete
+        return False
 
-            # For LLM models, use the minimal required files from downloader
-            required_files = self.downloader.REQUIRED_FILES.get(
-                model_type, self.downloader.REQUIRED_FILES["llm"]
-            )
-
-            files_to_download = []
-
-            for file_info in all_files:
-                filename = file_info.get("path", "")
-                expected_size = file_info.get("size", 0)
-
-                # Skip directories
-                if file_info.get("type") == "directory":
-                    continue
-
-                # Check if file already exists and is complete
-                final_path = model_path / filename
-                if final_path.exists():
-                    actual_size = final_path.stat().st_size
-                    if expected_size > 0 and actual_size < expected_size:
-                        # File is incomplete - needs re-download
-                        self.logger.warning(
-                            f"File {filename} is incomplete: {actual_size} bytes vs expected {expected_size} bytes. "
-                            "Will re-download."
-                        )
-                        self.emit_signal(
-                            SignalCode.UPDATE_DOWNLOAD_LOG,
-                            {
-                                "message": f"Incomplete file detected: {filename} ({actual_size / (1024**2):.1f} MB / {expected_size / (1024**2):.1f} MB). Re-downloading..."
-                            },
-                        )
-                        # Delete incomplete file so it can be re-downloaded
-                        try:
-                            final_path.unlink()
-                        except Exception as e:
-                            self.logger.error(f"Failed to delete incomplete file {filename}: {e}")
-                            continue
-                    else:
-                        # File exists and appears complete
-                        continue
-
-                # Include required files (config, tokenizer files) for LLM models
-                if filename in required_files:
-                    files_to_download.append(
-                        {"filename": filename, "size": expected_size}
-                    )
-                    continue
-
-                # For LLM models: Include model shards and config files
-                # EXCLUDE consolidated.safetensors - we need individual shards for gradual loading
-                if filename == "consolidated.safetensors":
-                    continue
-
-                # Include all config/tokenizer/model files (.json, .txt, .model, .jinja, .safetensors)
-                if filename.endswith((".safetensors", ".json", ".txt", ".model", ".jinja")):
-                    files_to_download.append(
-                        {"filename": filename, "size": expected_size}
-                    )
-
+    def _begin_model_download_threads(
+        self, repo_id: str, api_key: str, files_to_download: list, model_path
+    ) -> bool:
+        """Start per-file threads and wait; False stops the download."""
         if not files_to_download:
             self.emit_signal(
                 SignalCode.UPDATE_DOWNLOAD_LOG,
@@ -777,7 +947,7 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
                 self._complete_signal,
                 {"model_path": str(model_path), "repo_id": repo_id, "model_type": self._current_model_type, "pipeline_action": self._current_pipeline_action},
             )
-            return
+            return False
 
         self._total_size = sum(f["size"] for f in files_to_download)
         total_gb = self._total_size / (1024**3)
@@ -793,37 +963,10 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
         resolved_revision = self._resolve_bootstrap_revision(repo_id)
         for file_info in files_to_download:
             if self.is_cancelled:
-                return
-
-            filename = file_info["filename"]
-            file_size = file_info["size"]
-
-            self._file_sizes[filename] = file_size
-            self._file_progress[filename] = 0
-
-            self.emit_signal(
-                SignalCode.UPDATE_DOWNLOAD_LOG,
-                {"message": f"Starting download thread for {filename}..."},
+                return False
+            self._start_one_download_thread(
+                repo_id, api_key, file_info, model_path, resolved_revision
             )
-
-            thread = threading.Thread(
-                target=self._download_file,
-                args=(
-                    repo_id,
-                    filename,
-                    file_size,
-                    self._temp_dir,
-                    model_path,
-                    api_key,
-                ),
-                kwargs={
-                    "revision": resolved_revision,
-                    "expected_sha256": file_info.get("sha256"),
-                },
-                daemon=True,
-            )
-            self._file_threads[filename] = thread
-            thread.start()
 
         self.emit_signal(
             SignalCode.UPDATE_DOWNLOAD_LOG,
@@ -834,17 +977,54 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
 
         # Wait for completion
         if not self._wait_for_completion(len(files_to_download)):
-            return
+            return False
 
         self._cleanup_temp_files()
-        
+
         # Run post-download housekeeping after a successful transfer.
         self._apply_post_download_patches(model_path)
-        
+
         self.emit_signal(
             self._complete_signal,
             {"model_path": str(model_path), "repo_id": repo_id, "model_type": self._current_model_type, "pipeline_action": self._current_pipeline_action},
         )
+        return True
+
+    def _start_one_download_thread(
+        self, repo_id: str, api_key: str, file_info, model_path,
+        resolved_revision: str,
+    ) -> None:
+        """Track and start one per-file download thread."""
+        filename = file_info["filename"]
+        file_size = file_info["size"]
+
+        self._file_sizes[filename] = file_size
+        self._file_progress[filename] = 0
+
+        self.emit_signal(
+            SignalCode.UPDATE_DOWNLOAD_LOG,
+            {"message": f"Starting download thread for {filename}..."},
+        )
+
+        thread = threading.Thread(
+            target=self._download_file,
+            args=(
+                repo_id,
+                filename,
+                file_size,
+                self._temp_dir,
+                model_path,
+                api_key,
+            ),
+            kwargs={
+                "revision": resolved_revision,
+                "expected_sha256": file_info.get("sha256"),
+            },
+            daemon=True,
+        )
+        self._file_threads[filename] = thread
+        thread.start()
+
 
     def _prune_zimage_bootstrap_files(
         self,
