@@ -363,21 +363,11 @@ class TTSGeneratorWorker(Worker):
 	def on_llm_text_streamed_signal(self, data: dict) -> None:
 		"""Buffer streamed LLM text and queue completed replies for TTS."""
 		response = data.get("response", None)
-		if data.get("_skip_worker_manager_tts"):
-			return
-		if response is not None and getattr(response, "skip_tts_stream", False):
-			return
-		if not self.tts_enabled:
+		if self._skip_stream_response(data, response):
 			return
 
 		if not response:
 			raise ValueError("No LLMResponse object found in data")
-
-		if response.action is LLMActionType.GENERATE_IMAGE:
-			return
-
-		if getattr(response, "is_system_message", False):
-			return
 
 		TTSGeneratorWorker._sync_llm_stream_state(
 			self,
@@ -387,28 +377,10 @@ class TTSGeneratorWorker(Worker):
 			),
 		)
 
-		cleaned_message = strip_thinking_tags(response.message).replace(
-			"</s>",
-			"",
-		)
-		if cleaned_message:
-			self._llm_raw_visible_chunks.append(cleaned_message)
+		self._buffer_stream_chunk(response)
 
 		if TTSGeneratorWorker._has_daemon_tts_capability(self):
-			if self.do_interrupt:
-				self.logger.debug("Unblocking TTS due to new message")
-				self.on_unblock_tts_generator_signal(None)
-			if response.is_end_of_message:
-				final_message = (
-					TTSGeneratorWorker._current_visible_tts_text(self).strip()
-				)
-				if final_message:
-					if final_message[-1] not in ".!?":
-						final_message += "."
-					self._generate_daemon_visible_reply_async(
-						final_message
-					)
-				TTSGeneratorWorker._reset_llm_stream_state(self)
+			self._queue_daemon_final_message(response)
 			return
 
 		if not response.is_end_of_message:
@@ -452,6 +424,48 @@ class TTSGeneratorWorker(Worker):
 		)
 
 		TTSGeneratorWorker._reset_llm_stream_state(self)
+
+	def _skip_stream_response(self, data, response) -> bool:
+		"""Return whether this stream event should be ignored entirely."""
+		if data.get("_skip_worker_manager_tts"):
+			return True
+		if response is not None and getattr(response, "skip_tts_stream", False):
+			return True
+		if not self.tts_enabled:
+			return True
+		if response is None:
+			return False
+		if response.action is LLMActionType.GENERATE_IMAGE:
+			return True
+		if getattr(response, "is_system_message", False):
+			return True
+		return False
+
+	def _buffer_stream_chunk(self, response) -> None:
+		"""Append one visible chunk to the buffered stream text."""
+		cleaned_message = strip_thinking_tags(response.message).replace(
+			"</s>",
+			"",
+		)
+		if cleaned_message:
+			self._llm_raw_visible_chunks.append(cleaned_message)
+
+	def _queue_daemon_final_message(self, response) -> None:
+		"""Publish the daemon visible reply and reset stream state at end."""
+		if self.do_interrupt:
+			self.logger.debug("Unblocking TTS due to new message")
+			self.on_unblock_tts_generator_signal(None)
+		if response.is_end_of_message:
+			final_message = (
+				TTSGeneratorWorker._current_visible_tts_text(self).strip()
+			)
+			if final_message:
+				if final_message[-1] not in ".!?":
+					final_message += "."
+				self._generate_daemon_visible_reply_async(
+					final_message
+				)
+			TTSGeneratorWorker._reset_llm_stream_state(self)
 
 	def on_interrupt_process_signal(self, data: dict = None):
 		"""Interrupt playback and clear pending TTS work."""
