@@ -50,27 +50,8 @@ from airunner_services.runtimes.file_policy import (
 from airunner_services.url_safety import validate_url_for_fetch
 
 
-class DownloadJobService:
-    """Coordinate provider downloads behind one shared job lifecycle."""
-
-    def __init__(
-        self,
-        tracker: JobTracker | None = None,
-        huggingface_downloader: SimpleHuggingFaceDownloader | None = None,
-        huggingface_worker_factory: (
-            Callable[[], ServiceHuggingFaceDownloadWorker] | None
-        ) = None,
-    ) -> None:
-        self._tracker = tracker or JobTracker()
-        self._huggingface_downloader = (
-            huggingface_downloader or SimpleHuggingFaceDownloader()
-        )
-        self._huggingface_worker_factory = (
-            huggingface_worker_factory or ServiceHuggingFaceDownloadWorker
-        )
-        self._cancel_events: dict[str, threading.Event] = {}
-        self._threads: dict[str, threading.Thread] = {}
-        self._lock = threading.Lock()
+class DownloadJobStartsMixin:
+    """Start endpoints for download jobs."""
 
     async def start_huggingface_download(
         self,
@@ -322,6 +303,189 @@ class DownloadJobService:
         thread.start()
         return job_id
 
+
+class DownloadCivitaiMixin:
+    """Civitai download orchestration."""
+
+    def _run_civitai_model_job(
+        self,
+        job_id: str,
+        cancel_event: threading.Event,
+        url: str,
+        output_dir: str,
+        api_key: str,
+    ) -> None:
+        """Run one CivitAI model download inside a background thread."""
+        self._update_job(job_id, 0.0, JobStatus.RUNNING)
+        try:
+            model_name, model_path, files_to_download = (
+                self._resolve_civitai_model(url, output_dir, api_key)
+            )
+            total_size = sum(
+                max(0, int(file_info.get("size") or 0))
+                for file_info in files_to_download
+            )
+            downloaded_paths = self._download_civitai_files(
+                job_id,
+                cancel_event,
+                files_to_download,
+                model_path,
+                total_size,
+                api_key,
+            )
+            if downloaded_paths is None:
+                return
+            if not files_to_download:
+                downloaded_paths.append(str(model_path))
+            self._complete_civitai_job(
+                job_id, url, model_name, downloaded_paths
+            )
+        except Exception as exc:
+            self._fail_job(job_id, str(exc))
+        finally:
+            self._forget_job(job_id)
+
+    def _resolve_civitai_model(self, url, output_dir, api_key):
+        """Fetch model info and resolve the file download plan."""
+        model_info = fetch_model_info_for_url(url, api_key)
+        version = model_info.get("selectedVersion") or select_version(
+            model_info
+        )
+        if version is None:
+            raise ValueError("No CivitAI model version available")
+        model_name = sanitize_filename(
+            str(model_info.get("name") or "civitai_model")
+        )
+        model_path = Path(output_dir) / model_name
+        files_to_download = get_files_to_download(version, model_path)
+        return model_name, model_path, files_to_download
+
+    def _download_civitai_files(
+        self,
+        job_id,
+        cancel_event,
+        files_to_download,
+        model_path,
+        total_size,
+        api_key,
+    ):
+        """Download each planned file, or None (with cancel) when aborted."""
+        downloaded_size = 0
+        downloaded_paths = []
+        for file_info in files_to_download:
+            file_total = max(0, int(file_info.get("size") or 0))
+            safe_name = _safe_filename(
+                str(file_info.get("filename") or "")
+            )
+            output_path = _assert_output_path_contained(
+                model_path / safe_name
+            )
+            progress = _civitai_progress_reporter(
+                job_id,
+                self._tracker,
+                downloaded_size,
+                total_size,
+            )
+            completed = download_civitai_file(
+                file_info["url"],
+                output_path,
+                file_total,
+                api_key=api_key,
+                progress_callback=progress,
+                cancel_callback=cancel_event.is_set,
+            )
+            if not completed or cancel_event.is_set():
+                self._cancel_job(job_id)
+                return None
+            downloaded_size += file_total
+            downloaded_paths.append(str(output_path))
+        return downloaded_paths
+
+    def _complete_civitai_job(
+        self, job_id, url, model_name, downloaded_paths
+    ) -> None:
+        """Mark a CivitAI model job complete with its result payload."""
+        self._complete_job(
+            job_id,
+            {
+                "provider": "civitai",
+                "url": url,
+                "model_name": model_name,
+                "paths": downloaded_paths,
+            },
+        )
+
+    def _run_civitai_file_job(
+        self,
+        job_id: str,
+        cancel_event: threading.Event,
+        url: str,
+        output_path: str,
+        file_size: int,
+        api_key: str,
+    ) -> None:
+        """Run one CivitAI file download inside a background thread.
+
+        The output file path is re-validated inside the worker thread as
+        defense in depth; a job that fails validation is failed instead of
+        writing any file.
+        """
+        self._update_job(job_id, 0.0, JobStatus.RUNNING)
+        progress = _civitai_progress_reporter(
+            job_id,
+            self._tracker,
+            0,
+            file_size,
+        )
+        try:
+            output_path = _resolve_safe_file_path(output_path)
+            completed = download_civitai_file(
+                url,
+                output_path,
+                file_size,
+                api_key=api_key,
+                progress_callback=progress,
+                cancel_callback=cancel_event.is_set,
+            )
+            if not completed or cancel_event.is_set():
+                self._cancel_job(job_id)
+                return
+            self._complete_job(
+                job_id,
+                {
+                    "provider": "civitai",
+                    "url": url,
+                    "paths": [output_path],
+                },
+            )
+        except Exception as exc:
+            self._fail_job(job_id, str(exc))
+        finally:
+            self._forget_job(job_id)
+
+
+class DownloadJobService(DownloadJobStartsMixin, DownloadCivitaiMixin):
+    """Coordinate provider downloads behind one shared job lifecycle."""
+
+    def __init__(
+        self,
+        tracker: JobTracker | None = None,
+        huggingface_downloader: SimpleHuggingFaceDownloader | None = None,
+        huggingface_worker_factory: (
+            Callable[[], ServiceHuggingFaceDownloadWorker] | None
+        ) = None,
+    ) -> None:
+        self._tracker = tracker or JobTracker()
+        self._huggingface_downloader = (
+            huggingface_downloader or SimpleHuggingFaceDownloader()
+        )
+        self._huggingface_worker_factory = (
+            huggingface_worker_factory or ServiceHuggingFaceDownloadWorker
+        )
+        self._cancel_events: dict[str, threading.Event] = {}
+        self._threads: dict[str, threading.Thread] = {}
+        self._lock = threading.Lock()
+
     def _run_huggingface_job(
         self,
         job_id: str,
@@ -502,162 +666,6 @@ class DownloadJobService:
                 "paths": [str(path)],
             },
         )
-
-    def _run_civitai_model_job(
-        self,
-        job_id: str,
-        cancel_event: threading.Event,
-        url: str,
-        output_dir: str,
-        api_key: str,
-    ) -> None:
-        """Run one CivitAI model download inside a background thread."""
-        self._update_job(job_id, 0.0, JobStatus.RUNNING)
-        try:
-            model_name, model_path, files_to_download = (
-                self._resolve_civitai_model(url, output_dir, api_key)
-            )
-            total_size = sum(
-                max(0, int(file_info.get("size") or 0))
-                for file_info in files_to_download
-            )
-            downloaded_paths = self._download_civitai_files(
-                job_id,
-                cancel_event,
-                files_to_download,
-                model_path,
-                total_size,
-                api_key,
-            )
-            if downloaded_paths is None:
-                return
-            if not files_to_download:
-                downloaded_paths.append(str(model_path))
-            self._complete_civitai_job(
-                job_id, url, model_name, downloaded_paths
-            )
-        except Exception as exc:
-            self._fail_job(job_id, str(exc))
-        finally:
-            self._forget_job(job_id)
-
-    def _resolve_civitai_model(self, url, output_dir, api_key):
-        """Fetch model info and resolve the file download plan."""
-        model_info = fetch_model_info_for_url(url, api_key)
-        version = model_info.get("selectedVersion") or select_version(
-            model_info
-        )
-        if version is None:
-            raise ValueError("No CivitAI model version available")
-        model_name = sanitize_filename(
-            str(model_info.get("name") or "civitai_model")
-        )
-        model_path = Path(output_dir) / model_name
-        files_to_download = get_files_to_download(version, model_path)
-        return model_name, model_path, files_to_download
-
-    def _download_civitai_files(
-        self,
-        job_id,
-        cancel_event,
-        files_to_download,
-        model_path,
-        total_size,
-        api_key,
-    ):
-        """Download each planned file, or None (with cancel) when aborted."""
-        downloaded_size = 0
-        downloaded_paths = []
-        for file_info in files_to_download:
-            file_total = max(0, int(file_info.get("size") or 0))
-            safe_name = _safe_filename(
-                str(file_info.get("filename") or "")
-            )
-            output_path = _assert_output_path_contained(
-                model_path / safe_name
-            )
-            progress = _civitai_progress_reporter(
-                job_id,
-                self._tracker,
-                downloaded_size,
-                total_size,
-            )
-            completed = download_civitai_file(
-                file_info["url"],
-                output_path,
-                file_total,
-                api_key=api_key,
-                progress_callback=progress,
-                cancel_callback=cancel_event.is_set,
-            )
-            if not completed or cancel_event.is_set():
-                self._cancel_job(job_id)
-                return None
-            downloaded_size += file_total
-            downloaded_paths.append(str(output_path))
-        return downloaded_paths
-
-    def _complete_civitai_job(
-        self, job_id, url, model_name, downloaded_paths
-    ) -> None:
-        """Mark a CivitAI model job complete with its result payload."""
-        self._complete_job(
-            job_id,
-            {
-                "provider": "civitai",
-                "url": url,
-                "model_name": model_name,
-                "paths": downloaded_paths,
-            },
-        )
-
-    def _run_civitai_file_job(
-        self,
-        job_id: str,
-        cancel_event: threading.Event,
-        url: str,
-        output_path: str,
-        file_size: int,
-        api_key: str,
-    ) -> None:
-        """Run one CivitAI file download inside a background thread.
-
-        The output file path is re-validated inside the worker thread as
-        defense in depth; a job that fails validation is failed instead of
-        writing any file.
-        """
-        self._update_job(job_id, 0.0, JobStatus.RUNNING)
-        progress = _civitai_progress_reporter(
-            job_id,
-            self._tracker,
-            0,
-            file_size,
-        )
-        try:
-            output_path = _resolve_safe_file_path(output_path)
-            completed = download_civitai_file(
-                url,
-                output_path,
-                file_size,
-                api_key=api_key,
-                progress_callback=progress,
-                cancel_callback=cancel_event.is_set,
-            )
-            if not completed or cancel_event.is_set():
-                self._cancel_job(job_id)
-                return
-            self._complete_job(
-                job_id,
-                {
-                    "provider": "civitai",
-                    "url": url,
-                    "paths": [output_path],
-                },
-            )
-        except Exception as exc:
-            self._fail_job(job_id, str(exc))
-        finally:
-            self._forget_job(job_id)
 
     def _run_url_download_job(
         self,
