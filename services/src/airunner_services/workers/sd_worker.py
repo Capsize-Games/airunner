@@ -1077,13 +1077,27 @@ class SDWorker(Worker):
 		return base64.b64encode(binary).decode("ascii")
 
 	def _generate_image_via_daemon(self, message: Dict) -> None:
+		prepared = self._prepare_daemon_art_request(message)
+		if prepared is None:
+			return
+		client, image_request, total_steps, pipeline, image_b64 = prepared
+		on_progress = self._make_daemon_progress_callback(total_steps)
+		image_bytes, error_message = self._submit_and_wait_daemon_art(
+			client, image_request, pipeline, image_b64, on_progress
+		)
+		self._finish_daemon_art(
+			message, image_request, image_bytes, error_message
+		)
+
+	def _prepare_daemon_art_request(self, message: Dict):
+		"""Resolve the daemon client/request or return None when unavailable."""
 		client = self._daemon_client()
 		image_request = message.get("image_request")
 		if client is None or not isinstance(image_request, ImageRequest):
 			self.handle_error(
 				"No image request available for daemon art generation"
 			)
-			return
+			return None
 
 		total_steps = max(int(image_request.steps or 1), 1)
 		pipeline = getattr(
@@ -1092,8 +1106,10 @@ class SDWorker(Worker):
 			GeneratorSection.TXT2IMG.value,
 		)
 		image_b64 = SDWorker._encode_daemon_image(image_request.image)
-		error_message: Optional[str] = None
-		image_bytes: Optional[bytes] = None
+		return client, image_request, total_steps, pipeline, image_b64
+
+	def _make_daemon_progress_callback(self, total_steps: int):
+		"""Build the callback forwarding one daemon's progress updates."""
 
 		def on_progress(status: Dict) -> None:
 			"""Forward one daemon art progress update."""
@@ -1111,6 +1127,14 @@ class SDWorker(Worker):
 			if hasattr(self.api, "art"):
 				self.api.art.progress_update(step=step, total=total_steps)
 
+		return on_progress
+
+	def _submit_and_wait_daemon_art(
+		self, client, image_request, pipeline, image_b64: Optional[str], on_progress
+	):
+		"""Submit one daemon art job and wait for its image bytes."""
+		error_message: Optional[str] = None
+		image_bytes: Optional[bytes] = None
 		try:
 			self.logger.info(
 				"Submitting daemon art job for version=%s scheduler=%s "
@@ -1157,7 +1181,16 @@ class SDWorker(Worker):
 			error_message = str(exc)
 		finally:
 			self._active_daemon_job_id = None
+		return image_bytes, error_message
 
+	def _finish_daemon_art(
+		self,
+		message: Dict,
+		image_request,
+		image_bytes: Optional[bytes],
+		error_message: Optional[str],
+	) -> None:
+		"""Publish, error, or skip one daemon art result with unload egress."""
 		if error_message is not None:
 			self._handle_daemon_art_error(error_message)
 			self._emit_pending_daemon_unload_if_requested()
