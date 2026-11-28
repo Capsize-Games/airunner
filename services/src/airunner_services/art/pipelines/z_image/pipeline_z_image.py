@@ -125,6 +125,18 @@ def retrieve_timesteps(
 class ZImageCallMixin:
     """Shared call-phase helpers for Z-Image pipeline variants."""
 
+    def _init_call_state(
+        self, prompt, height, width, callback_on_step_end_tensor_inputs,
+        prompt_embeds, max_sequence_length, guidance_scale,
+    ) -> None:
+        """Validate inputs and initialize per-call generation state."""
+        self._validate_call_inputs(
+            prompt, height, width, callback_on_step_end_tensor_inputs,
+            prompt_embeds, max_sequence_length,
+        )
+        self._guidance_scale = guidance_scale
+        self._interrupt = False
+
     def _validate_call_inputs(
         self, prompt, height, width, callback_on_step_end_tensor_inputs,
         prompt_embeds, max_sequence_length,
@@ -786,16 +798,10 @@ class ZImagePipeline(
         """
 
         # 0-1. Input gate and parameter checks.
-        self._validate_call_inputs(
-            prompt,
-            height,
-            width,
-            callback_on_step_end_tensor_inputs,
-            prompt_embeds,
-            max_sequence_length,
+        self._init_call_state(
+            prompt, height, width, callback_on_step_end_tensor_inputs,
+            prompt_embeds, max_sequence_length, guidance_scale,
         )
-        self._guidance_scale = guidance_scale
-        self._interrupt = False
 
         # 2-6. Parameters, prompt, latents, timesteps, and CFG context.
         (
