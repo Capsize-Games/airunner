@@ -357,6 +357,60 @@ def _knowledge_notification_failure(title: str) -> str:
     return f"Content saved and registered, but refresh notification failed: {title}"
 
 
+def _validated_managed_components(base_path: str) -> list:
+    """Split and validate a managed storage path into its components."""
+    if not os.path.isabs(base_path):
+        raise ValueError("managed storage path must be absolute")
+    components = [part for part in base_path.split(os.sep) if part]
+    if any(part in {".", ".."} for part in components):
+        raise ValueError("managed storage path must not contain dot components")
+    return components
+
+
+def _write_leaf_file(category_fd: int, filename: str, payload: bytes) -> None:
+    """Create one leaf file exclusively and fsync before returning."""
+    file_fd = os.open(
+        filename,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+        0o600,
+        dir_fd=category_fd,
+    )
+    created_stat = os.fstat(file_fd)
+    phase = "write"
+    try:
+        view = memoryview(payload)
+        while view:
+            written = os.write(file_fd, view)
+            view = view[written:]
+        phase = "file fsync"
+        os.fsync(file_fd)
+        os.close(file_fd)
+        file_fd = -1
+        phase = "directory fsync"
+        os.fsync(category_fd)
+    except Exception as error:
+        if file_fd >= 0:
+            try:
+                os.close(file_fd)
+            except OSError:
+                pass
+        removed = _remove_created_knowledge_file(
+            category_fd,
+            filename,
+            created_stat.st_dev,
+            created_stat.st_ino,
+        )
+        if removed:
+            raise OSError(
+                f"knowledge file {phase} failed; the newly created "
+                "file was removed and was not registered"
+            ) from error
+        raise OSError(
+            f"knowledge file {phase} failed; an unregistered file "
+            "may remain and needs reconciliation"
+        ) from error
+
+
 def _write_managed_knowledge_file(
     base_path: str, category: str, filename: str, title: str, content: str
 ) -> str:
@@ -366,11 +420,7 @@ def _write_managed_knowledge_file(
     with ``O_NOFOLLOW``. The leaf is created with ``O_EXCL`` so concurrent or
     repeated saves cannot replace existing data.
     """
-    if not os.path.isabs(base_path):
-        raise ValueError("managed storage path must be absolute")
-    components = [part for part in base_path.split(os.sep) if part]
-    if any(part in {".", ".."} for part in components):
-        raise ValueError("managed storage path must not contain dot components")
+    components = _validated_managed_components(base_path)
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     root_fd = os.open("/", flags)
     current_fd = root_fd
@@ -387,46 +437,7 @@ def _write_managed_knowledge_file(
                 payload = (
                     f"Title: {title}\nCategory: {category}\n\n---\n\n{content}"
                 ).encode("utf-8")
-                file_fd = os.open(
-                    filename,
-                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
-                    0o600,
-                    dir_fd=category_fd,
-                )
-                created_stat = os.fstat(file_fd)
-                phase = "write"
-                try:
-                    view = memoryview(payload)
-                    while view:
-                        written = os.write(file_fd, view)
-                        view = view[written:]
-                    phase = "file fsync"
-                    os.fsync(file_fd)
-                    os.close(file_fd)
-                    file_fd = -1
-                    phase = "directory fsync"
-                    os.fsync(category_fd)
-                except Exception as error:
-                    if file_fd >= 0:
-                        try:
-                            os.close(file_fd)
-                        except OSError:
-                            pass
-                    removed = _remove_created_knowledge_file(
-                        category_fd,
-                        filename,
-                        created_stat.st_dev,
-                        created_stat.st_ino,
-                    )
-                    if removed:
-                        raise OSError(
-                            f"knowledge file {phase} failed; the newly created "
-                            "file was removed and was not registered"
-                        ) from error
-                    raise OSError(
-                        f"knowledge file {phase} failed; an unregistered file "
-                        "may remain and needs reconciliation"
-                    ) from error
+                _write_leaf_file(category_fd, filename, payload)
                 return os.path.join(base_path, "knowledge_base", category, filename)
             finally:
                 os.close(category_fd)
