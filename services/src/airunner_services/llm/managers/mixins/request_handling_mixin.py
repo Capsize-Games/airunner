@@ -26,7 +26,94 @@ from airunner_services.llm.managers.request_rag_preparation import (
 MAX_SYSTEM_PROMPT_CHARS = 8000
 
 
-class RequestHandlingMixin:
+class ThinkingReasoningMixin:
+    """Patch and restore per-request thinking/reasoning chat-model flags."""
+
+    def _apply_request_thinking_override(
+        self,
+        llm_request: Any,
+    ) -> list[tuple[Any, Any]]:
+        """Patch thinking flags on active chat models for one request."""
+        thinking_override = getattr(llm_request, "enable_thinking", None)
+        thinking_patches: list[tuple[Any, Any]] = []
+        if thinking_override is None:
+            return thinking_patches
+
+        targets = [self._chat_model]
+        if self._workflow_manager:
+            targets.append(getattr(self._workflow_manager, "_chat_model", None))
+            targets.append(
+                getattr(self._workflow_manager, "_original_chat_model", None)
+            )
+
+        for target in targets:
+            if target is None or not hasattr(target, "enable_thinking"):
+                continue
+            try:
+                thinking_patches.append(
+                    (target, getattr(target, "enable_thinking"))
+                )
+                setattr(target, "enable_thinking", bool(thinking_override))
+            except Exception:
+                continue
+        return thinking_patches
+
+    def _restore_thinking_patches(
+        self,
+        thinking_patches: list[tuple[Any, Any]],
+    ) -> None:
+        """Restore chat-model thinking flags after request completion."""
+        for target, original in thinking_patches:
+            try:
+                setattr(target, "enable_thinking", original)
+            except Exception:
+                continue
+
+    def _apply_request_reasoning_effort_override(
+        self,
+        llm_request: Any,
+    ) -> list[tuple[Any, Any]]:
+        """Patch GPT-OSS reasoning effort on active chat models for one request."""
+        reasoning_effort = getattr(llm_request, "reasoning_effort", None)
+        if isinstance(reasoning_effort, str):
+            reasoning_effort = reasoning_effort.strip().lower() or None
+        if reasoning_effort not in {"low", "medium", "high"}:
+            return []
+
+        reasoning_patches: list[tuple[Any, Any]] = []
+        targets = [self._chat_model]
+        if self._workflow_manager:
+            targets.append(getattr(self._workflow_manager, "_chat_model", None))
+            targets.append(
+                getattr(self._workflow_manager, "_original_chat_model", None)
+            )
+
+        for target in targets:
+            if target is None or not hasattr(target, "reasoning_effort"):
+                continue
+            try:
+                reasoning_patches.append(
+                    (target, getattr(target, "reasoning_effort"))
+                )
+                setattr(target, "reasoning_effort", reasoning_effort)
+            except Exception:
+                continue
+
+        return reasoning_patches
+
+    def _restore_reasoning_effort_patches(
+        self,
+        reasoning_patches: list[tuple[Any, Any]],
+    ) -> None:
+        """Restore chat-model GPT-OSS reasoning effort after request completion."""
+        for target, original in reasoning_patches:
+            try:
+                setattr(target, "reasoning_effort", original)
+            except Exception:
+                continue
+
+
+class RequestHandlingMixin(ThinkingReasoningMixin):
     """Coordinate request-time model, tool, and RAG preparation."""
 
     def begin_request(self, request_id: Optional[str]) -> None:
@@ -81,8 +168,30 @@ class RequestHandlingMixin:
         """Run setup, generation, and existing cleanup for one request."""
         self.logger.info("handle_request called on instance %s", id(self))
         self._invalidate_setting_cache(LLMGeneratorSettings)
+        self._begin_request_snapshot(data)
+        llm_request = self._finalize_llm_request_prompt(data)
+        (
+            settings_snapshot,
+            request_settings_changed,
+            request_tool_defaults,
+            tools_filtered,
+            selected_categories,
+            system_prompt,
+        ) = self._prepare_request_pre_generation(data, llm_request)
+        return self._run_request_generation(
+            data,
+            llm_request,
+            extra_context=extra_context,
+            request_settings_changed=request_settings_changed,
+            settings_snapshot=settings_snapshot,
+            request_tool_defaults=request_tool_defaults,
+            tools_filtered=tools_filtered,
+            selected_categories=selected_categories,
+            system_prompt=system_prompt,
+        )
 
-        request_id = self._begin_request_snapshot(data)
+    def _finalize_llm_request_prompt(self, data: Dict) -> Any:
+        """Attach the request's llm_request and sync its prompt field."""
         llm_request = data["request_data"].get("llm_request")
         self.llm_request = llm_request
         if llm_request is not None:
@@ -94,11 +203,14 @@ class RequestHandlingMixin:
                 )
             except Exception:
                 pass
+        return llm_request
 
+    def _prepare_request_pre_generation(
+        self, data: Dict, llm_request: Any
+    ) -> Any:
+        """Capture settings, apply overrides, and stage tooling for one request."""
         settings_snapshot = capture_request_settings_snapshot(self)
-        request_settings_changed = self._apply_request_overrides(
-            llm_request
-        )
+        request_settings_changed = self._apply_request_overrides(llm_request)
         if request_settings_changed:
             self.unload()
 
@@ -113,6 +225,29 @@ class RequestHandlingMixin:
         tools_filtered, selected_categories, system_prompt = (
             self._prepare_request_tooling(data, llm_request)
         )
+        return (
+            settings_snapshot,
+            request_settings_changed,
+            request_tool_defaults,
+            tools_filtered,
+            selected_categories,
+            system_prompt,
+        )
+
+    def _run_request_generation(
+        self,
+        data: Dict,
+        llm_request: Any,
+        extra_context: Optional[Dict[str, Dict[str, Any]]] = None,
+        *,
+        request_settings_changed: bool,
+        settings_snapshot: Any,
+        request_tool_defaults: Any,
+        tools_filtered: Any,
+        selected_categories: Any,
+        system_prompt: Any,
+    ) -> Dict[str, Any]:
+        """Run RAG/thinking/reasoning setup and generation with cleanup."""
         thinking_patches = []
         reasoning_patches = []
 
@@ -472,86 +607,3 @@ class RequestHandlingMixin:
     def _load_rag_document_payload(self, doc: Dict[str, Any]) -> None:
         """Load one request-provided document payload into RAG."""
         load_rag_document_payload(self, doc)
-
-    def _apply_request_thinking_override(
-        self,
-        llm_request: Any,
-    ) -> list[tuple[Any, Any]]:
-        """Patch thinking flags on active chat models for one request."""
-        thinking_override = getattr(llm_request, "enable_thinking", None)
-        thinking_patches: list[tuple[Any, Any]] = []
-        if thinking_override is None:
-            return thinking_patches
-
-        targets = [self._chat_model]
-        if self._workflow_manager:
-            targets.append(getattr(self._workflow_manager, "_chat_model", None))
-            targets.append(
-                getattr(self._workflow_manager, "_original_chat_model", None)
-            )
-
-        for target in targets:
-            if target is None or not hasattr(target, "enable_thinking"):
-                continue
-            try:
-                thinking_patches.append(
-                    (target, getattr(target, "enable_thinking"))
-                )
-                setattr(target, "enable_thinking", bool(thinking_override))
-            except Exception:
-                continue
-        return thinking_patches
-
-    def _restore_thinking_patches(
-        self,
-        thinking_patches: list[tuple[Any, Any]],
-    ) -> None:
-        """Restore chat-model thinking flags after request completion."""
-        for target, original in thinking_patches:
-            try:
-                setattr(target, "enable_thinking", original)
-            except Exception:
-                continue
-
-    def _apply_request_reasoning_effort_override(
-        self,
-        llm_request: Any,
-    ) -> list[tuple[Any, Any]]:
-        """Patch GPT-OSS reasoning effort on active chat models for one request."""
-        reasoning_effort = getattr(llm_request, "reasoning_effort", None)
-        if isinstance(reasoning_effort, str):
-            reasoning_effort = reasoning_effort.strip().lower() or None
-        if reasoning_effort not in {"low", "medium", "high"}:
-            return []
-
-        reasoning_patches: list[tuple[Any, Any]] = []
-        targets = [self._chat_model]
-        if self._workflow_manager:
-            targets.append(getattr(self._workflow_manager, "_chat_model", None))
-            targets.append(
-                getattr(self._workflow_manager, "_original_chat_model", None)
-            )
-
-        for target in targets:
-            if target is None or not hasattr(target, "reasoning_effort"):
-                continue
-            try:
-                reasoning_patches.append(
-                    (target, getattr(target, "reasoning_effort"))
-                )
-                setattr(target, "reasoning_effort", reasoning_effort)
-            except Exception:
-                continue
-
-        return reasoning_patches
-
-    def _restore_reasoning_effort_patches(
-        self,
-        reasoning_patches: list[tuple[Any, Any]],
-    ) -> None:
-        """Restore chat-model GPT-OSS reasoning effort after request completion."""
-        for target, original in reasoning_patches:
-            try:
-                setattr(target, "reasoning_effort", original)
-            except Exception:
-                continue
