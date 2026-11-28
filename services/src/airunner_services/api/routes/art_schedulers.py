@@ -1,8 +1,12 @@
 """Scheduler discovery for art API routes (issue #2228)."""
 
 from airunner_common.contract_enums import Scheduler
+from airunner_common.settings import AIRUNNER_LOG_LEVEL
 from airunner_services.database.models.schedulers import Schedulers
 from airunner_services.database.session import session_scope
+from airunner_services.utils.application import get_logger
+
+logger = get_logger(__name__, AIRUNNER_LOG_LEVEL)
 
 _MAX_STORED_SCHEDULERS = 1000
 
@@ -23,6 +27,12 @@ def stored_scheduler_names() -> list[str]:
             names = sorted({row[0] for row in rows if row[0]})
             return [str(name) for name in names]
     except Exception:
+        # Documented fallback (issue #2485): [] means the contract enum
+        # wins, but a failed query must not look like an empty table.
+        logger.warning(
+            "Stored scheduler query failed; using contract names.",
+            exc_info=True,
+        )
         return []
 
 

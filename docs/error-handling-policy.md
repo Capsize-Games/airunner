@@ -37,6 +37,28 @@ Narrow-est-exception wins everywhere: `except PackageNotFoundError`,
 `except Exception` survives only at documented trust boundaries
 (worker loops, route handlers, migration guards) and must log.
 
+## Ground rules (review checklist)
+
+Every `except` in `services/src/airunner_services` must satisfy one of
+these, or carry an inline comment naming the case it is in:
+
+1. **Log-and-raise** — the layer propagates, and the log explains the
+   context a future reader needs.
+2. **Log-and-fallback** — the documented fallback (`None`, `[]`, next
+   key, default base path) is the contract; the log distinguishes "not
+   present" from "query failed" so the two never look alike.
+3. **Reasoned silent pass** — a `#` comment states why silence is safe
+   here (telemetry must never break generation; the helper is itself
+   best-effort logging and cannot log its own failure).
+4. **No bare `except:`** — always `except <Type>` or
+   `except Exception`. Bare handlers also swallow `KeyboardInterrupt` /
+   `SystemExit`, which nothing in this service is allowed to do.
+
+Logs must not carry user prompts, model output, credentials, or raw API
+payloads (see `utils/application/log_hygiene.py`). New handlers are
+reviewed against the table above, not against the surrounding file's
+habits — the 379 silent sites below are the proof that habit drifts.
+
 ## Fixed in this slice (5 sites)
 
 1. `utils/application/get_version.py` — dropped `except Exception:
@@ -81,6 +103,35 @@ Regression tests: the same `test_error_handling_2485.py` (slice-2
 section). The global counts above are from the 2026-11-28 measurement;
 this slice removes three trivial swallows from the burn-down list.
 
+## Fixed in slice 3 (5 files, 8 handlers)
+
+All are log-and-fallback (nothing propagates that didn't before), in
+non-GPU paths only. `llm/`, `art/`, `workers/`, `runtimes/` untouched.
+
+1. `service_manager.py` (Windows handler `is_installed`) — debug-logs
+   probe failures (missing `nssm` is the normal non-Windows case) so a
+   real failure leaves a trace; still returns `False`.
+2. `database/session.py::reset_engine` — debug-logs broken session
+   `remove()` / engine `dispose()` teardown; reset still completes.
+3. `lifecycle_service.py::_read_llm_worker_status` and
+   `_loaded_model_names` — debug-log failures with a "unknown" comment;
+   fallbacks (`None`/`[]`) unchanged. `_log_preload_environment` gains a
+   reasoned-silent-pass comment (best-effort logging cannot log its own
+   failure).
+4. `api/routes/art_schedulers.py::stored_scheduler_names` — warning-logs
+   DB failures with traceback; the documented `[]` fallback (contract
+   enum wins) is unchanged, but a failure no longer looks like an empty
+   table.
+5. `utils/application/api_reference.py::peek_registered_api` — debug-logs
+   registry-lookup failures; `None` fallback unchanged.
+
+Regression tests: `test_error_handling_2485.py` (slice-3 section, 8 new
+tests; 25 total). Re-measurement after this slice (HEAD `2b200f45d`,
+same AST classifier as the method note below): 848 `Exception`
+handlers, 590 silent, 265 trivial — seven trivial swallows removed.
+Classifiers differ slightly between slices, so treat the delta as
+directional, not exact.
+
 ## Enumerated follow-ups (not fixed here)
 
 Remainder of the 285 trivial swallows, grouped for later slices. All
@@ -95,12 +146,11 @@ verified by reading only — each needs the same verify-before-change
   Excluded from this slice per the no-GPU/no-network/no-daemon rule;
   many are worker-loop guards that need per-site review against live
   behavior. Do not bulk-fix.
-- `service_manager.py:785` (`is_installed` returns `False` when `nssm`
-  is missing — acceptable on non-Windows, but should debug-log).
-- `utils/application/api_reference.py:19`,
-  `daemon_client/gui_bridge_mixin.py:52`, `lifecycle_service.py:221/299/352`,
-  `model_management/hardware_profiler.py`, `database/session.py:239/246`
-  (cleanup paths — legitimate, add debug logs).
+- `daemon_client/gui_bridge_mixin.py:52` (`is_connected` swallows —
+  add a debug log; the mixin has no guaranteed logger, so guard with
+  `getattr(self, "logger", None)`).
+- `model_management/hardware_profiler.py` (documented never-raises GPU
+  fact probes — review narrow-ness only, do not add failure modes).
 - `database/setup_database.py:51/127/205`, `_database_is_at_head:205`
   (`return False`/`()` on error — migration control flow; review each
   caller before narrowing).

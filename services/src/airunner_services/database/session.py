@@ -7,6 +7,7 @@ directly; the bridge layer wraps calls through HTTP instead.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import threading
@@ -18,6 +19,8 @@ from sqlalchemy.orm import Session, scoped_session, sessionmaker
 
 from airunner_services.database.db.engine import create_configured_engine
 from airunner_common.settings import AIRUNNER_DB_URL as DEFAULT_AIRUNNER_DB_URL
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -236,15 +239,19 @@ def reset_engine() -> None:
     for session_factory in list(_sessions.values()):
         try:
             session_factory.remove()
-        except Exception:
-            pass
+        except Exception as exc:
+            # Cleanup is best-effort (issue #2485): a broken session
+            # teardown must not abort the reset, but it leaves a trace.
+            logger.debug("Session remove failed during reset_engine: %s", exc)
     _sessions = {}
 
     for engine in list(_engines.values()):
         try:
             engine.dispose()
-        except Exception:
-            pass
+        except Exception as exc:
+            # Cleanup is best-effort (issue #2485): a broken engine
+            # teardown must not abort the reset, but it leaves a trace.
+            logger.debug("Engine dispose failed during reset_engine: %s", exc)
     _engines = {}
     _migrated_tenants = set()
 

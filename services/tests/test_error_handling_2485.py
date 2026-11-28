@@ -395,3 +395,209 @@ def test_cancel_job_runtime_failure_still_reports_cancelled(
         result = asyncio.run(job_routes.cancel_job("job-1", SimpleNamespace()))
     assert result == {"status": "cancelled", "job_id": "job-1"}
     assert "Runtime cancel for job job-1 failed" in caplog.text
+
+
+# --- 8. Windows is_installed: probe failure debug-logs ---------------------
+
+
+def _windows_handler() -> Any:
+    """Return a Windows handler with a recording logger (no full init)."""
+    from airunner_services import service_manager
+
+    handler = service_manager.WindowsServiceHandler.__new__(
+        service_manager.WindowsServiceHandler
+    )
+    handler.logger = MagicMock()
+    return handler
+
+
+def test_windows_is_installed_probe_failure_logs_and_returns_false(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed nssm probe still means 'not installed', with a trace."""
+    from airunner_services import service_manager
+
+    def _missing(*_args: Any, **_kwargs: Any) -> Any:
+        raise FileNotFoundError("nssm not found")
+
+    monkeypatch.setattr(service_manager.subprocess, "run", _missing)
+    handler = _windows_handler()
+    assert handler.is_installed() is False
+    assert handler.logger.debug.call_count == 1
+    assert "nssm status probe failed" in str(handler.logger.debug.call_args)
+
+
+def test_windows_is_installed_reports_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The happy path still reflects the nssm exit code."""
+    from airunner_services import service_manager
+
+    class _Result:
+        def __init__(self, returncode: int) -> None:
+            self.returncode = returncode
+
+    handler = _windows_handler()
+    monkeypatch.setattr(
+        service_manager.subprocess,
+        "run",
+        lambda *_a, **_k: _Result(0),
+    )
+    assert handler.is_installed() is True
+    monkeypatch.setattr(
+        service_manager.subprocess,
+        "run",
+        lambda *_a, **_k: _Result(3),
+    )
+    assert handler.is_installed() is False
+
+
+# --- 9. reset_engine: broken teardown debug-logs, reset completes ----------
+
+
+def test_reset_engine_logs_broken_teardown_and_completes(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One bad session/engine teardown must not abort the reset."""
+    from airunner_services.database import session as session_module
+
+    class _BadFactory:
+        def remove(self) -> None:
+            raise RuntimeError("session teardown exploded")
+
+    class _BadEngine:
+        def dispose(self) -> None:
+            raise RuntimeError("engine teardown exploded")
+
+    monkeypatch.setattr(
+        session_module, "_sessions", {"t": _BadFactory()}
+    )
+    monkeypatch.setattr(session_module, "_engines", {"t": _BadEngine()})
+    monkeypatch.setattr(session_module, "_migrated_tenants", {"t"})
+    with caplog.at_level(logging.DEBUG, logger=session_module.logger.name):
+        session_module.reset_engine()
+    assert "Session remove failed during reset_engine" in caplog.text
+    assert "Engine dispose failed during reset_engine" in caplog.text
+    assert session_module._sessions == {}
+    assert session_module._engines == {}
+
+
+# --- 10. Lifecycle status reads: failures debug-log, fallbacks hold ---------
+
+
+def _lifecycle_with_recording_logger() -> Any:
+    """Return a lifecycle service with a recording debug logger."""
+    from airunner_services.lifecycle_service import CoreLifecycleService
+
+    logger = MagicMock()
+    return CoreLifecycleService(
+        signal_source=SimpleNamespace(),
+        logger=logger,
+        worker_factory=lambda *_a, **_k: None,
+        worker_manager_factory=lambda: None,
+        preload_settings_store=MagicMock(),
+    )
+
+
+def test_read_llm_worker_status_failure_logs_and_returns_none() -> None:
+    """A raising status getter resolves to 'unknown', with a trace."""
+    service = _lifecycle_with_recording_logger()
+    worker = SimpleNamespace(
+        current_model_status=lambda: (_ for _ in ()).throw(
+            RuntimeError("worker died")
+        )
+    )
+    assert service._read_llm_worker_status(worker) is None
+    assert service.logger.debug.call_count == 1
+    assert "Worker status read failed" in str(
+        service.logger.debug.call_args
+    )
+
+
+def test_read_llm_worker_status_happy_path() -> None:
+    """The happy path still returns the reported status."""
+    service = _lifecycle_with_recording_logger()
+    worker = SimpleNamespace(
+        current_model_status=lambda: {"loaded": "llama"}
+    )
+    assert service._read_llm_worker_status(worker) == {"loaded": "llama"}
+    assert service.logger.debug.call_count == 0
+
+
+def test_loaded_model_names_failure_logs_and_returns_empty() -> None:
+    """A raising balancer resolves to 'unknown', with a trace."""
+    service = _lifecycle_with_recording_logger()
+    service.worker_manager = None
+    service.model_load_balancer = MagicMock()
+    service.model_load_balancer.get_loaded_models.side_effect = (
+        RuntimeError("balancer died")
+    )
+    assert service._loaded_model_names() == []
+    assert service.logger.debug.call_count == 1
+    assert "Loaded-models read failed" in str(
+        service.logger.debug.call_args
+    )
+
+
+# --- 11. Stored schedulers: failure warns, contract fallback holds ----------
+
+
+def test_stored_scheduler_names_db_error_warns_and_returns_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed query warns instead of looking like an empty table."""
+    from airunner_services.api.routes import art_schedulers
+
+    logger = MagicMock()
+    monkeypatch.setattr(art_schedulers, "logger", logger)
+    monkeypatch.setattr(
+        art_schedulers,
+        "session_scope",
+        lambda: (_ for _ in ()).throw(RuntimeError("db is gone")),
+    )
+    assert art_schedulers.stored_scheduler_names() == []
+    assert logger.warning.call_count == 1
+    assert "Stored scheduler query failed" in str(logger.warning.call_args)
+    assert art_schedulers.list_scheduler_names() != []
+
+
+# --- 12. API peek: failure debug-logs, None fallback holds ------------------
+
+
+def test_peek_registered_api_failure_logs_and_returns_none(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A broken registry lookup returns None, with a trace."""
+    from airunner_services.utils.application import api_reference
+
+    stub = ModuleType("api_runtime_stub")
+    stub.get_api = lambda **_k: (_ for _ in ()).throw(
+        RuntimeError("registry exploded")
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "airunner_services.api.runtime",
+        stub,
+    )
+    with caplog.at_level(logging.DEBUG, logger=api_reference.logger.name):
+        assert api_reference.peek_registered_api() is None
+    assert "Service API not registered" in caplog.text
+
+
+def test_peek_registered_api_happy_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The happy path still returns the registered API reference."""
+    from airunner_services.utils.application import api_reference
+
+    sentinel = object()
+    stub = ModuleType("api_runtime_working_stub")
+    stub.get_api = lambda **_k: sentinel
+    monkeypatch.setitem(
+        sys.modules,
+        "airunner_services.api.runtime",
+        stub,
+    )
+    assert api_reference.peek_registered_api() is sentinel

@@ -782,5 +782,11 @@ class WindowsServiceHandler(ServiceHandlerBase):
             )
             # If status command succeeds, service is installed
             return result.returncode == 0
-        except Exception:
+        except Exception as exc:
+            # Missing nssm is the normal non-Windows case; debug-log so a
+            # real probe failure leaves a trace (issue #2485).
+            self.logger.debug(
+                "nssm status probe failed; treating service as not installed: %s",
+                exc,
+            )
             return False
