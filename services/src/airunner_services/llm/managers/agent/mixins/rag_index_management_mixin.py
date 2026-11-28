@@ -26,7 +26,274 @@ from airunner_services.llm.managers.agent.mixins.runtime_activity import (
 )
 
 
-class RAGIndexManagementMixin:
+class RAGDeletionValidationMixin:
+    """Validate deletion-journal operations before they run."""
+
+    def _validate_deletion_operation(self, operation: dict[str, Any]) -> None:
+        records, directories = self._validate_deletion_header(operation)
+        self._validate_deletion_snapshot(operation.get("registry_before_b64"))
+        records_by_id = self._validate_deletion_records(records)
+        self._validate_deletion_directories(directories, records_by_id)
+
+    def _validate_deletion_header(
+        self, operation: dict[str, Any]
+    ) -> tuple[list, list]:
+        """Validate operation id/phase/shape and registry path."""
+        operation_id = operation.get("operation_id")
+        if not isinstance(operation_id, str) or not _HEX_UUID.fullmatch(operation_id):
+            raise ValueError("deletion journal operation ID is invalid")
+        if operation.get("phase") not in {"preparing", "committed"}:
+            raise ValueError("deletion journal phase is invalid")
+        records = operation.get("document_records")
+        directories = operation.get("directories")
+        if (
+            not isinstance(records, list)
+            or not records
+            or len(records) > 1000
+            or not isinstance(directories, list)
+            or len(directories) > 2000
+        ):
+            raise ValueError("deletion journal records are invalid")
+        if os.path.abspath(str(operation.get("registry_path", ""))) != os.path.abspath(self.registry_path):
+            raise ValueError("deletion journal registry path is invalid")
+        _validate_generated_index_path(self.registry_path, (self.doc_indexes_dir,))
+        return records, directories
+
+    def _validate_deletion_snapshot(self, snapshot) -> None:
+        """Validate the optional pre-delete registry snapshot payload."""
+        if snapshot is None:
+            return
+        if not isinstance(snapshot, str) or len(snapshot) > 8 * 1024 * 1024:
+            raise ValueError("deletion journal registry snapshot is invalid")
+        try:
+            decoded_snapshot = base64.b64decode(snapshot, validate=True)
+            parsed_snapshot = json.loads(decoded_snapshot)
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                "deletion journal registry snapshot is invalid"
+            ) from exc
+        if (
+            not isinstance(parsed_snapshot, dict)
+            or not isinstance(parsed_snapshot.get("documents"), dict)
+        ):
+            raise ValueError("deletion journal registry snapshot schema is invalid")
+
+    def _validate_deletion_records(self, records: list) -> dict:
+        """Validate document records and return them keyed by record id."""
+        records_by_id = {}
+        for record in records:
+            if not isinstance(record, dict):
+                raise ValueError("deletion journal document record is invalid")
+            record_id = record.get("id")
+            source_path = record.get("path")
+            doc_id = record.get("doc_id")
+            if (
+                not isinstance(record_id, int)
+                or record_id <= 0
+                or not isinstance(source_path, str)
+                or not source_path
+                or not os.path.isabs(source_path)
+                or os.path.abspath(source_path) != source_path
+                or not isinstance(doc_id, str)
+                or self._generate_doc_id(source_path) != doc_id
+                or record_id in records_by_id
+            ):
+                raise ValueError("deletion journal document identity is invalid")
+            records_by_id[record_id] = (source_path, doc_id)
+        return records_by_id
+
+    def _validate_deletion_directories(
+        self, directories: list, records_by_id: dict
+    ) -> None:
+        """Validate one journal directory's staged/pending path pair."""
+        for entry in directories:
+            if not isinstance(entry, dict):
+                raise ValueError("deletion journal directory entry is invalid")
+            source_path = entry.get("source_path")
+            doc_id = entry.get("doc_id")
+            original = entry.get("original")
+            staged = entry.get("staged")
+            if not isinstance(source_path, str) or not isinstance(doc_id, str):
+                raise ValueError("deletion journal directory identity is invalid")
+            if not os.path.isabs(source_path) or os.path.abspath(source_path) != source_path:
+                raise ValueError("deletion journal source path is invalid")
+            if (source_path, doc_id) not in records_by_id.values():
+                raise ValueError("deletion journal directory has no matching document")
+            canonical = {
+                os.path.abspath(self._get_doc_index_dir(doc_id, source_path)),
+                os.path.abspath(self._get_legacy_doc_index_dir(doc_id, source_path)),
+            }
+            if not isinstance(original, str) or os.path.abspath(original) not in canonical:
+                raise ValueError("deletion journal original path is invalid")
+            if not isinstance(staged, str):
+                raise ValueError("deletion journal staged path is invalid")
+            staged = os.path.abspath(staged)
+            if (
+                os.path.dirname(staged) != os.path.dirname(original)
+                or not os.path.basename(staged).startswith(
+                    os.path.basename(original) + ".delete-pending-"
+                )
+                or not _HEX_UUID.fullmatch(
+                    os.path.basename(staged).rsplit(".delete-pending-", 1)[-1]
+                )
+            ):
+                raise ValueError("deletion journal staged suffix is invalid")
+            root = (
+                self.doc_indexes_dir
+                if os.path.dirname(original) == os.path.abspath(self.doc_indexes_dir)
+                else self.legacy_doc_indexes_dir
+            )
+            _validate_generated_index_path(original, (root,))
+            _validate_generated_index_path(staged, (root,))
+
+
+class RAGIndexLoadingMixin:
+    """Resolve, load, and unload per-document index directories."""
+
+    def _get_doc_index_dir(self, doc_id: str, file_path: str) -> str:
+        """Get the directory path for a document's index.
+
+        Args:
+            doc_id: Document ID
+            file_path: Path to the document file
+
+        Returns:
+            Absolute path to the document's index directory
+        """
+        filename = os.path.basename(file_path)
+        # Sanitize filename for directory name
+        safe_filename = "".join(
+            c if c.isalnum() or c in "._-" else "_" for c in filename
+        )
+        return os.path.join(self.doc_indexes_dir, f"{doc_id}_{safe_filename}")
+
+    def _get_legacy_doc_index_dir(self, doc_id: str, file_path: str) -> str:
+        """Return the legacy directory path for a document index."""
+        filename = os.path.basename(file_path)
+        safe_filename = "".join(
+            c if c.isalnum() or c in "._-" else "_" for c in filename
+        )
+        return os.path.join(
+            self.legacy_doc_indexes_dir,
+            f"{doc_id}_{safe_filename}",
+        )
+
+    def _load_doc_index(self, doc_id: str) -> Optional[DocumentVectorIndex]:
+        """Lazy load a document's index from disk.
+
+        Args:
+            doc_id: Document ID
+
+        Returns:
+            VectorStoreIndex or None if loading fails
+        """
+        # Check cache first
+        if doc_id in self._doc_indexes_cache:
+            return self._doc_indexes_cache[doc_id]
+
+        # Get doc info from registry
+        doc_info = self.index_registry["documents"].get(doc_id)
+        if not doc_info:
+            self.logger.warning(f"Document {doc_id} not found in registry")
+            return None
+
+        # Load from disk
+        try:
+            index_dir = self._resolve_doc_index_dir(doc_id, doc_info["path"])
+            if index_dir is None:
+                return None
+
+            doc_index = DocumentVectorIndex.load(index_dir)
+
+            # Cache it
+            self._doc_indexes_cache[doc_id] = doc_index
+            self._loaded_doc_ids.append(doc_id)
+
+            self.logger.debug(
+                f"Loaded index for document {doc_info['file_name']}"
+            )
+            return doc_index
+
+        except Exception as e:
+            self.logger.error(f"Error loading index for {doc_id}: {e}")
+            return None
+
+    def _resolve_doc_index_dir(
+        self,
+        doc_id: str,
+        file_path: str,
+    ) -> Optional[str]:
+        candidates = [
+            self._get_doc_index_dir(doc_id, file_path),
+            self._get_legacy_doc_index_dir(doc_id, file_path),
+        ]
+        for index_dir in candidates:
+            if DocumentVectorIndex.is_persisted(index_dir):
+                return index_dir
+        self.logger.warning(f"Index directory not found for {file_path}")
+        return None
+
+    def _unload_doc_index(self, doc_id: str):
+        """Unload a document's index from memory.
+
+        Args:
+            doc_id: Document ID to unload
+        """
+        if doc_id in self._doc_indexes_cache:
+            del self._doc_indexes_cache[doc_id]
+            if doc_id in self._loaded_doc_ids:
+                self._loaded_doc_ids.remove(doc_id)
+            self.logger.debug(f"Unloaded index for document {doc_id}")
+
+    def _save_index(self):
+        """Save the unified index to disk (legacy).
+
+        This method is kept for backward compatibility with old unified index.
+        Failures propagate to the caller instead of being logged
+        and swallowed.
+        """
+        if self._index:
+            os.makedirs(self.storage_persist_dir, exist_ok=True)
+            self._index.persist(self.storage_persist_dir)
+            self.logger.info("Unified index saved to storage")
+
+    def _load_index(self) -> Optional[DocumentVectorIndex]:
+        """Load the unified index from disk (legacy).
+
+        Returns:
+            VectorStoreIndex or None if loading fails
+        """
+        for persist_dir in self._index_candidates():
+            if not DocumentVectorIndex.is_persisted(persist_dir):
+                continue
+            try:
+                index = DocumentVectorIndex.load(persist_dir)
+                self.logger.info("Unified index loaded from storage")
+                return index
+            except Exception as e:
+                self.logger.error(f"Error loading index: {e}")
+        return None
+
+    def _index_candidates(self) -> list[str]:
+        paths = [self.storage_persist_dir]
+        if self.legacy_storage_persist_dir not in paths:
+            paths.append(self.legacy_storage_persist_dir)
+        return paths
+
+    def _detect_old_unified_index(self) -> Optional[str]:
+        """Check if there's an old unified index that needs migration.
+
+        Returns:
+            Path to the old unified index directory if it exists
+        """
+        for storage_dir in self._index_candidates():
+            docstore_path = os.path.join(storage_dir, "docstore.json")
+            if os.path.exists(docstore_path):
+                return storage_dir
+        return None
+
+
+class RAGIndexManagementMixin(RAGDeletionValidationMixin, RAGIndexLoadingMixin):
     """Mixin for RAG index management and registry operations."""
 
     def _load_registry(self) -> Dict[str, Any]:
@@ -393,123 +660,6 @@ class RAGIndexManagementMixin:
         self._write_deletion_journal(remaining)
         return pending_by_operation
 
-    def _validate_deletion_operation(self, operation: dict[str, Any]) -> None:
-        records, directories = self._validate_deletion_header(operation)
-        self._validate_deletion_snapshot(operation.get("registry_before_b64"))
-        records_by_id = self._validate_deletion_records(records)
-        self._validate_deletion_directories(directories, records_by_id)
-
-    def _validate_deletion_header(
-        self, operation: dict[str, Any]
-    ) -> tuple[list, list]:
-        """Validate operation id/phase/shape and registry path."""
-        operation_id = operation.get("operation_id")
-        if not isinstance(operation_id, str) or not _HEX_UUID.fullmatch(operation_id):
-            raise ValueError("deletion journal operation ID is invalid")
-        if operation.get("phase") not in {"preparing", "committed"}:
-            raise ValueError("deletion journal phase is invalid")
-        records = operation.get("document_records")
-        directories = operation.get("directories")
-        if (
-            not isinstance(records, list)
-            or not records
-            or len(records) > 1000
-            or not isinstance(directories, list)
-            or len(directories) > 2000
-        ):
-            raise ValueError("deletion journal records are invalid")
-        if os.path.abspath(str(operation.get("registry_path", ""))) != os.path.abspath(self.registry_path):
-            raise ValueError("deletion journal registry path is invalid")
-        _validate_generated_index_path(self.registry_path, (self.doc_indexes_dir,))
-        return records, directories
-
-    def _validate_deletion_snapshot(self, snapshot) -> None:
-        """Validate the optional pre-delete registry snapshot payload."""
-        if snapshot is None:
-            return
-        if not isinstance(snapshot, str) or len(snapshot) > 8 * 1024 * 1024:
-            raise ValueError("deletion journal registry snapshot is invalid")
-        try:
-            decoded_snapshot = base64.b64decode(snapshot, validate=True)
-            parsed_snapshot = json.loads(decoded_snapshot)
-        except (ValueError, json.JSONDecodeError) as exc:
-            raise ValueError(
-                "deletion journal registry snapshot is invalid"
-            ) from exc
-        if (
-            not isinstance(parsed_snapshot, dict)
-            or not isinstance(parsed_snapshot.get("documents"), dict)
-        ):
-            raise ValueError("deletion journal registry snapshot schema is invalid")
-
-    def _validate_deletion_records(self, records: list) -> dict:
-        """Validate document records and return them keyed by record id."""
-        records_by_id = {}
-        for record in records:
-            if not isinstance(record, dict):
-                raise ValueError("deletion journal document record is invalid")
-            record_id = record.get("id")
-            source_path = record.get("path")
-            doc_id = record.get("doc_id")
-            if (
-                not isinstance(record_id, int)
-                or record_id <= 0
-                or not isinstance(source_path, str)
-                or not source_path
-                or not os.path.isabs(source_path)
-                or os.path.abspath(source_path) != source_path
-                or not isinstance(doc_id, str)
-                or self._generate_doc_id(source_path) != doc_id
-                or record_id in records_by_id
-            ):
-                raise ValueError("deletion journal document identity is invalid")
-            records_by_id[record_id] = (source_path, doc_id)
-        return records_by_id
-
-    def _validate_deletion_directories(
-        self, directories: list, records_by_id: dict
-    ) -> None:
-        """Validate one journal directory's staged/pending path pair."""
-        for entry in directories:
-            if not isinstance(entry, dict):
-                raise ValueError("deletion journal directory entry is invalid")
-            source_path = entry.get("source_path")
-            doc_id = entry.get("doc_id")
-            original = entry.get("original")
-            staged = entry.get("staged")
-            if not isinstance(source_path, str) or not isinstance(doc_id, str):
-                raise ValueError("deletion journal directory identity is invalid")
-            if not os.path.isabs(source_path) or os.path.abspath(source_path) != source_path:
-                raise ValueError("deletion journal source path is invalid")
-            if (source_path, doc_id) not in records_by_id.values():
-                raise ValueError("deletion journal directory has no matching document")
-            canonical = {
-                os.path.abspath(self._get_doc_index_dir(doc_id, source_path)),
-                os.path.abspath(self._get_legacy_doc_index_dir(doc_id, source_path)),
-            }
-            if not isinstance(original, str) or os.path.abspath(original) not in canonical:
-                raise ValueError("deletion journal original path is invalid")
-            if not isinstance(staged, str):
-                raise ValueError("deletion journal staged path is invalid")
-            staged = os.path.abspath(staged)
-            if (
-                os.path.dirname(staged) != os.path.dirname(original)
-                or not os.path.basename(staged).startswith(
-                    os.path.basename(original) + ".delete-pending-"
-                )
-                or not _HEX_UUID.fullmatch(
-                    os.path.basename(staged).rsplit(".delete-pending-", 1)[-1]
-                )
-            ):
-                raise ValueError("deletion journal staged suffix is invalid")
-            root = (
-                self.doc_indexes_dir
-                if os.path.dirname(original) == os.path.abspath(self.doc_indexes_dir)
-                else self.legacy_doc_indexes_dir
-            )
-            _validate_generated_index_path(original, (root,))
-            _validate_generated_index_path(staged, (root,))
-
     def _restore_deletion_operation(self, operation: dict[str, Any]) -> None:
         snapshot = operation.get("registry_before_b64")
         _restore_registry(
@@ -601,148 +751,6 @@ class RAGIndexManagementMixin:
 
         self.index_registry["documents"][doc_id] = entry
         self._save_registry()
-
-    def _get_doc_index_dir(self, doc_id: str, file_path: str) -> str:
-        """Get the directory path for a document's index.
-
-        Args:
-            doc_id: Document ID
-            file_path: Path to the document file
-
-        Returns:
-            Absolute path to the document's index directory
-        """
-        filename = os.path.basename(file_path)
-        # Sanitize filename for directory name
-        safe_filename = "".join(
-            c if c.isalnum() or c in "._-" else "_" for c in filename
-        )
-        return os.path.join(self.doc_indexes_dir, f"{doc_id}_{safe_filename}")
-
-    def _get_legacy_doc_index_dir(self, doc_id: str, file_path: str) -> str:
-        """Return the legacy directory path for a document index."""
-        filename = os.path.basename(file_path)
-        safe_filename = "".join(
-            c if c.isalnum() or c in "._-" else "_" for c in filename
-        )
-        return os.path.join(
-            self.legacy_doc_indexes_dir,
-            f"{doc_id}_{safe_filename}",
-        )
-
-    def _load_doc_index(self, doc_id: str) -> Optional[DocumentVectorIndex]:
-        """Lazy load a document's index from disk.
-
-        Args:
-            doc_id: Document ID
-
-        Returns:
-            VectorStoreIndex or None if loading fails
-        """
-        # Check cache first
-        if doc_id in self._doc_indexes_cache:
-            return self._doc_indexes_cache[doc_id]
-
-        # Get doc info from registry
-        doc_info = self.index_registry["documents"].get(doc_id)
-        if not doc_info:
-            self.logger.warning(f"Document {doc_id} not found in registry")
-            return None
-
-        # Load from disk
-        try:
-            index_dir = self._resolve_doc_index_dir(doc_id, doc_info["path"])
-            if index_dir is None:
-                return None
-
-            doc_index = DocumentVectorIndex.load(index_dir)
-
-            # Cache it
-            self._doc_indexes_cache[doc_id] = doc_index
-            self._loaded_doc_ids.append(doc_id)
-
-            self.logger.debug(
-                f"Loaded index for document {doc_info['file_name']}"
-            )
-            return doc_index
-
-        except Exception as e:
-            self.logger.error(f"Error loading index for {doc_id}: {e}")
-            return None
-
-    def _resolve_doc_index_dir(
-        self,
-        doc_id: str,
-        file_path: str,
-    ) -> Optional[str]:
-        candidates = [
-            self._get_doc_index_dir(doc_id, file_path),
-            self._get_legacy_doc_index_dir(doc_id, file_path),
-        ]
-        for index_dir in candidates:
-            if DocumentVectorIndex.is_persisted(index_dir):
-                return index_dir
-        self.logger.warning(f"Index directory not found for {file_path}")
-        return None
-
-    def _unload_doc_index(self, doc_id: str):
-        """Unload a document's index from memory.
-
-        Args:
-            doc_id: Document ID to unload
-        """
-        if doc_id in self._doc_indexes_cache:
-            del self._doc_indexes_cache[doc_id]
-            if doc_id in self._loaded_doc_ids:
-                self._loaded_doc_ids.remove(doc_id)
-            self.logger.debug(f"Unloaded index for document {doc_id}")
-
-    def _save_index(self):
-        """Save the unified index to disk (legacy).
-
-        This method is kept for backward compatibility with old unified index.
-        Failures propagate to the caller instead of being logged
-        and swallowed.
-        """
-        if self._index:
-            os.makedirs(self.storage_persist_dir, exist_ok=True)
-            self._index.persist(self.storage_persist_dir)
-            self.logger.info("Unified index saved to storage")
-
-    def _load_index(self) -> Optional[DocumentVectorIndex]:
-        """Load the unified index from disk (legacy).
-
-        Returns:
-            VectorStoreIndex or None if loading fails
-        """
-        for persist_dir in self._index_candidates():
-            if not DocumentVectorIndex.is_persisted(persist_dir):
-                continue
-            try:
-                index = DocumentVectorIndex.load(persist_dir)
-                self.logger.info("Unified index loaded from storage")
-                return index
-            except Exception as e:
-                self.logger.error(f"Error loading index: {e}")
-        return None
-
-    def _index_candidates(self) -> list[str]:
-        paths = [self.storage_persist_dir]
-        if self.legacy_storage_persist_dir not in paths:
-            paths.append(self.legacy_storage_persist_dir)
-        return paths
-
-    def _detect_old_unified_index(self) -> Optional[str]:
-        """Check if there's an old unified index that needs migration.
-
-        Returns:
-            Path to the old unified index directory if it exists
-        """
-        for storage_dir in self._index_candidates():
-            docstore_path = os.path.join(storage_dir, "docstore.json")
-            if os.path.exists(docstore_path):
-                return storage_dir
-        return None
 
     def _migrate_from_unified_index(self, storage_dir: str):
         """Migrate from old unified index to per-document architecture.
