@@ -601,3 +601,163 @@ def test_peek_registered_api_happy_path(
         stub,
     )
     assert api_reference.peek_registered_api() is sentinel
+
+
+# --- 13. GUI bridge: connectivity probe and image decode log ---------------
+
+
+def test_is_connected_probe_failure_logs_and_returns_false(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A dead daemon still means 'not connected', with a debug trace."""
+    from airunner_services.daemon_client import gui_bridge_mixin
+
+    class _DeadClient(gui_bridge_mixin.GuiBridgeMixin):
+        def is_available(self) -> bool:
+            raise RuntimeError("daemon down")
+
+    with caplog.at_level(logging.DEBUG, logger=gui_bridge_mixin.logger.name):
+        assert _DeadClient().is_connected is False
+    assert "Daemon reachability check failed" in caplog.text
+
+
+def test_is_connected_happy_path() -> None:
+    """The happy path still reflects the daemon reachability."""
+    from airunner_services.daemon_client import gui_bridge_mixin
+
+    class _LiveClient(gui_bridge_mixin.GuiBridgeMixin):
+        def is_available(self) -> bool:
+            return True
+
+    assert _LiveClient().is_connected is True
+
+
+def _stub_pil_image(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stub PIL.Image.open: 'good' payloads pass, 'bad' raise."""
+
+    class _FakeImage:
+        def __init__(self, data: bytes) -> None:
+            self.data = data
+
+        def copy(self) -> Any:
+            return self
+
+    def _open(stream: Any) -> _FakeImage:
+        data = stream.read()
+        if data.startswith(b"bad"):
+            raise ValueError("corrupt bytes")
+        return _FakeImage(data)
+
+    pil_module = ModuleType("PIL")
+    image_module = ModuleType("PIL.Image")
+    image_module.open = _open  # type: ignore[attr-defined]
+    pil_module.Image = image_module  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "PIL", pil_module)
+    monkeypatch.setitem(sys.modules, "PIL.Image", image_module)
+
+
+def test_decode_images_skips_corrupt_and_logs(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One corrupt payload keeps the batch, with a debug trace."""
+    from airunner_services.daemon_client import gui_bridge_mixin
+
+    _stub_pil_image(monkeypatch)
+    with caplog.at_level(logging.DEBUG, logger=gui_bridge_mixin.logger.name):
+        images = gui_bridge_mixin.GuiBridgeMixin._decode_images(
+            [b"good-1", b"bad-bytes", b"good-2"]
+        )
+    assert [image.data for image in images] == [b"good-1", b"good-2"]
+    assert "Skipping image payload that failed to decode" in caplog.text
+
+
+# --- 14. Loopback token: missing vs unreadable reads, stat/chmod traces ----
+
+
+def test_load_loopback_token_missing_file_is_debug(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Any,
+) -> None:
+    """First run (no file yet) is the normal case: None, debug only."""
+    from airunner_services.api import loopback_token
+
+    monkeypatch.setattr(
+        loopback_token,
+        "loopback_token_path",
+        lambda: tmp_path / "loopback_token",
+    )
+    with caplog.at_level(logging.DEBUG, logger=loopback_token.logger.name):
+        assert loopback_token.load_loopback_token() is None
+    assert "No loopback token file at" in caplog.text
+    assert "Could not read loopback token" not in caplog.text
+
+
+def test_load_loopback_token_unreadable_warns(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Any,
+) -> None:
+    """Undecodable token bytes warn and refuse the token (None)."""
+    from airunner_services.api import loopback_token
+
+    token_path = tmp_path / "loopback_token"
+    token_path.write_bytes(b"\xff\xfe-not-utf8")
+    monkeypatch.setattr(
+        loopback_token,
+        "loopback_token_path",
+        lambda: token_path,
+    )
+    with caplog.at_level(logging.WARNING, logger=loopback_token.logger.name):
+        assert loopback_token.load_loopback_token() is None
+    assert "Could not read loopback token file" in caplog.text
+
+
+def test_load_loopback_token_happy_path(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    """A private, readable token file still loads normally."""
+    from airunner_services.api import loopback_token
+
+    token_path = tmp_path / "loopback_token"
+    token_path.write_text("secret-token-123\n", encoding="utf-8")
+    token_path.chmod(0o600)
+    monkeypatch.setattr(
+        loopback_token,
+        "loopback_token_path",
+        lambda: token_path,
+    )
+    assert loopback_token.load_loopback_token() == "secret-token-123"
+
+
+def test_has_weak_permissions_stat_failure_logs_and_returns_false(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A stat race traces at debug and still reports 'not weak'."""
+    from airunner_services.api import loopback_token
+
+    bad_path = MagicMock()
+    bad_path.stat.side_effect = OSError("file vanished")
+    with caplog.at_level(logging.DEBUG, logger=loopback_token.logger.name):
+        assert loopback_token._has_weak_permissions(bad_path) is False
+    assert "Could not stat loopback token file" in caplog.text
+
+
+def test_tighten_permissions_failure_logs_and_returns_false(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A chmod failure traces at debug and reports not-private."""
+    from airunner_services.api import loopback_token
+
+    def _boom(_path: Any, _mode: int) -> None:
+        raise OSError("read-only filesystem")
+
+    monkeypatch.setattr("os.chmod", _boom)
+    with caplog.at_level(logging.DEBUG, logger=loopback_token.logger.name):
+        assert loopback_token._tighten_permissions(object()) is False
+    assert "Could not tighten loopback token permissions" in caplog.text

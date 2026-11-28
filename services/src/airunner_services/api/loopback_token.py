@@ -39,7 +39,15 @@ def _has_weak_permissions(path: Path) -> bool:
     """Return whether one token file is readable beyond its owner."""
     try:
         mode = stat.S_IMODE(path.stat().st_mode)
-    except OSError:
+    except OSError as exc:
+        # The caller just read the file, so a stat failure here is a
+        # race or FS fault, not a weak-permissions verdict. Trace it.
+        logger.debug(
+            "Could not stat loopback token file %s (%s); treating "
+            "as not weak.",
+            path,
+            exc,
+        )
         return False
     return bool(mode & _WEAK_PERMISSION_MASK)
 
@@ -49,7 +57,14 @@ def _tighten_permissions(path: Path) -> bool:
     try:
         os.chmod(path, _LOOPBACK_TOKEN_MODE)
         mode = stat.S_IMODE(path.stat().st_mode)
-    except OSError:
+    except OSError as exc:
+        # Debug, not warning: the caller already warning-logs the
+        # refused token when tightening fails.
+        logger.debug(
+            "Could not tighten loopback token permissions on %s (%s).",
+            path,
+            exc,
+        )
         return False
     return (mode & _WEAK_PERMISSION_MASK) == 0
 
@@ -71,7 +86,20 @@ def load_loopback_token() -> str | None:
             )
             return None
         token = path.read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError):
+    except FileNotFoundError:
+        # First run: no token file yet, the caller creates one. This
+        # is the normal "not present" case, not a read failure.
+        logger.debug("No loopback token file at %s yet.", path)
+        return None
+    except (OSError, UnicodeDecodeError) as exc:
+        # Anything else (permissions, undecodable bytes, a directory)
+        # means the token exists but cannot be trusted: say so.
+        logger.warning(
+            "Could not read loopback token file %s (%s); refusing "
+            "to trust it.",
+            path,
+            exc,
+        )
         return None
     if not token:
         return None

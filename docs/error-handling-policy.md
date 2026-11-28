@@ -132,6 +132,32 @@ handlers, 590 silent, 265 trivial — seven trivial swallows removed.
 Classifiers differ slightly between slices, so treat the delta as
 directional, not exact.
 
+## Fixed in slice 4 (2 files, 5 handlers)
+
+All are log-and-fallback (no propagation change, no behavior change),
+in non-GPU paths only. `llm/`, `art/`, `workers/`, `runtimes/` untouched.
+
+1. `daemon_client/gui_bridge_mixin.py::is_connected` — probe failures
+   debug-log with traceback (via `getattr(self, "logger", None)` with
+   module-logger fallback, as the follow-up below specified); still
+   returns `False`.
+2. `daemon_client/gui_bridge_mixin.py::_decode_images` — one corrupt
+   payload debug-logs with traceback; the batch keeps the other images.
+3. `api/loopback_token.py::load_loopback_token` — read errors split:
+   `FileNotFoundError` (first run, token not yet created) debug-logs;
+   any other `OSError`/`UnicodeDecodeError` warning-logs and refuses
+   the token (`None`). Never logs token bytes.
+4. `api/loopback_token.py::_has_weak_permissions` — stat failures
+   debug-log and still report `False` (the caller just read the file,
+   so this is a race/FS fault, not a weak-permissions verdict).
+5. `api/loopback_token.py::_tighten_permissions` — chmod/stat failures
+   debug-log and still report `False`; the caller already warning-logs
+   the refused token, so no double warning.
+
+Regression tests: `test_error_handling_2485.py` (slice-4 section, 8 new
+tests; 33 total). Adjacent suites `test_loopback_auth.py` +
+`test_release_d03.py`: 32 passed.
+
 ## Enumerated follow-ups (not fixed here)
 
 Remainder of the 285 trivial swallows, grouped for later slices. All
