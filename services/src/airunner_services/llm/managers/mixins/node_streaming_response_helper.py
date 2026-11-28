@@ -35,21 +35,11 @@ class NodeStreamingResponseHelper:
         state = StreamingState()
         event_sink = resolve_llm_workflow_event_sink(self._owner)
         request_id = getattr(self._owner, "_current_request_id", None)
-        requested_max_tokens = generation_kwargs.get("max_new_tokens")
-        if requested_max_tokens is None:
-            requested_max_tokens = generation_kwargs.get("max_tokens")
         original_max_tokens = None
         try:
-            if requested_max_tokens is not None and hasattr(
-                self._owner._chat_model,
-                "max_tokens",
-            ):
-                original_max_tokens = getattr(
-                    self._owner._chat_model,
-                    "max_tokens",
-                    None,
-                )
-                self._owner._chat_model.max_tokens = requested_max_tokens
+            original_max_tokens = self._apply_requested_max_tokens(
+                generation_kwargs
+            )
             self._owner.logger.info(
                 "[STREAM] Starting stream from chat_model type: %s",
                 type(self._owner._chat_model).__name__,
@@ -66,47 +56,7 @@ class NodeStreamingResponseHelper:
                 request_id,
                 event_sink,
             )
-            # Fallback for a <tool_call> block whose JSON never resolved
-            # into anything usable: without this, _filter_tool_markup's
-            # buffering means the model's entire response is silently
-            # gone (no visible text, no tool call), even though it wrote
-            # real, substantial output — the resulting AIMessage looks
-            # exactly like a genuine empty generation from the caller's
-            # perspective. Only applies when NOTHING else survived.
-            resolved_tool_calls = state.collected_tool_calls or (
-                getattr(state.last_chunk_message, "tool_calls", None) or []
-            )
-            if (
-                not state.streamed_content
-                and not resolved_tool_calls
-                and state.last_tool_call_raw_text
-            ):
-                state.streamed_content = [state.last_tool_call_raw_text]
-            if state.streamed_content or state.last_chunk_message:
-                thinking_to_save = self._thinking_helper.thinking_to_save(state)
-                return self._owner._get_response_generation_helper().create_streamed_message(
-                    state.streamed_content,
-                    state.last_chunk_message,
-                    state.collected_tool_calls,
-                    thinking_to_save,
-                )
-            self._owner.logger.error(
-                "No generation chunks were returned; emitting empty AIMessage"
-            )
-            if self._owner._token_callback:
-                try:
-                    self._owner._token_callback("[generation stalled]")
-                except Exception as callback_error:
-                    self._owner.logger.error(
-                        "Token callback failed while reporting stalled generation: %s",
-                        callback_error,
-                        exc_info=True,
-                    )
-            return AIMessage(
-                content="",
-                additional_kwargs={"error": "no_generation_chunks"},
-                tool_calls=[],
-            )
+            return self._build_final_message(state)
         except Exception as exc:
             self._owner.logger.error(
                 "Error during streamed model call: %s",
@@ -117,6 +67,68 @@ class NodeStreamingResponseHelper:
             if original_max_tokens is not None:
                 self._owner._chat_model.max_tokens = original_max_tokens
         return None
+
+    def _apply_requested_max_tokens(self, generation_kwargs: Dict):
+        """Apply the requested max tokens; return the original to restore."""
+        requested_max_tokens = generation_kwargs.get("max_new_tokens")
+        if requested_max_tokens is None:
+            requested_max_tokens = generation_kwargs.get("max_tokens")
+        original_max_tokens = None
+        if requested_max_tokens is not None and hasattr(
+            self._owner._chat_model,
+            "max_tokens",
+        ):
+            original_max_tokens = getattr(
+                self._owner._chat_model,
+                "max_tokens",
+                None,
+            )
+            self._owner._chat_model.max_tokens = requested_max_tokens
+        return original_max_tokens
+
+    def _build_final_message(self, state: StreamingState) -> Optional[AIMessage]:
+        """Assemble the final streamed message or an empty error fallback."""
+        # Fallback for a <tool_call> block whose JSON never resolved
+        # into anything usable: without this, _filter_tool_markup's
+        # buffering means the model's entire response is silently
+        # gone (no visible text, no tool call), even though it wrote
+        # real, substantial output — the resulting AIMessage looks
+        # exactly like a genuine empty generation from the caller's
+        # perspective. Only applies when NOTHING else survived.
+        resolved_tool_calls = state.collected_tool_calls or (
+            getattr(state.last_chunk_message, "tool_calls", None) or []
+        )
+        if (
+            not state.streamed_content
+            and not resolved_tool_calls
+            and state.last_tool_call_raw_text
+        ):
+            state.streamed_content = [state.last_tool_call_raw_text]
+        if state.streamed_content or state.last_chunk_message:
+            thinking_to_save = self._thinking_helper.thinking_to_save(state)
+            return self._owner._get_response_generation_helper().create_streamed_message(
+                state.streamed_content,
+                state.last_chunk_message,
+                state.collected_tool_calls,
+                thinking_to_save,
+            )
+        self._owner.logger.error(
+            "No generation chunks were returned; emitting empty AIMessage"
+        )
+        if self._owner._token_callback:
+            try:
+                self._owner._token_callback("[generation stalled]")
+            except Exception as callback_error:
+                self._owner.logger.error(
+                    "Token callback failed while reporting stalled generation: %s",
+                    callback_error,
+                    exc_info=True,
+                )
+        return AIMessage(
+            content="",
+            additional_kwargs={"error": "no_generation_chunks"},
+            tool_calls=[],
+        )
 
     def _process_chunk(
         self,
