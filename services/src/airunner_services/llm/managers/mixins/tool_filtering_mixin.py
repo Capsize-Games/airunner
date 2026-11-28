@@ -38,19 +38,16 @@ class ToolFilteringMixin:
         raw_mode: bool = False,
     ) -> ToolSelectionPlan:
         """Return the canonical tool-selection plan for one request."""
-        selected_categories = None
-        resolved_force_tool = force_tool
-        if auto_select:
-            selected_categories, resolved_force_tool = (
-                self._auto_select_tool_categories(
-                    prompt=prompt,
-                    force_tool=force_tool,
-                    allow_thinking=allow_thinking,
-                    request_id=request_id,
-                )
+        selected_categories, resolved_force_tool = (
+            self._resolve_plan_categories(
+                prompt,
+                tool_categories,
+                force_tool,
+                allow_thinking,
+                request_id,
+                auto_select,
             )
-        elif tool_categories is not None:
-            selected_categories = list(tool_categories)
+        )
 
         if not self._workflow_manager or not self._tool_manager:
             self.logger.warning(
@@ -74,6 +71,39 @@ class ToolFilteringMixin:
                 raw_mode=raw_mode,
             )
 
+        return self._build_filtered_plan(
+            selected_categories, resolved_force_tool, action
+        )
+
+    def _resolve_plan_categories(
+        self,
+        prompt,
+        tool_categories,
+        force_tool,
+        allow_thinking,
+        request_id,
+        auto_select,
+    ):
+        """Resolve the selected categories and any auto force override."""
+        selected_categories = None
+        resolved_force_tool = force_tool
+        if auto_select:
+            selected_categories, resolved_force_tool = (
+                self._auto_select_tool_categories(
+                    prompt=prompt,
+                    force_tool=force_tool,
+                    allow_thinking=allow_thinking,
+                    request_id=request_id,
+                )
+            )
+        elif tool_categories is not None:
+            selected_categories = list(tool_categories)
+        return selected_categories, resolved_force_tool
+
+    def _build_filtered_plan(
+        self, selected_categories, resolved_force_tool, action
+    ) -> ToolSelectionPlan:
+        """Build the plan from explicit categories, filtered to real tools."""
         effective_categories = self._normalize_tool_categories(
             selected_categories
         )
