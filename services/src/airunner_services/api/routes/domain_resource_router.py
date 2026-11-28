@@ -22,6 +22,15 @@ from .domain_resource_store import (
 def build_domain_router(domain: str) -> APIRouter:
     """Build one router for a domain resource namespace."""
     router = APIRouter()
+    _register_singleton_routes(router, domain)
+    _register_layer_routes(router, domain)
+    _register_record_routes(router, domain)
+    _register_delete_routes(router, domain)
+    return router
+
+
+def _register_singleton_routes(router: APIRouter, domain: str) -> None:
+    """Register the singleton read/write routes for one domain."""
 
     @router.get("/resources/{resource}/singleton")
     async def get_singleton_route(
@@ -45,6 +54,10 @@ def build_domain_router(domain: str) -> APIRouter:
         if record is None:
             return create_record(domain, resource, body)
         return update_record(domain, resource, int(record["id"]), body)
+
+
+def _register_layer_routes(router: APIRouter, domain: str) -> None:
+    """Register the layer read/write routes for one domain."""
 
     @router.get("/resources/{resource}/layers/{layer_id}")
     async def get_layer_resource(
@@ -82,6 +95,10 @@ def build_domain_router(domain: str) -> APIRouter:
             resource,
             MutationRequest(values=values, eager_load=body.eager_load),
         )
+
+
+def _register_record_routes(router: APIRouter, domain: str) -> None:
+    """Register the collection query and record CRUD routes."""
 
     @router.post("/resources/{resource}/query")
     async def query_collection(
@@ -126,6 +143,10 @@ def build_domain_router(domain: str) -> APIRouter:
         """Update one record for this domain."""
         return update_record(domain, resource, record_id, body)
 
+
+def _register_delete_routes(router: APIRouter, domain: str) -> None:
+    """Register the single and batch delete routes for one domain."""
+
     @router.delete("/resources/{resource}/{record_id}")
     async def delete_record_route(
         resource: str,
@@ -150,5 +171,3 @@ def build_domain_router(domain: str) -> APIRouter:
             document_ids = records_to_delete(domain, resource, body.filters)
             return await delete_documents_via_worker(document_ids)
         return delete_records(domain, resource, body)
-
-    return router
