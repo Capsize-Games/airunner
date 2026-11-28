@@ -373,71 +373,107 @@ class SidecarArtClient(RuntimeClient):
 		invocation = ArtInvocationRequest.model_validate(request.payload)
 		with self._invoke_lock:
 			try:
-				settings = self._settings_for_invocation(invocation)
-				self._ensure_launcher(settings)
-				launcher = self._require_launcher()
-				logger.info(
-					"[SidecarArtClient] Starting sidecar launcher "
-					f"(endpoint={launcher.endpoint})"
+				job_id, status, payload, error = (
+					self._run_sidecar_art_job(
+						request, invocation, progress_callback
+					)
 				)
-				launcher.start()
-				self._require_execution_finished_status()
-				logger.info(
-					"[SidecarArtClient] Sidecar launcher ready, "
-					"submitting art job"
-				)
-				if self._last_known_model_status not in {"loaded", "ready"}:
-					self._remember_model_status("loading")
-				try:
-					job_id = self._submit_job(invocation)
-				except Exception as exc:
-					self._settle_ambiguous_submission()
-					raise RuntimeError(
-						"Art job submission outcome was uncertain; the client "
-						"closed or stopped the owned sidecar before releasing "
-						"its reservation"
-					) from exc
-				logger.info(
-					"[SidecarArtClient] Art job submitted to sidecar: "
-					f"job_id={job_id}"
-				)
-				cancel_on_track = self._track_job(
-					request.request_id, job_id
-				)
-				if cancel_on_track:
-					self._best_effort_cancel(job_id)
-				if progress_callback is not None:
-					try:
-						progress_callback(
-							{
-								"job_id": job_id,
-								"status": "running",
-								"progress": 2.0,
-								"phase": "submitted",
-							}
-						)
-					except Exception as exc:
-						logger.warning(
-							"Sidecar art progress callback failed "
-							"(type=%s)",
-							type(exc).__name__,
-						)
-				status, payload, error = self._wait_for_job(
-					job_id,
-					progress_callback,
-				)
-				# Reconcile the cached model status at the completion boundary
-				# so a failed/timed-out job can never leave the daemon stuck
-				# reporting "loading" for an idle sidecar.
-				if status is messages.EnvelopeStatus.SUCCEEDED:
-					self._remember_model_status("loaded")
-				else:
-					self._remember_model_status("unloaded")
 			except Exception as exc:
 				return self._runtime_error_response(request.request_id, str(exc))
 			finally:
 				self._untrack_job(request.request_id)
 
+		return self._terminal_art_response(
+			request, messages, status, payload, error, job_id
+		)
+
+	def _run_sidecar_art_job(self, request: Any, invocation: Any, progress_callback: Optional[ProgressCallback]) -> tuple[str, Any, Any, Any]:
+		"""Start the sidecar, submit, track, and wait for one art job."""
+		self._start_sidecar_for_job(invocation)
+		job_id = self._submit_tracked_job(invocation)
+		self._notify_job_submitted(request, job_id, progress_callback)
+		status, payload, error = self._wait_and_reconcile_job(
+			job_id, progress_callback
+		)
+		return job_id, status, payload, error
+
+	def _start_sidecar_for_job(self, invocation: Any) -> None:
+		"""Ensure the sidecar launcher is ready for one art job."""
+		settings = self._settings_for_invocation(invocation)
+		self._ensure_launcher(settings)
+		launcher = self._require_launcher()
+		logger.info(
+			"[SidecarArtClient] Starting sidecar launcher "
+			f"(endpoint={launcher.endpoint})"
+		)
+		launcher.start()
+		self._require_execution_finished_status()
+		logger.info(
+			"[SidecarArtClient] Sidecar launcher ready, "
+			"submitting art job"
+		)
+		if self._last_known_model_status not in {"loaded", "ready"}:
+			self._remember_model_status("loading")
+
+	def _submit_tracked_job(self, invocation: Any) -> str:
+		"""Submit one art job, settling ambiguous outcomes first."""
+		try:
+			job_id = self._submit_job(invocation)
+		except Exception as exc:
+			self._settle_ambiguous_submission()
+			raise RuntimeError(
+				"Art job submission outcome was uncertain; the client "
+				"closed or stopped the owned sidecar before releasing "
+				"its reservation"
+			) from exc
+		logger.info(
+			"[SidecarArtClient] Art job submitted to sidecar: "
+			f"job_id={job_id}"
+		)
+		return job_id
+
+	def _notify_job_submitted(self, request: Any, job_id: str, progress_callback: Optional[ProgressCallback]) -> None:
+		"""Track one submitted job and emit its submitted progress event."""
+		cancel_on_track = self._track_job(
+			request.request_id, job_id
+		)
+		if cancel_on_track:
+			self._best_effort_cancel(job_id)
+		if progress_callback is not None:
+			try:
+				progress_callback(
+					{
+						"job_id": job_id,
+						"status": "running",
+						"progress": 2.0,
+						"phase": "submitted",
+					}
+				)
+			except Exception as exc:
+				logger.warning(
+					"Sidecar art progress callback failed "
+					"(type=%s)",
+					type(exc).__name__,
+				)
+
+	def _wait_and_reconcile_job(self, job_id: str, progress_callback: Optional[ProgressCallback]) -> tuple[Any, Any, Any]:
+		"""Wait for one job and reconcile the cached model status."""
+		messages = load_message_types()
+		status, payload, error = self._wait_for_job(
+			job_id,
+			progress_callback,
+		)
+		# Reconcile the cached model status at the completion boundary
+		# so a failed/timed-out job can never leave the daemon stuck
+		# reporting "loading" for an idle sidecar.
+		if status is messages.EnvelopeStatus.SUCCEEDED:
+			self._remember_model_status("loaded")
+		else:
+			self._remember_model_status("unloaded")
+		return status, payload, error
+
+	def _terminal_art_response(self, request: Any, messages: Any, status: Any, payload: Any, error: Any, job_id: str) -> Any:
+		"""Build the terminal envelope for one finished art job."""
 		if status is messages.EnvelopeStatus.CANCELLED:
 			return messages.ResponseEnvelope(
 				request_id=request.request_id,
