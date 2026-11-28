@@ -57,6 +57,42 @@ class RAGIndexManagementMixin:
         if not requested_ids:
             return {"deleted": True, "count": 0, "cleanup_pending": []}
 
+        (
+            registry_path,
+            registry_before,
+            registry_before_bytes,
+            operation_id,
+        ) = self._prepare_document_deletion()
+        try:
+            operation, next_registry, removed_doc_ids = (
+                self._execute_document_deletion(
+                    requested_ids,
+                    registry_path,
+                    registry_before,
+                    registry_before_bytes,
+                    operation_id,
+                )
+            )
+        except Exception:
+            try:
+                self._retry_pending_index_cleanup()
+                self._index_registry = registry_before
+            except Exception as rollback_exc:
+                raise RuntimeError(
+                    f"document deletion failed; recovery journal retained: {rollback_exc}"
+                ) from rollback_exc
+            raise
+
+        return self._complete_document_deletion(
+            operation,
+            next_registry,
+            removed_doc_ids,
+            requested_ids,
+            operation_id,
+        )
+
+    def _prepare_document_deletion(self):
+        """Validate the registry and snapshot it for one deletion."""
         self._retry_pending_index_cleanup()
         registry_path = os.path.abspath(self.registry_path)
         _validate_generated_index_path(registry_path, (self.doc_indexes_dir,))
@@ -69,85 +105,168 @@ class RAGIndexManagementMixin:
         if registry_before_bytes is not None and len(registry_before_bytes) > 6 * 1024 * 1024:
             raise ValueError("registry snapshot exceeds deletion journal limit")
         operation_id = uuid.uuid4().hex
-        removed_doc_ids: list[str] = []
-        try:
-            with session_scope() as session:
-                records = (
-                    session.query(DBDocument)
-                    .filter(DBDocument.id.in_(requested_ids))
-                    .all()
-                )
-                record_ids = {int(record.id) for record in records}
-                if record_ids != set(requested_ids):
-                    raise LookupError("one or more documents were not found")
+        return registry_path, registry_before, registry_before_bytes, operation_id
 
-                next_registry = copy.deepcopy(registry_before)
-                document_records = []
-                directory_entries = []
-                planned_index_paths = set()
-                for record in records:
-                    doc_id = self._generate_doc_id(record.path)
-                    removed_doc_ids.append(doc_id)
-                    document_records.append(
-                        {"id": int(record.id), "path": os.path.abspath(record.path), "doc_id": doc_id}
-                    )
-                    for index_path in (
-                        self._get_doc_index_dir(doc_id, record.path),
-                        self._get_legacy_doc_index_dir(doc_id, record.path),
-                    ):
-                        index_path = os.path.abspath(index_path)
-                        if index_path in planned_index_paths:
-                            continue
-                        planned_index_paths.add(index_path)
-                        if not os.path.lexists(index_path):
-                            continue
-                        _validate_generated_index_path(
-                            index_path,
-                            (self.doc_indexes_dir, self.legacy_doc_indexes_dir),
-                        )
-                        if not os.path.isdir(index_path):
-                            raise ValueError("generated index path is not a directory")
-                        staged_path = f"{index_path}.delete-pending-{uuid.uuid4().hex}"
-                        directory_entries.append(
-                            {
-                                "doc_id": doc_id,
-                                "source_path": os.path.abspath(record.path),
-                                "original": os.path.abspath(index_path),
-                                "staged": os.path.abspath(staged_path),
-                            }
-                        )
-                    next_registry.setdefault("documents", {}).pop(doc_id, None)
+    def _execute_document_deletion(
+        self,
+        requested_ids,
+        registry_path,
+        registry_before,
+        registry_before_bytes,
+        operation_id,
+    ):
+        """Run one transactional delete and return its journal artifacts."""
+        with session_scope() as session:
+            records = self._fetch_deletion_records(session, requested_ids)
+            (
+                next_registry,
+                document_records,
+                directory_entries,
+                removed_doc_ids,
+            ) = self._plan_document_deletion_records(records, registry_before)
+            operation = self._build_deletion_operation(
+                operation_id,
+                document_records,
+                directory_entries,
+                registry_path,
+                registry_before_bytes,
+            )
+            self._apply_document_deletion(
+                operation,
+                directory_entries,
+                next_registry,
+                registry_path,
+                session,
+                records,
+            )
+        return operation, next_registry, removed_doc_ids
 
-                operation = {
-                    "operation_id": operation_id,
-                    "phase": "preparing",
-                    "document_records": document_records,
-                    "directories": directory_entries,
-                    "registry_path": registry_path,
-                    "registry_before_b64": (
-                        base64.b64encode(registry_before_bytes).decode("ascii")
-                        if registry_before_bytes is not None
-                        else None
-                    ),
-                }
-                self._store_deletion_operation(operation)
-                for entry in directory_entries:
-                    os.replace(entry["original"], entry["staged"])
-                _write_json_atomically(registry_path, next_registry)
-                self._index_registry = next_registry
-                for record in records:
-                    session.delete(record)
-                session.flush()
-        except Exception:
-            try:
-                self._retry_pending_index_cleanup()
-                self._index_registry = registry_before
-            except Exception as rollback_exc:
-                raise RuntimeError(
-                    f"document deletion failed; recovery journal retained: {rollback_exc}"
-                ) from rollback_exc
-            raise
+    def _fetch_deletion_records(self, session, requested_ids):
+        """Fetch every requested document row or raise LookupError."""
+        records = (
+            session.query(DBDocument)
+            .filter(DBDocument.id.in_(requested_ids))
+            .all()
+        )
+        record_ids = {int(record.id) for record in records}
+        if record_ids != set(requested_ids):
+            raise LookupError("one or more documents were not found")
+        return records
 
+    def _plan_document_deletion_records(self, records, registry_before):
+        """Plan journal records, index moves, and the next registry."""
+        next_registry = copy.deepcopy(registry_before)
+        document_records = []
+        directory_entries = []
+        removed_doc_ids = []
+        planned_index_paths = set()
+        for record in records:
+            document_record, entries, doc_id = (
+                self._plan_one_document_deletion(record, planned_index_paths)
+            )
+            removed_doc_ids.append(doc_id)
+            document_records.append(document_record)
+            directory_entries.extend(entries)
+            next_registry.setdefault("documents", {}).pop(doc_id, None)
+        return next_registry, document_records, directory_entries, removed_doc_ids
+
+    def _plan_one_document_deletion(self, record, planned_index_paths):
+        """Map one document row to its journal record and index moves."""
+        doc_id = self._generate_doc_id(record.path)
+        document_record = {
+            "id": int(record.id),
+            "path": os.path.abspath(record.path),
+            "doc_id": doc_id,
+        }
+        entries = self._plan_record_index_paths(
+            record, doc_id, planned_index_paths
+        )
+        return document_record, entries, doc_id
+
+    def _plan_record_index_paths(self, record, doc_id, planned_index_paths):
+        """Return journal entries for one record's current and legacy indexes."""
+        entries = []
+        for index_path in (
+            self._get_doc_index_dir(doc_id, record.path),
+            self._get_legacy_doc_index_dir(doc_id, record.path),
+        ):
+            index_path = os.path.abspath(index_path)
+            if index_path in planned_index_paths:
+                continue
+            planned_index_paths.add(index_path)
+            if not os.path.lexists(index_path):
+                continue
+            entries.append(
+                self._planned_index_entry(record, doc_id, index_path)
+            )
+        return entries
+
+    def _planned_index_entry(self, record, doc_id, index_path):
+        """Return the journal entry for one existing generated index path."""
+        _validate_generated_index_path(
+            index_path,
+            (self.doc_indexes_dir, self.legacy_doc_indexes_dir),
+        )
+        if not os.path.isdir(index_path):
+            raise ValueError("generated index path is not a directory")
+        staged_path = f"{index_path}.delete-pending-{uuid.uuid4().hex}"
+        return {
+            "doc_id": doc_id,
+            "source_path": os.path.abspath(record.path),
+            "original": os.path.abspath(index_path),
+            "staged": os.path.abspath(staged_path),
+        }
+
+    def _build_deletion_operation(
+        self,
+        operation_id,
+        document_records,
+        directory_entries,
+        registry_path,
+        registry_before_bytes,
+    ):
+        """Assemble the preparing-phase deletion journal operation."""
+        return {
+            "operation_id": operation_id,
+            "phase": "preparing",
+            "document_records": document_records,
+            "directories": directory_entries,
+            "registry_path": registry_path,
+            "registry_before_b64": (
+                base64.b64encode(registry_before_bytes).decode("ascii")
+                if registry_before_bytes is not None
+                else None
+            ),
+        }
+
+    def _apply_document_deletion(
+        self,
+        operation,
+        directory_entries,
+        next_registry,
+        registry_path,
+        session,
+        records,
+    ) -> None:
+        """Stage, persist, and remove rows for one planned deletion."""
+        self._store_deletion_operation(operation)
+        for entry in directory_entries:
+            os.replace(entry["original"], entry["staged"])
+        _write_json_atomically(registry_path, next_registry)
+        self._index_registry = next_registry
+        for record in records:
+            session.delete(record)
+        session.flush()
+
+    def _complete_document_deletion(
+        self,
+        operation,
+        next_registry,
+        removed_doc_ids,
+        requested_ids,
+        operation_id,
+    ) -> dict[str, Any]:
+        """Commit the deletion journal and report pending cleanup."""
         operation["phase"] = "committed"
         try:
             self._store_deletion_operation(operation)
