@@ -331,34 +331,11 @@ class DownloadJobService:
         """Run one HuggingFace download inside a background thread."""
         self._update_job(job_id, 0.0, JobStatus.RUNNING)
         worker = self._huggingface_worker_factory()
-        completion: dict[str, Any] | None = None
-        failure: str | None = None
-        stop_watch = threading.Event()
 
-        def handle_signal(code: object, data: dict[str, Any] | None = None) -> None:
-            """Fold one worker signal into job progress or completion."""
-            nonlocal completion, failure
-            payload = data or {}
-            if code == WorkerSignalCode.UPDATE_DOWNLOAD_LOG:
-                self._record_log_message(job_id, str(payload.get("message") or ""))
-                return
-            if code == WorkerSignalCode.UPDATE_DOWNLOAD_PROGRESS:
-                progress = float(payload.get("progress") or 0.0)
-                self._update_job(job_id, progress, JobStatus.RUNNING)
-                return
-            if code == WorkerSignalCode.UPDATE_FILE_DOWNLOAD_PROGRESS:
-                self._record_file_progress(
-                    job_id,
-                    str(payload.get("filename") or ""),
-                    int(payload.get("downloaded") or 0),
-                    int(payload.get("total") or 0),
-                )
-                return
-            if code == WorkerSignalCode.HUGGINGFACE_DOWNLOAD_COMPLETE:
-                completion = payload
-                return
-            if code == WorkerSignalCode.HUGGINGFACE_DOWNLOAD_FAILED:
-                failure = str(payload.get("error") or "Download failed")
+        handle_signal, outcome = self._make_huggingface_signal_handler(
+            job_id
+        )
+        stop_watch = threading.Event()
 
         def watch_cancel() -> None:
             """Propagate job cancellation into the download worker."""
@@ -376,29 +353,11 @@ class DownloadJobService:
             if cancel_event.is_set() or worker.is_cancelled:
                 self._cancel_job(job_id)
                 return
-            if failure is not None:
-                self._fail_job(job_id, failure)
+            if outcome["failure"] is not None:
+                self._fail_job(job_id, outcome["failure"])
                 return
-            if completion is None:
-                self._fail_job(
-                    job_id,
-                    "Download ended without completion signal",
-                )
-                return
-            model_path = str(completion.get("model_path") or request.output_dir or "")
-            self._complete_job(
-                job_id,
-                {
-                    "provider": "huggingface",
-                    "repo_id": str(
-                        completion.get("repo_id") or request.repo_id
-                    ),
-                    "model_type": str(
-                        completion.get("model_type") or request.model_type
-                    ),
-                    "paths": [model_path] if model_path else [],
-                    "pipeline_action": completion.get("pipeline_action"),
-                },
+            self._complete_huggingface_result(
+                job_id, request, outcome["completion"]
             )
         except Exception as exc:
             self._fail_job(job_id, str(exc))
@@ -473,6 +432,62 @@ class DownloadJobService:
             )
 
         return progress
+
+    def _make_huggingface_signal_handler(self, job_id: str):
+        """Build the signal handler folding worker events into outcomes."""
+        outcome: dict[str, Any] = {"completion": None, "failure": None}
+
+        def handle_signal(code: object, data: dict[str, Any] | None = None) -> None:
+            """Fold one worker signal into job progress or completion."""
+            payload = data or {}
+            if code == WorkerSignalCode.UPDATE_DOWNLOAD_LOG:
+                self._record_log_message(job_id, str(payload.get("message") or ""))
+                return
+            if code == WorkerSignalCode.UPDATE_DOWNLOAD_PROGRESS:
+                progress = float(payload.get("progress") or 0.0)
+                self._update_job(job_id, progress, JobStatus.RUNNING)
+                return
+            if code == WorkerSignalCode.UPDATE_FILE_DOWNLOAD_PROGRESS:
+                self._record_file_progress(
+                    job_id,
+                    str(payload.get("filename") or ""),
+                    int(payload.get("downloaded") or 0),
+                    int(payload.get("total") or 0),
+                )
+                return
+            if code == WorkerSignalCode.HUGGINGFACE_DOWNLOAD_COMPLETE:
+                outcome["completion"] = payload
+                return
+            if code == WorkerSignalCode.HUGGINGFACE_DOWNLOAD_FAILED:
+                outcome["failure"] = str(payload.get("error") or "Download failed")
+
+        return handle_signal, outcome
+
+    def _complete_huggingface_result(
+        self, job_id: str, request, completion
+    ) -> None:
+        """Complete or fail one HuggingFace job from its worker signals."""
+        if completion is None:
+            self._fail_job(
+                job_id,
+                "Download ended without completion signal",
+            )
+            return
+        model_path = str(completion.get("model_path") or request.output_dir or "")
+        self._complete_job(
+            job_id,
+            {
+                "provider": "huggingface",
+                "repo_id": str(
+                    completion.get("repo_id") or request.repo_id
+                ),
+                "model_type": str(
+                    completion.get("model_type") or request.model_type
+                ),
+                "paths": [model_path] if model_path else [],
+                "pipeline_action": completion.get("pipeline_action"),
+            },
+        )
 
     def _complete_huggingface_job(
         self, job_id: str, repo_id: str, filename: str, path

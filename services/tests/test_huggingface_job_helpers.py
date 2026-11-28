@@ -16,6 +16,8 @@ def _make_service():
     service._tracker.update_progress = AsyncMock()
     service._record_file_progress = MagicMock()
     service._complete_job = MagicMock()
+    service._update_job = MagicMock()
+    service._fail_job = AsyncMock()
     return service
 
 
@@ -65,3 +67,44 @@ def test_complete_job_payload():
             "paths": ["/tmp/f.bin"],
         },
     )
+
+
+def test_signal_handler_folds_completion():
+    from airunner_services.downloads.job_service import WorkerSignalCode
+
+    service = _make_service()
+    handler, outcome = service._make_huggingface_signal_handler("j1")
+    handler(
+        WorkerSignalCode.HUGGINGFACE_DOWNLOAD_COMPLETE,
+        {"model_path": "/m"},
+    )
+    assert outcome["completion"] == {"model_path": "/m"}
+    assert outcome["failure"] is None
+
+
+def test_signal_handler_folds_failure():
+    from airunner_services.downloads.job_service import WorkerSignalCode
+
+    service = _make_service()
+    handler, outcome = service._make_huggingface_signal_handler("j1")
+    handler(WorkerSignalCode.HUGGINGFACE_DOWNLOAD_FAILED, {"error": "boom"})
+    assert outcome["failure"] == "boom"
+
+
+def test_signal_handler_progress_updates_job():
+    from airunner_services.downloads.job_service import WorkerSignalCode
+
+    service = _make_service()
+    handler, _ = service._make_huggingface_signal_handler("j1")
+    handler(WorkerSignalCode.UPDATE_DOWNLOAD_PROGRESS, {"progress": 0.5})
+    service._update_job.assert_called()
+
+
+def test_complete_result_without_completion_fails():
+    service = _make_service()
+    request = MagicMock()
+    request.output_dir = "/out"
+    request.repo_id = "r"
+    request.model_type = "m"
+    service._complete_huggingface_result("j", request, None)
+    service._fail_job.assert_called_once()
