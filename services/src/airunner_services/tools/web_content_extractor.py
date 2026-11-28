@@ -95,67 +95,8 @@ logger = get_logger(__name__, AIRUNNER_LOG_LEVEL)
 __all__ = ["WebContentExtractor"]
 
 
-class WebContentExtractor:
-    """Fetches, extracts, cleans, summarizes, and caches main content from web pages."""
-
-    CACHE_DIR = CACHE_DIR
-    CACHE_EXPIRY_DAYS = None  # No expiry for now
-    BLOCKLIST_FILE = BLOCKLIST_FILE
-    _blocklist: Optional[Set[str]] = None  # Cache the blocklist in memory
-    _current_user_agent: Optional[str] = None  # Rotates each session
-
-    @staticmethod
-    def _get_browser_headers() -> Dict[str, str]:
-        """Generate browser-like headers with rotating user agent.
-
-        Returns:
-            Dictionary of HTTP headers that mimic a real browser
-        """
-        # Rotate user agent if not set or randomly (10% chance)
-        if (
-            WebContentExtractor._current_user_agent is None
-            or random.random() < 0.1
-        ):
-            WebContentExtractor._current_user_agent = random.choice(
-                USER_AGENTS
-            )
-
-        # Build realistic browser headers
-        headers = {
-            "User-Agent": WebContentExtractor._current_user_agent,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.9",
-            "Accept-Encoding": "gzip, deflate, br",
-            "DNT": "1",  # Do Not Track
-            "Connection": "keep-alive",
-            "Upgrade-Insecure-Requests": "1",
-            "Sec-Fetch-Dest": "document",
-            "Sec-Fetch-Mode": "navigate",
-            "Sec-Fetch-Site": "none",
-            "Sec-Fetch-User": "?1",
-            "Cache-Control": "max-age=0",
-        }
-
-        # Add referer for non-initial requests (looks more natural)
-        if random.random() > 0.3:  # 70% of the time, add a referer
-            referers = [
-                "https://www.google.com/",
-                "https://www.bing.com/",
-                "https://duckduckgo.com/",
-            ]
-            headers["Referer"] = random.choice(referers)
-
-        return headers
-
-    @staticmethod
-    def _get_base_url(url: str) -> str:
-        """Extract domain (netloc only) from a full URL for blocklist matching.
-
-        Returns just the domain without scheme for consistent blocking.
-        Example: https://en.wikipedia.org/wiki/Page -> en.wikipedia.org
-        """
-        parsed = urlparse(url)
-        return parsed.netloc
+class WebBlocklistMixin:
+    """Domain blocklist management for web content extraction."""
 
     @classmethod
     def _load_blocklist(cls) -> Set[str]:
@@ -252,21 +193,25 @@ class WebContentExtractor:
         blocklist = cls._load_blocklist()
         return base_url in blocklist
 
-    @staticmethod
-    def _url_to_cache_path(url: str) -> Path:
-        h = hashlib.sha256(url.encode("utf-8")).hexdigest()
-        return WebContentExtractor.CACHE_DIR / f"{h}.txt"
 
-    @staticmethod
-    def _url_to_metadata_cache_path(url: str) -> Path:
+class WebCacheMixin:
+    """Filesystem cache access for extracted web content."""
+
+    @classmethod
+    def _url_to_cache_path(cls, url: str) -> Path:
+        h = hashlib.sha256(url.encode("utf-8")).hexdigest()
+        return cls.CACHE_DIR / f"{h}.txt"
+
+    @classmethod
+    def _url_to_metadata_cache_path(cls, url: str) -> Path:
         """Get cache path for metadata (JSON) version of URL."""
         h = hashlib.sha256(url.encode("utf-8")).hexdigest()
-        return WebContentExtractor.CACHE_DIR / f"{h}_meta.json"
+        return cls.CACHE_DIR / f"{h}_meta.json"
 
-    @staticmethod
-    def get_cached(url: str) -> Optional[str]:
+    @classmethod
+    def get_cached(cls, url: str) -> Optional[str]:
         """Return cached text for one URL, or ``None`` when unavailable."""
-        path = WebContentExtractor._url_to_cache_path(url)
+        path = cls._url_to_cache_path(url)
         if path.exists():
             try:
                 return path.read_text(encoding="utf-8")
@@ -274,10 +219,10 @@ class WebContentExtractor:
                 logger.warning("Failed to read cache for %s: %s", fingerprint_value(url, label="url"), e)
         return None
 
-    @staticmethod
-    def get_cached_metadata(url: str) -> Optional[Dict]:
+    @classmethod
+    def get_cached_metadata(cls, url: str) -> Optional[Dict]:
         """Get cached metadata for a URL if available."""
-        path = WebContentExtractor._url_to_metadata_cache_path(url)
+        path = cls._url_to_metadata_cache_path(url)
         if path.exists():
             try:
                 import json
@@ -287,25 +232,94 @@ class WebContentExtractor:
                 logger.warning("Failed to read metadata cache for %s: %s", fingerprint_value(url, label="url"), e)
         return None
 
-    @staticmethod
-    def set_cache(url: str, text: str):
+    @classmethod
+    def set_cache(cls, url: str, text: str):
         """Write text to the cache for one URL; failures only log."""
-        path = WebContentExtractor._url_to_cache_path(url)
+        path = cls._url_to_cache_path(url)
         try:
             path.write_text(text, encoding="utf-8")
         except Exception as e:
             logger.warning("Failed to write cache for %s: %s", fingerprint_value(url, label="url"), e)
 
-    @staticmethod
-    def set_metadata_cache(url: str, metadata: Dict):
+    @classmethod
+    def set_metadata_cache(cls, url: str, metadata: Dict):
         """Cache metadata for a URL."""
-        path = WebContentExtractor._url_to_metadata_cache_path(url)
+        path = cls._url_to_metadata_cache_path(url)
         try:
             import json
 
             path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
         except Exception as e:
             logger.warning("Failed to write metadata cache for %s: %s", fingerprint_value(url, label="url"), e)
+
+
+class WebHttpHeadersMixin:
+    """Browser-like headers for web content extraction."""
+
+    @classmethod
+    def _get_browser_headers(cls) -> Dict[str, str]:
+        """Generate browser-like headers with rotating user agent.
+
+        Returns:
+            Dictionary of HTTP headers that mimic a real browser
+        """
+        # Rotate user agent if not set or randomly (10% chance)
+        if (
+            cls._current_user_agent is None
+            or random.random() < 0.1
+        ):
+            cls._current_user_agent = random.choice(
+                USER_AGENTS
+            )
+
+        # Build realistic browser headers
+        headers = {
+            "User-Agent": cls._current_user_agent,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Accept-Encoding": "gzip, deflate, br",
+            "DNT": "1",  # Do Not Track
+            "Connection": "keep-alive",
+            "Upgrade-Insecure-Requests": "1",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "none",
+            "Sec-Fetch-User": "?1",
+            "Cache-Control": "max-age=0",
+        }
+
+        # Add referer for non-initial requests (looks more natural)
+        if random.random() > 0.3:  # 70% of the time, add a referer
+            referers = [
+                "https://www.google.com/",
+                "https://www.bing.com/",
+                "https://duckduckgo.com/",
+            ]
+            headers["Referer"] = random.choice(referers)
+
+        return headers
+
+
+class WebContentExtractor(WebHttpHeadersMixin, WebBlocklistMixin, WebCacheMixin):
+    """Fetches, extracts, cleans, summarizes, and caches main content from web pages."""
+
+    CACHE_DIR = CACHE_DIR
+    CACHE_EXPIRY_DAYS = None  # No expiry for now
+    BLOCKLIST_FILE = BLOCKLIST_FILE
+    _blocklist: Optional[Set[str]] = None  # Cache the blocklist in memory
+    _current_user_agent: Optional[str] = None  # Rotates each session
+
+    @staticmethod
+    def _get_base_url(url: str) -> str:
+        """Extract domain (netloc only) from a full URL for blocklist matching.
+
+        Returns just the domain without scheme for consistent blocking.
+        Example: https://en.wikipedia.org/wiki/Page -> en.wikipedia.org
+        """
+        parsed = urlparse(url)
+        return parsed.netloc
+
+    @classmethod
 
     @staticmethod
     def _safe_fetch_html(url: str) -> Optional[str]:
