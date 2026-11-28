@@ -378,13 +378,8 @@ def evaluate_fields_contextual(
     """
     if not contextual_enabled():
         return SemanticVerdict.allow(REASON_DISABLED, evaluated=False)
-    evaluator = _resolve_evaluator()
+    evaluator = _resolve_contextual_evaluator()
     if evaluator is None:
-        logger.warning(
-            "Contextual content-safety check enabled but no evaluator "
-            "is registered; denying request (reason=%s)",
-            REASON_UNAVAILABLE,
-        )
         return SemanticVerdict(
             evaluated=False, allowed=False, reason=REASON_UNAVAILABLE
         )
@@ -395,9 +390,28 @@ def evaluate_fields_contextual(
     }
     if not cleaned:
         return SemanticVerdict.allow(REASON_ALLOWED, evaluated=False)
-    field_count = len(cleaned)
+    verdict = _invoke_contextual_evaluator(
+        evaluator, cleaned, len(cleaned)
+    )
+    return _validate_contextual_verdict(verdict, len(cleaned))
+
+
+def _resolve_contextual_evaluator():
+    """Resolve the registered evaluator, warning when none is registered."""
+    evaluator = _resolve_evaluator()
+    if evaluator is None:
+        logger.warning(
+            "Contextual content-safety check enabled but no evaluator "
+            "is registered; denying request (reason=%s)",
+            REASON_UNAVAILABLE,
+        )
+    return evaluator
+
+
+def _invoke_contextual_evaluator(evaluator, cleaned, field_count):
+    """Invoke the evaluator with timeout, mapping errors to deny verdicts."""
     try:
-        verdict = _call_with_timeout(
+        return _call_with_timeout(
             evaluator, cleaned, CONTEXTUAL_TIMEOUT_SECONDS
         )
     except _JudgeTimeout:
@@ -421,6 +435,10 @@ def evaluate_fields_contextual(
         return SemanticVerdict(
             evaluated=True, allowed=False, reason=REASON_ERROR
         )
+
+
+def _validate_contextual_verdict(verdict, field_count) -> SemanticVerdict:
+    """Validate one verdict into the fail-closed allow/block outcome."""
     if not isinstance(verdict, SemanticVerdict):
         logger.warning(
             "Contextual content-safety evaluator returned an "
