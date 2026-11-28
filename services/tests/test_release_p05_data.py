@@ -133,7 +133,29 @@ def test_legal_entries_cover_root_notices(spec: dict[str, Any]) -> None:
     )
 
 
-def _assert_collect_parent_exists(parent: str) -> None:
+def _pinned_requirement_names() -> set[str]:
+    """Return normalized dist names pinned in the active linux-release lock."""
+    import re
+
+    lock = (
+        REPO_ROOT
+        / "package"
+        / "constraints-linux-nvidia-cu129-linux-release.txt"
+    )
+    names: set[str] = set()
+    for line in lock.read_text(encoding="utf-8").splitlines():
+        match = re.match(r"^([A-Za-z0-9_.\-]+)==", line)
+        if match:
+            names.add(
+                re.sub(r"[-_.]+", "-", match.group(1)).lower()
+            )
+    return names
+
+
+def _assert_collect_parent_exists(
+    parent: str,
+    declared: set[str] | None = None,
+) -> None:
     """Assert one collect parent resolves in the worktree or venv."""
     if parent.startswith("airunner_services."):
         package = module_file(parent).with_suffix("")
@@ -141,16 +163,64 @@ def _assert_collect_parent_exists(parent: str) -> None:
         return
     # Third-party parents cover dynamic imports in pinned deps; the
     # toolchain venv must import them (typo/drift guard).
-    assert importlib.util.find_spec(parent) is not None, parent
+    try:
+        found = importlib.util.find_spec(parent) is not None
+    except ModuleNotFoundError:
+        found = False
+    if found:
+        return
+    # A light test venv may not have the heavy ML pins installed; fall
+    # back to the pinned/declared dependency contracts (scipy arrives
+    # transitively via scikit-learn, so the lock is the contract).
+    import re
+
+    # Import name differs from the distribution name for some pins.
+    import_to_dist = {"sklearn": "scikit-learn"}
+    top = re.sub(r"[-_.]+", "-", parent.split(".")[0]).lower()
+    dist = import_to_dist.get(top, top)
+    assert dist in _pinned_requirement_names() or (
+        declared is not None and dist in declared
+    ), parent
+
+
+def _declared_requirement_names(services_setup: types.ModuleType) -> set[str]:
+    """Return normalized requirement names declared by services setup."""
+    import re
+
+    from packaging.requirements import Requirement
+
+    kwargs = services_setup.build_services_setup_kwargs(
+        package_source_dir="src"
+    )
+    extras = services_setup.build_services_extras_require()
+    requirements = list(kwargs["install_requires"])
+    for group in extras.values():
+        requirements.extend(group)
+    return {
+        re.sub(r"[-_.]+", "-", Requirement(raw).name).lower()
+        for raw in requirements
+    }
 
 
 def test_hidden_imports_and_collect_parents_exist(
     spec: dict[str, Any],
+    services_setup: types.ModuleType,
 ) -> None:
+    import re
+
+    declared = _declared_requirement_names(services_setup)
     for module in spec["code"].get("hidden_imports", []):
-        assert module_exists(str(module)), module
+        name = str(module)
+        if name.startswith("airunner_services."):
+            assert module_exists(name), module
+        else:
+            # Third-party hidden imports (e.g. psycopg) are not
+            # importable from a light test venv; their existence
+            # contract is the declared requirement pin instead, so a
+            # typo'd module name fails to match any requirement.
+            assert re.sub(r"[-_.]+", "-", name).lower() in declared, module
     for parent in spec["code"].get("collect_submodules", []):
-        _assert_collect_parent_exists(str(parent))
+        _assert_collect_parent_exists(str(parent), declared)
 
 
 def test_copy_metadata_names_are_version_lookup_packages(
@@ -162,7 +232,11 @@ def test_copy_metadata_names_are_version_lookup_packages(
         PACKAGE_NAMES,
     )
 
-    assert set(spec["code"].get("copy_metadata", [])) <= set(PACKAGE_NAMES)
+    # "triton" is also looked up at runtime (art/triton_runtime.py calls
+    # metadata.distribution("triton")), so the frozen bundle must carry
+    # its metadata too; it is not part of PACKAGE_NAMES version lookup.
+    allowed = set(PACKAGE_NAMES) | {"triton"}
+    assert set(spec["code"].get("copy_metadata", [])) <= allowed
 
 
 def test_tool_registry_literals_are_collected(

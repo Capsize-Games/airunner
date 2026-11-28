@@ -7,8 +7,6 @@ import threading
 from abc import ABCMeta
 from typing import Any, Optional
 
-import pyttsx3
-
 from airunner_common.contract_enums import AvailableLanguage
 from airunner_common.contract_enums import Gender
 from airunner_common.contract_enums import ModelStatus
@@ -206,6 +204,10 @@ class EspeakModelManager(TTSModelManager, metaclass=ABCMeta):
         )
         self.change_model_status(ModelType.TTS, ModelStatus.LOADING)
         try:
+            # Lazy: pyttsx3 is outside the headless TTS release profile
+            # (spec exclude_modules), so the module must import without it.
+            import pyttsx3
+
             self._engine = pyttsx3.init()
             self._initialize()
             self.logger.debug(

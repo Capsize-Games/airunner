@@ -168,23 +168,23 @@ async def _queue_setup_downloads(download_service, jobs: list, payload: SetupIns
 
 async def _install_base_data(resolved_base: str):
     """Create directories and install NLTK data, yielding updates."""
-    yield _emit({"status": "installing", "message": "Creating directories...", "progress": 0})
+    yield {"status": "installing", "message": "Creating directories...", "progress": 0}
     try:
         created = _create_directories(resolved_base)
     except OSError:
         logger.exception("Setup directory creation failed")
-        yield _emit({"status": "failed", "message": "Directory creation failed"})
+        yield {"status": "failed", "message": "Directory creation failed"}
         return
-    yield _emit({"status": "installing", "message": f"Created {len(created)} directories", "progress": 2})
+    yield {"status": "installing", "message": f"Created {len(created)} directories", "progress": 2}
 
-    yield _emit({"status": "installing", "message": "Installing NLTK data...", "progress": 5})
+    yield {"status": "installing", "message": "Installing NLTK data...", "progress": 5}
     try:
         nltk_installed = await _install_nltk_data(resolved_base)
     except Exception:
         logger.exception("Setup data installation failed")
-        yield _emit({"status": "failed", "message": "Data installation failed"})
+        yield {"status": "failed", "message": "Data installation failed"}
         return
-    yield _emit({"status": "installing", "message": f"NLTK installed: {nltk_installed}", "progress": 8})
+    yield {"status": "installing", "message": f"NLTK installed: {nltk_installed}", "progress": 8}
 
 
 @router.post("/install")
@@ -206,7 +206,7 @@ async def setup_install(
 
     async def _stream():
         async for update in _install_base_data(resolved_base):
-            yield update
+            yield _emit(update)
             if update["status"] == "failed":
                 return
 
@@ -219,7 +219,7 @@ async def setup_install(
             download_service, jobs, payload, total_jobs
         ):
             queued = count
-            yield update
+            yield _emit(update)
 
         if queued < total_jobs:
             status = "partial" if queued else "failed"

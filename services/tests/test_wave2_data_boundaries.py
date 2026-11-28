@@ -171,6 +171,16 @@ def test_per_document_index_consumes_zim_batches_incrementally(
             self.updated = None
             self.marked = None
             self.index = None
+            # Bind the extracted index-build helpers so the real
+            # incremental-batching logic runs against this fake.
+            self._build_document_index = types.MethodType(
+                rag_indexing_mixin.RAGIndexingMixin._build_document_index,
+                self,
+            )
+            self._persist_document_index = types.MethodType(
+                rag_indexing_mixin.RAGIndexingMixin._persist_document_index,
+                self,
+            )
 
         def _setup_rag(self):
             pass

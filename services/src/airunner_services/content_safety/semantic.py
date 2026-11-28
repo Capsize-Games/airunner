@@ -449,6 +449,14 @@ def _validate_contextual_verdict(verdict, field_count) -> SemanticVerdict:
         return SemanticVerdict(
             evaluated=True, allowed=False, reason=REASON_AMBIGUOUS
         )
+    if not verdict.allowed and verdict.reason in (
+        REASON_TIMEOUT,
+        REASON_ERROR,
+    ):
+        # Already carrying a specific infrastructure deny reason from
+        # the invoke step (timeout, error): keep it instead of
+        # collapsing to the generic block reason below.
+        return verdict
     if verdict.evaluated and verdict.allowed:
         if verdict.reason == REASON_ALLOWED:
             return verdict
