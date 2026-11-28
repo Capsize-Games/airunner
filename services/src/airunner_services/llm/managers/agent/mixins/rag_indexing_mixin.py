@@ -180,13 +180,56 @@ class RAGIndexingMixin:
     @runtime_activity_locked
     def _reindex_single_document(self, db_doc: DBDocument) -> bool:
         """Rebuild one existing index and switch it only after validation."""
+        snapshot = self._snapshot_reindex_state(db_doc)
+        if snapshot is None:
+            return False
+        (
+            doc_id,
+            index_dir,
+            registry_before,
+            registry_path,
+            registry_before_bytes,
+            old_db_state,
+        ) = snapshot
+        backup_dir = None
+        try:
+            self._setup_rag()
+            if self.embedding is None:
+                return False
+            backup_dir, candidate, source_file_hash, source_file_size = (
+                self._stage_reindex_candidate(db_doc, doc_id, index_dir)
+            )
+            self._verify_reindex_switch(
+                db_doc,
+                doc_id,
+                backup_dir,
+                candidate,
+                source_file_hash,
+                source_file_size,
+            )
+            return True
+        except Exception as exc:
+            self._rollback_reindex(
+                db_doc,
+                index_dir,
+                backup_dir,
+                registry_before,
+                registry_path,
+                registry_before_bytes,
+                old_db_state,
+                exc,
+            )
+            return False
+
+    def _snapshot_reindex_state(self, db_doc: DBDocument):
+        """Capture pre-reindex state; None when no persisted index exists."""
         doc_id = self._generate_doc_id(db_doc.path)
         index_dir = self._resolve_doc_index_dir(doc_id, db_doc.path)
         if index_dir is None:
             self.logger.error(
                 "Cannot reindex %s because no persisted index exists", db_doc.path
             )
-            return False
+            return None
 
         registry_before = copy.deepcopy(self.index_registry)
         registry_path = self.registry_path
@@ -199,110 +242,156 @@ class RAGIndexingMixin:
             field: getattr(db_doc, field, None)
             for field in ("indexed", "file_hash", "indexed_at", "file_size")
         }
-        backup_dir = None
+        return (
+            doc_id,
+            index_dir,
+            registry_before,
+            registry_path,
+            registry_before_bytes,
+            old_db_state,
+        )
+
+    def _stage_reindex_candidate(self, db_doc: DBDocument, doc_id: str, index_dir):
+        """Build, validate, and atomically stage one candidate index."""
+        embedding = self.embedding
+        source_file_hash = self._calculate_file_hash(db_doc.path)
+        if not source_file_hash:
+            raise ValueError("source file is unavailable for reindex")
+        source_file_size = os.path.getsize(db_doc.path)
+
+        candidate = self._build_reindex_candidate(db_doc, doc_id, embedding)
+
+        if candidate is None or not candidate.documents:
+            raise ValueError("no content extracted for staged reindex")
+
+        if self._calculate_file_hash(db_doc.path) != source_file_hash:
+            raise RuntimeError(
+                "source file changed while reindex embeddings were built"
+            )
+
+        backup_dir = candidate.replace_persisted_atomically(index_dir)
+        if backup_dir is None:
+            raise RuntimeError("reindex did not retain the previous index")
+        return backup_dir, candidate, source_file_hash, source_file_size
+
+    def _build_reindex_candidate(self, db_doc: DBDocument, doc_id: str, embedding):
+        """Assemble vector index batches for one reindex candidate."""
+        candidate = None
+        for batch in iter_document_batches_from_file(
+            db_doc.path, self._extract_metadata
+        ):
+            for document in batch:
+                document.metadata.update(self._extract_metadata(db_doc.path))
+                document.metadata["doc_id"] = doc_id
+            if candidate is None:
+                candidate = DocumentVectorIndex.from_documents(
+                    batch, embedding, self.text_splitter
+                )
+            else:
+                candidate.add_documents(batch, embedding, self.text_splitter)
+        return candidate
+
+    def _verify_reindex_switch(
+        self,
+        db_doc: DBDocument,
+        doc_id: str,
+        backup_dir,
+        candidate,
+        source_file_hash: str,
+        source_file_size: int,
+    ) -> None:
+        """Persist and re-verify one staged index switch."""
+        self._persist_and_verify_registry_entry(
+            db_doc, doc_id, candidate, source_file_hash
+        )
+        self._verify_database_status_persisted(
+            db_doc, source_file_hash, source_file_size
+        )
+        self._unload_doc_index(doc_id)
+        self.logger.info(
+            "Reindexed document %s (%d chunks); previous index retained at %s",
+            os.path.basename(db_doc.path),
+            len(candidate.documents),
+            backup_dir,
+        )
+
+    def _persist_and_verify_registry_entry(
+        self, db_doc: DBDocument, doc_id: str, candidate, source_file_hash: str
+    ) -> None:
+        """Update the registry and confirm the entry round-tripped to disk."""
+        self._update_registry_entry(
+            doc_id, db_doc.path, len(candidate.documents),
+            file_hash=source_file_hash,
+        )
+        with open(self.registry_path, "r", encoding="utf-8") as registry_file:
+            persisted_registry = json.load(registry_file)
+        entry = persisted_registry.get("documents", {}).get(doc_id, {})
+        if (
+            entry.get("path") != db_doc.path
+            or entry.get("chunk_count") != len(candidate.documents)
+            or entry.get("file_hash") != source_file_hash
+        ):
+            raise RuntimeError("reindex registry update did not persist")
+
+    def _verify_database_status_persisted(
+        self, db_doc: DBDocument, source_file_hash: str, source_file_size: int
+    ) -> None:
+        """Mark one document indexed and confirm the row round-tripped."""
+        self._mark_document_indexed(
+            db_doc.path,
+            file_hash=source_file_hash,
+            file_size=source_file_size,
+        )
+        current_records = DBDocument.objects.filter_by(path=db_doc.path)
+        current_record = current_records[0] if current_records else None
+        if (
+            current_record is None
+            or not getattr(current_record, "indexed", False)
+            or getattr(current_record, "file_hash", None) != source_file_hash
+        ):
+            raise RuntimeError("reindex database status did not persist")
+
+    def _rollback_reindex(
+        self,
+        db_doc: DBDocument,
+        index_dir,
+        backup_dir,
+        registry_before,
+        registry_path,
+        registry_before_bytes,
+        old_db_state,
+        exc: Exception,
+    ) -> None:
+        """Restore index, registry, and row state after a failed reindex."""
+        self.logger.error("Failed to reindex %s: %s", db_doc.path, exc)
+        if backup_dir is not None:
+            try:
+                DocumentVectorIndex.restore_persisted_backup(
+                    index_dir, backup_dir
+                )
+            except Exception as rollback_exc:
+                self.logger.critical(
+                    "Failed to restore previous index for %s: %s",
+                    db_doc.path,
+                    rollback_exc,
+                )
+        self._index_registry = registry_before
         try:
-            self._setup_rag()
-            embedding = self.embedding
-            if embedding is None:
-                return False
-            source_file_hash = self._calculate_file_hash(db_doc.path)
-            if not source_file_hash:
-                raise ValueError("source file is unavailable for reindex")
-            source_file_size = os.path.getsize(db_doc.path)
-
-            candidate = None
-            for batch in iter_document_batches_from_file(
-                db_doc.path, self._extract_metadata
-            ):
-                for document in batch:
-                    document.metadata.update(self._extract_metadata(db_doc.path))
-                    document.metadata["doc_id"] = doc_id
-                if candidate is None:
-                    candidate = DocumentVectorIndex.from_documents(
-                        batch, embedding, self.text_splitter
-                    )
-                else:
-                    candidate.add_documents(batch, embedding, self.text_splitter)
-
-            if candidate is None or not candidate.documents:
-                raise ValueError("no content extracted for staged reindex")
-
-            if self._calculate_file_hash(db_doc.path) != source_file_hash:
-                raise RuntimeError(
-                    "source file changed while reindex embeddings were built"
-                )
-
-            backup_dir = candidate.replace_persisted_atomically(index_dir)
-            if backup_dir is None:
-                raise RuntimeError("reindex did not retain the previous index")
-
-            self._update_registry_entry(
-                doc_id, db_doc.path, len(candidate.documents),
-                file_hash=source_file_hash,
-            )
-            with open(self.registry_path, "r", encoding="utf-8") as registry_file:
-                persisted_registry = json.load(registry_file)
-            entry = persisted_registry.get("documents", {}).get(doc_id, {})
-            if (
-                entry.get("path") != db_doc.path
-                or entry.get("chunk_count") != len(candidate.documents)
-                or entry.get("file_hash") != source_file_hash
-            ):
-                raise RuntimeError("reindex registry update did not persist")
-
-            self._mark_document_indexed(
+            _restore_registry_file(registry_path, registry_before_bytes)
+        except Exception as rollback_exc:
+            self.logger.critical(
+                "Failed to restore reindex registry for %s: %s",
                 db_doc.path,
-                file_hash=source_file_hash,
-                file_size=source_file_size,
+                rollback_exc,
             )
-            current_records = DBDocument.objects.filter_by(path=db_doc.path)
-            current_record = current_records[0] if current_records else None
-            if (
-                current_record is None
-                or not getattr(current_record, "indexed", False)
-                or getattr(current_record, "file_hash", None) != source_file_hash
-            ):
-                raise RuntimeError("reindex database status did not persist")
-
-            self._unload_doc_index(doc_id)
-            self.logger.info(
-                "Reindexed document %s (%d chunks); previous index retained at %s",
-                os.path.basename(db_doc.path),
-                len(candidate.documents),
-                backup_dir,
+        try:
+            DBDocument.objects.update(pk=db_doc.id, **old_db_state)
+        except Exception as rollback_exc:
+            self.logger.critical(
+                "Failed to restore document metadata for %s: %s",
+                db_doc.path,
+                rollback_exc,
             )
-            return True
-        except Exception as exc:
-            self.logger.error("Failed to reindex %s: %s", db_doc.path, exc)
-            if backup_dir is not None:
-                try:
-                    DocumentVectorIndex.restore_persisted_backup(
-                        index_dir, backup_dir
-                    )
-                except Exception as rollback_exc:
-                    self.logger.critical(
-                        "Failed to restore previous index for %s: %s",
-                        db_doc.path,
-                        rollback_exc,
-                    )
-            self._index_registry = registry_before
-            try:
-                _restore_registry_file(registry_path, registry_before_bytes)
-            except Exception as rollback_exc:
-                self.logger.critical(
-                    "Failed to restore reindex registry for %s: %s",
-                    db_doc.path,
-                    rollback_exc,
-                )
-            try:
-                DBDocument.objects.update(pk=db_doc.id, **old_db_state)
-            except Exception as rollback_exc:
-                self.logger.critical(
-                    "Failed to restore document metadata for %s: %s",
-                    db_doc.path,
-                    rollback_exc,
-                )
-            return False
 
 
     @runtime_activity_locked
