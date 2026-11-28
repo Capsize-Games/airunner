@@ -921,8 +921,21 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
             zip_url: Direct URL to the ZIP file
             output_dir: Directory to extract to
         """
-        import zipfile
+        setup = self._setup_zip_download(zip_url, output_dir)
+        if setup is None:
+            return
+        filename, model_path = setup
+        file_size = self._fetch_zip_size(zip_url, filename)
+        self._download_and_extract_zip_contents(
+            zip_url, filename, model_path, file_size
+        )
 
+    def _setup_zip_download(self, zip_url: str, output_dir: str):
+        """Validate the ZIP URL and stage download state.
+
+        Returns ``(filename, model_path)``, or ``None`` when the URL was
+        rejected and the caller must stop.
+        """
         try:
             filename = safe_hf_filename(os.path.basename(zip_url))
         except PathPolicyError as exc:
@@ -931,7 +944,7 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
                 self._failed_signal,
                 {"error": str(exc)},
             )
-            return
+            return None
         model_path = Path(output_dir)
         model_path.mkdir(parents=True, exist_ok=True)
 
@@ -954,8 +967,10 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
             SignalCode.UPDATE_DOWNLOAD_LOG,
             {"message": f"Starting ZIP download: {filename}"},
         )
+        return filename, model_path
 
-        # Get file size
+    def _fetch_zip_size(self, zip_url: str, filename: str) -> int:
+        """Probe the ZIP size with a HEAD request and record it."""
         try:
             with _open_validated_hf_response(
                 "head", zip_url, {}, 30
@@ -974,9 +989,16 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
             SignalCode.UPDATE_DOWNLOAD_LOG,
             {"message": f"Downloading: {filename} ({size_mb:.1f} MB)"},
         )
+        return file_size
+
+    def _download_and_extract_zip_contents(
+        self, zip_url: str, filename: str, model_path: Path, file_size: int
+    ):
+        """Download the ZIP bytes, extract them, and signal completion."""
+        import zipfile
 
         # Download the file
-        temp_path = _contained_hf_path(temp_dir, filename)
+        temp_path = _contained_hf_path(self._temp_dir, filename)
         try:
             with _open_validated_hf_response(
                 "get", zip_url, {}, 300
