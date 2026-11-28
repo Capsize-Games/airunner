@@ -49,64 +49,8 @@ StateCallback = Callable[[DaemonConnectionState, str], None]
 _ART_JOB_POLL_INTERVAL_SECONDS = 0.10
 
 
-class GuiDaemonClient(GuiBridgeMixin):
-    """Start, connect to, and communicate with the local daemon."""
-
-    def __init__(
-        self,
-        config_path: Optional[Path] = None,
-        *,
-        launcher: Optional[DaemonLauncher] = None,
-        session: Optional[requests.Session] = None,
-        auto_start: bool = True,
-        startup_timeout_seconds: float = 20.0,
-        poll_interval_seconds: float = 0.25,
-        request_timeout_seconds: float = 30.0,
-        detect_stale_dev_daemon: bool = False,
-        state_callback: Optional[StateCallback] = None,
-        signal_emitter: Optional[
-            Callable[[Any, Dict[str, Any]], None]
-        ] = None,
-        time_fn: Callable[[], float] = time.monotonic,
-        sleep: Callable[[float], None] = time.sleep,
-    ) -> None:
-        self.config = DaemonConfig(config_path)
-        self._launcher = launcher or DaemonLauncher(self.config.config_path)
-        self._session = session or requests.Session()
-        self._auto_start = auto_start
-        self._startup_timeout_seconds = startup_timeout_seconds
-        self._poll_interval_seconds = poll_interval_seconds
-        self._request_timeout_seconds = request_timeout_seconds
-        self._detect_stale_dev_daemon = detect_stale_dev_daemon
-        self._state_callback = state_callback
-        self._time_fn = time_fn
-        self._sleep = sleep
-        self._state = DaemonConnectionState.NOT_STARTED
-        self._last_error = ""
-        self._loopback_token = get_or_create_loopback_token()
-        self._dev_build_token_checked_at = 0.0
-        self._cached_dev_build_token: Optional[str] = None
-        self._missing_dev_build_token_logged = False
-        self._emit = signal_emitter or self._noop_emitter
-        self.logger = get_logger(__name__, AIRUNNER_LOG_LEVEL)
-
-    @property
-    def state(self) -> DaemonConnectionState:
-        """Return the current daemon connection state."""
-        return self._state
-
-    @property
-    def last_error(self) -> str:
-        """Return the most recent daemon connection or request error."""
-        return self._last_error
-
-    @property
-    def base_url(self) -> str:
-        """Return the configured daemon base URL."""
-        server = self.config.config.get("server", {})
-        host = server.get("host", "127.0.0.1")
-        port = server.get("port", 8188)
-        return f"http://{host}:{port}"
+class GuiDaemonConnectionMixin:
+    """Connection, health, and runtime status for the GUI daemon client."""
 
     def ensure_connected(
         self,
@@ -310,6 +254,10 @@ class GuiDaemonClient(GuiBridgeMixin):
             auto_start=auto_start,
             timeout_seconds=timeout_seconds,
         )
+
+
+class GuiDaemonArtMixin:
+    """Art and TTS synthesis for the GUI daemon client."""
 
     def synthesize_tts(
         self,
@@ -641,6 +589,10 @@ class GuiDaemonClient(GuiBridgeMixin):
         )
         return response.json()
 
+
+class GuiDaemonDownloadMixin:
+    """Download controls for the GUI daemon client."""
+
     def start_huggingface_download(
         self,
         repo_id: str,
@@ -758,192 +710,10 @@ class GuiDaemonClient(GuiBridgeMixin):
         )
         return response.json()
 
-    def transcribe_audio(
-        self,
-        audio_bytes: bytes,
-        *,
-        mime_type: str = "application/octet-stream",
-        auto_start: bool = True,
-    ) -> Dict[str, Any]:
-        """Submit one STT transcription request through the daemon API."""
-        response = self._request(
-            "POST",
-            "/api/v1/stt/transcribe",
-            files={
-                "audio": (
-                    "audio.bin",
-                    audio_bytes,
-                    mime_type,
-                )
-            },
-            auto_start=auto_start,
-            timeout_seconds=120.0,
-        )
-        return response.json()
 
-    def load_runtime(
-        self,
-        runtime_name: str,
-        *,
-        provider: str = "local",
-        deployment_mode: str = "default",
-        request_id: Optional[str] = None,
-        metadata: Optional[Dict[str, Any]] = None,
-        auto_start: bool = True,
-        timeout_seconds: Optional[float] = None,
-    ) -> Dict[str, Any]:
-        """Load one runtime through the daemon control API."""
-        return self._runtime_action(
-            runtime_name,
-            "load",
-            provider=provider,
-            deployment_mode=deployment_mode,
-            request_id=request_id,
-            metadata=metadata,
-            auto_start=auto_start,
-            timeout_seconds=timeout_seconds,
-        )
+class GuiDaemonSignalsMixin:
+    """Signal handler routing for the GUI daemon client."""
 
-    def unload_runtime(
-        self,
-        runtime_name: str,
-        *,
-        provider: str = "local",
-        deployment_mode: str = "default",
-        request_id: Optional[str] = None,
-        metadata: Optional[Dict[str, Any]] = None,
-        auto_start: bool = True,
-        timeout_seconds: Optional[float] = None,
-    ) -> Dict[str, Any]:
-        """Unload one runtime through the daemon control API."""
-        return self._runtime_action(
-            runtime_name,
-            "unload",
-            provider=provider,
-            deployment_mode=deployment_mode,
-            request_id=request_id,
-            metadata=metadata,
-            auto_start=auto_start,
-            timeout_seconds=timeout_seconds,
-        )
-
-    def stream_llm_request(
-        self,
-        prompt: str,
-        llm_request: "LLMRequest",
-        action: LLMActionType,
-        request_id: str,
-        *,
-        search_hints: Optional[Dict[str, Any]] = None,
-        conversation_id: Optional[int] = None,
-        node_id: Optional[str] = None,
-    ) -> Iterable[Dict[str, Any]]:
-        """Yield NDJSON chunks from the daemon's legacy LLM endpoint."""
-        headers = {"x-request-id": request_id}
-        with self._request(
-            "POST",
-            "/llm/generate",
-            json_payload=self._llm_payload(
-                prompt,
-                llm_request,
-                action,
-                search_hints=search_hints,
-                conversation_id=conversation_id,
-                node_id=node_id,
-            ),
-            headers=headers,
-            stream=True,
-        ) as response:
-            for line in response.iter_lines(chunk_size=1):
-                if not line:
-                    continue
-                yield json.loads(line.decode("utf-8"))
-
-    def list_conversations(
-        self,
-        *,
-        limit: int = 50,
-        auto_start: bool = False,
-    ) -> list[Dict[str, Any]]:
-        """Return serialized conversation metadata from the daemon."""
-        query = urlencode({"limit": limit})
-        response = self._request(
-            "GET",
-            f"/api/v1/llm/conversations?{query}",
-            auto_start=auto_start,
-        )
-        return list(response.json().get("conversations") or [])
-
-    def get_conversation_session(
-        self,
-        *,
-        conversation_id: Optional[int] = None,
-        max_messages: int = 50,
-        auto_start: bool = False,
-    ) -> Dict[str, Any]:
-        """Return one serialized conversation session from the daemon."""
-        query = {"max_messages": max_messages}
-        if conversation_id is not None:
-            query["conversation_id"] = conversation_id
-        response = self._request(
-            "GET",
-            f"/api/v1/llm/conversations/session?{urlencode(query)}",
-            auto_start=auto_start,
-        )
-        return response.json()
-
-    def select_conversation(
-        self,
-        conversation_id: int,
-        *,
-        max_messages: int = 50,
-        auto_start: bool = False,
-    ) -> Dict[str, Any]:
-        """Select one daemon-side conversation and return the session payload."""
-        response = self._request(
-            "POST",
-            "/api/v1/llm/conversations/select",
-            json_payload={
-                "conversation_id": conversation_id,
-                "max_messages": max_messages,
-            },
-            auto_start=auto_start,
-        )
-        return response.json()
-
-    def summarize_conversation(
-        self,
-        conversation_id: int,
-        *,
-        auto_start: bool = False,
-    ) -> Dict[str, Any]:
-        """Return one daemon-generated summary payload for a conversation."""
-        response = self._request(
-            "GET",
-            f"/api/v1/llm/conversations/{conversation_id}/summary",
-            auto_start=auto_start,
-        )
-        return response.json()
-
-    def delete_conversation(
-        self,
-        conversation_id: int,
-        *,
-        auto_start: bool = False,
-    ) -> Dict[str, Any]:
-        """Delete one conversation through the daemon conversation API."""
-        response = self._request(
-            "DELETE",
-            f"/api/v1/llm/conversations/{conversation_id}",
-            auto_start=auto_start,
-        )
-        return response.json()
-
-    # ------------------------------------------------------------------
-    # Signal adapter handlers
-    # ------------------------------------------------------------------
-
-    @property
     def signal_handlers(
         self,
     ) -> Dict[Any, Callable[[Dict[str, Any]], None]]:
@@ -1017,6 +787,10 @@ class GuiDaemonClient(GuiBridgeMixin):
 
     def _on_stt_unload(self, _data: Dict[str, Any]) -> None:
         self.unload_runtime("stt", deployment_mode="sidecar")
+
+
+class GuiDaemonLifecycleMixin:
+    """Connection, restart, and health lifecycle."""
 
     def _resolved_auto_start(self, auto_start: Optional[bool]) -> bool:
         """Return the effective auto-start behavior for this call."""
@@ -1257,6 +1031,258 @@ class GuiDaemonClient(GuiBridgeMixin):
         except (FileNotFoundError, subprocess.SubprocessError):
             return []
         return [int(pid) for pid in result.stdout.split() if pid.isdigit()]
+
+
+class GuiDaemonClient(
+    GuiDaemonConnectionMixin,
+    GuiDaemonArtMixin,
+    GuiDaemonDownloadMixin,
+    GuiDaemonSignalsMixin,
+    GuiDaemonLifecycleMixin,
+    GuiBridgeMixin,
+):
+    """Start, connect to, and communicate with the local daemon."""
+
+    def __init__(
+        self,
+        config_path: Optional[Path] = None,
+        *,
+        launcher: Optional[DaemonLauncher] = None,
+        session: Optional[requests.Session] = None,
+        auto_start: bool = True,
+        startup_timeout_seconds: float = 20.0,
+        poll_interval_seconds: float = 0.25,
+        request_timeout_seconds: float = 30.0,
+        detect_stale_dev_daemon: bool = False,
+        state_callback: Optional[StateCallback] = None,
+        signal_emitter: Optional[
+            Callable[[Any, Dict[str, Any]], None]
+        ] = None,
+        time_fn: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.config = DaemonConfig(config_path)
+        self._launcher = launcher or DaemonLauncher(self.config.config_path)
+        self._session = session or requests.Session()
+        self._auto_start = auto_start
+        self._startup_timeout_seconds = startup_timeout_seconds
+        self._poll_interval_seconds = poll_interval_seconds
+        self._request_timeout_seconds = request_timeout_seconds
+        self._detect_stale_dev_daemon = detect_stale_dev_daemon
+        self._state_callback = state_callback
+        self._time_fn = time_fn
+        self._sleep = sleep
+        self._state = DaemonConnectionState.NOT_STARTED
+        self._last_error = ""
+        self._loopback_token = get_or_create_loopback_token()
+        self._dev_build_token_checked_at = 0.0
+        self._cached_dev_build_token: Optional[str] = None
+        self._missing_dev_build_token_logged = False
+        self._emit = signal_emitter or self._noop_emitter
+        self.logger = get_logger(__name__, AIRUNNER_LOG_LEVEL)
+
+    @property
+    def state(self) -> DaemonConnectionState:
+        """Return the current daemon connection state."""
+        return self._state
+
+    @property
+    def last_error(self) -> str:
+        """Return the most recent daemon connection or request error."""
+        return self._last_error
+
+    @property
+    def base_url(self) -> str:
+        """Return the configured daemon base URL."""
+        server = self.config.config.get("server", {})
+        host = server.get("host", "127.0.0.1")
+        port = server.get("port", 8188)
+        return f"http://{host}:{port}"
+
+    def transcribe_audio(
+        self,
+        audio_bytes: bytes,
+        *,
+        mime_type: str = "application/octet-stream",
+        auto_start: bool = True,
+    ) -> Dict[str, Any]:
+        """Submit one STT transcription request through the daemon API."""
+        response = self._request(
+            "POST",
+            "/api/v1/stt/transcribe",
+            files={
+                "audio": (
+                    "audio.bin",
+                    audio_bytes,
+                    mime_type,
+                )
+            },
+            auto_start=auto_start,
+            timeout_seconds=120.0,
+        )
+        return response.json()
+
+    def load_runtime(
+        self,
+        runtime_name: str,
+        *,
+        provider: str = "local",
+        deployment_mode: str = "default",
+        request_id: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        auto_start: bool = True,
+        timeout_seconds: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Load one runtime through the daemon control API."""
+        return self._runtime_action(
+            runtime_name,
+            "load",
+            provider=provider,
+            deployment_mode=deployment_mode,
+            request_id=request_id,
+            metadata=metadata,
+            auto_start=auto_start,
+            timeout_seconds=timeout_seconds,
+        )
+
+    def unload_runtime(
+        self,
+        runtime_name: str,
+        *,
+        provider: str = "local",
+        deployment_mode: str = "default",
+        request_id: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        auto_start: bool = True,
+        timeout_seconds: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Unload one runtime through the daemon control API."""
+        return self._runtime_action(
+            runtime_name,
+            "unload",
+            provider=provider,
+            deployment_mode=deployment_mode,
+            request_id=request_id,
+            metadata=metadata,
+            auto_start=auto_start,
+            timeout_seconds=timeout_seconds,
+        )
+
+    def stream_llm_request(
+        self,
+        prompt: str,
+        llm_request: "LLMRequest",
+        action: LLMActionType,
+        request_id: str,
+        *,
+        search_hints: Optional[Dict[str, Any]] = None,
+        conversation_id: Optional[int] = None,
+        node_id: Optional[str] = None,
+    ) -> Iterable[Dict[str, Any]]:
+        """Yield NDJSON chunks from the daemon's legacy LLM endpoint."""
+        headers = {"x-request-id": request_id}
+        with self._request(
+            "POST",
+            "/llm/generate",
+            json_payload=self._llm_payload(
+                prompt,
+                llm_request,
+                action,
+                search_hints=search_hints,
+                conversation_id=conversation_id,
+                node_id=node_id,
+            ),
+            headers=headers,
+            stream=True,
+        ) as response:
+            for line in response.iter_lines(chunk_size=1):
+                if not line:
+                    continue
+                yield json.loads(line.decode("utf-8"))
+
+    def list_conversations(
+        self,
+        *,
+        limit: int = 50,
+        auto_start: bool = False,
+    ) -> list[Dict[str, Any]]:
+        """Return serialized conversation metadata from the daemon."""
+        query = urlencode({"limit": limit})
+        response = self._request(
+            "GET",
+            f"/api/v1/llm/conversations?{query}",
+            auto_start=auto_start,
+        )
+        return list(response.json().get("conversations") or [])
+
+    def get_conversation_session(
+        self,
+        *,
+        conversation_id: Optional[int] = None,
+        max_messages: int = 50,
+        auto_start: bool = False,
+    ) -> Dict[str, Any]:
+        """Return one serialized conversation session from the daemon."""
+        query = {"max_messages": max_messages}
+        if conversation_id is not None:
+            query["conversation_id"] = conversation_id
+        response = self._request(
+            "GET",
+            f"/api/v1/llm/conversations/session?{urlencode(query)}",
+            auto_start=auto_start,
+        )
+        return response.json()
+
+    def select_conversation(
+        self,
+        conversation_id: int,
+        *,
+        max_messages: int = 50,
+        auto_start: bool = False,
+    ) -> Dict[str, Any]:
+        """Select one daemon-side conversation and return the session payload."""
+        response = self._request(
+            "POST",
+            "/api/v1/llm/conversations/select",
+            json_payload={
+                "conversation_id": conversation_id,
+                "max_messages": max_messages,
+            },
+            auto_start=auto_start,
+        )
+        return response.json()
+
+    def summarize_conversation(
+        self,
+        conversation_id: int,
+        *,
+        auto_start: bool = False,
+    ) -> Dict[str, Any]:
+        """Return one daemon-generated summary payload for a conversation."""
+        response = self._request(
+            "GET",
+            f"/api/v1/llm/conversations/{conversation_id}/summary",
+            auto_start=auto_start,
+        )
+        return response.json()
+
+    def delete_conversation(
+        self,
+        conversation_id: int,
+        *,
+        auto_start: bool = False,
+    ) -> Dict[str, Any]:
+        """Delete one conversation through the daemon conversation API."""
+        response = self._request(
+            "DELETE",
+            f"/api/v1/llm/conversations/{conversation_id}",
+            auto_start=auto_start,
+        )
+        return response.json()
+
+    # ------------------------------------------------------------------
+    # Signal adapter handlers
+    # ------------------------------------------------------------------
 
     def _request(
         self,
