@@ -500,39 +500,50 @@ class LocalFallbackTTSClient(_SignalRuntimeClient):
         """Report loaded TTS identity without creating a worker or model."""
         health = super().healthcheck()
         if self._espeak_cli_ready:
-            return health.model_copy(
-                update={
-                    "status": RuntimeHealthStatus.READY,
-                    "details": "eSpeak NG command-line renderer is ready",
-                    "metadata": {
-                        **health.metadata,
-                        "model_type": "espeak",
-                        "model_id": "espeak-ng-cli",
-                        "model_name": "eSpeak NG CLI",
-                        "voice_ids": list(
-                            self._espeak_cli_renderer.voice_ids or ()
-                        ),
-                    },
-                }
-            )
+            return self._espeak_health(health)
         worker = self._existing_tts_worker()
         status_getter = getattr(worker, "_current_tts_status", None)
         if worker is None or not callable(status_getter):
-            configured_model = os.environ.get("AIRUNNER_TTS_MODEL_TYPE")
-            if is_deferred_tts_model_type(configured_model):
-                metadata = {
-                    **health.metadata,
-                    **deferred_tts_metadata(configured_model),
-                }
-                return health.model_copy(
-                    update={
-                        "status": RuntimeHealthStatus.FAILED,
-                        "details": OPENVOICE_DEFERRED_DETAILS,
-                        "metadata": metadata,
-                    }
-                )
-            return health
+            return self._no_worker_health(health)
+        return self._worker_health(health, worker, status_getter)
 
+    def _espeak_health(self, health) -> RuntimeHealth:
+        """Report the ready eSpeak CLI renderer identity."""
+        return health.model_copy(
+            update={
+                "status": RuntimeHealthStatus.READY,
+                "details": "eSpeak NG command-line renderer is ready",
+                "metadata": {
+                    **health.metadata,
+                    "model_type": "espeak",
+                    "model_id": "espeak-ng-cli",
+                    "model_name": "eSpeak NG CLI",
+                    "voice_ids": list(
+                        self._espeak_cli_renderer.voice_ids or ()
+                    ),
+                },
+            }
+        )
+
+    def _no_worker_health(self, health) -> RuntimeHealth:
+        """Report an empty status, or the deferred notice when configured."""
+        configured_model = os.environ.get("AIRUNNER_TTS_MODEL_TYPE")
+        if is_deferred_tts_model_type(configured_model):
+            metadata = {
+                **health.metadata,
+                **deferred_tts_metadata(configured_model),
+            }
+            return health.model_copy(
+                update={
+                    "status": RuntimeHealthStatus.FAILED,
+                    "details": OPENVOICE_DEFERRED_DETAILS,
+                    "metadata": metadata,
+                }
+            )
+        return health
+
+    def _worker_health(self, health, worker, status_getter) -> RuntimeHealth:
+        """Map one worker's live model status onto runtime health."""
         from airunner_common.contract_enums import ModelStatus
 
         model_status = status_getter()
