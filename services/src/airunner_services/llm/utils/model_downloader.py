@@ -160,27 +160,9 @@ class HuggingFaceDownloader:
         Returns:
             Path to downloaded file
         """
-        # Validate untrusted URL parts before any fetch: the revision is
-        # one path segment and the filename must stay inside local_dir.
-        from airunner_services.downloads.huggingface import safe_hf_filename
-        from airunner_services.runtimes.file_policy import PathPolicyError
-
-        if (
-            not revision
-            or "/" in revision
-            or "\\" in revision
-            or ".." in revision
-        ):
-            raise ValueError(f"HuggingFace revision is not allowed: {revision!r}")
-        filename = safe_hf_filename(filename)
-        base_dir = Path(local_dir).resolve()
-        local_path = (base_dir / filename).resolve()
-        try:
-            local_path.relative_to(base_dir)
-        except ValueError:
-            raise PathPolicyError(
-                "HuggingFace file path escapes the model directory"
-            ) from None
+        local_path, filename = self._resolve_hf_local_path(
+            filename, local_dir, revision
+        )
 
         # Construct download URL
         url = f"{self.BASE_URL}/{repo_id}/resolve/{revision}/{filename}"
@@ -206,71 +188,14 @@ class HuggingFaceDownloader:
             # followed manually (with a hard hop cap) so a model URL can
             # never redirect the downloader onto loopback or
             # private-network addresses.
-            from urllib.parse import urljoin
-
-            from airunner_services.url_safety import (
-                SSRFBlocked,
-                pinned_dns,
-                validate_url_for_fetch,
+            response = self._fetch_with_redirect_cap(url, headers)
+            return self._stream_response_to_file(
+                response,
+                local_path,
+                filename,
+                progress_callback,
+                cancel_callback,
             )
-
-            current_url = url
-            response = None
-            for _ in range(4):
-                target = validate_url_for_fetch(current_url)
-                with pinned_dns(target):
-                    candidate = requests.get(
-                        current_url,
-                        headers=headers,
-                        stream=True,
-                        timeout=60,
-                        allow_redirects=False,
-                    )
-                if candidate.status_code not in (301, 302, 303, 307, 308):
-                    response = candidate
-                    break
-                location = candidate.headers.get("location")
-                candidate.close()
-                if not location:
-                    raise SSRFBlocked("redirect without location")
-                current_url = urljoin(current_url, location)
-            else:
-                raise SSRFBlocked("too many redirects")
-            assert response is not None
-            final_url = getattr(response, "url", "") or current_url
-            if isinstance(final_url, str) and final_url != current_url:
-                validate_url_for_fetch(final_url)
-            response.raise_for_status()
-
-            total_size = int(response.headers.get("content-length", 0))
-            downloaded = 0
-            part_path = local_path.with_name(local_path.name + ".part")
-
-            try:
-                with open(part_path, "wb") as f:
-                    for chunk in response.iter_content(chunk_size=8192):
-                        if cancel_callback and cancel_callback():
-                            raise DownloadCancelledError(
-                                f"Cancelled download for {filename}"
-                            )
-                        if chunk:
-                            f.write(chunk)
-                            downloaded += len(chunk)
-
-                            if progress_callback and total_size > 0:
-                                progress_callback(downloaded, total_size)
-                if total_size > 0 and downloaded != total_size:
-                    raise RuntimeError(
-                        f"Truncated download for {filename}: "
-                        f"{downloaded} of {total_size} bytes"
-                    )
-                os.replace(part_path, local_path)
-            except BaseException:
-                part_path.unlink(missing_ok=True)
-                raise
-
-            logger.info("Downloaded: %s", local_path)
-            return local_path
 
         except DownloadCancelledError:
             raise
@@ -278,6 +203,109 @@ class HuggingFaceDownloader:
             raise RuntimeError(
                 f"Failed to download {filename} from {repo_id}: {e}"
             )
+
+    def _resolve_hf_local_path(
+        self, filename: str, local_dir: str, revision: str
+    ) -> tuple[Path, str]:
+        """Validate untrusted URL parts and return the local target path."""
+        from airunner_services.downloads.huggingface import safe_hf_filename
+        from airunner_services.runtimes.file_policy import PathPolicyError
+
+        if (
+            not revision
+            or "/" in revision
+            or "\\" in revision
+            or ".." in revision
+        ):
+            raise ValueError(f"HuggingFace revision is not allowed: {revision!r}")
+        filename = safe_hf_filename(filename)
+        base_dir = Path(local_dir).resolve()
+        local_path = (base_dir / filename).resolve()
+        try:
+            local_path.relative_to(base_dir)
+        except ValueError:
+            raise PathPolicyError(
+                "HuggingFace file path escapes the model directory"
+            ) from None
+        return local_path, filename
+
+    def _fetch_with_redirect_cap(self, url: str, headers: dict):
+        """GET one URL following at most 3 validated redirects."""
+        from urllib.parse import urljoin
+
+        from airunner_services.url_safety import (
+            SSRFBlocked,
+            pinned_dns,
+            validate_url_for_fetch,
+        )
+
+        current_url = url
+        response = None
+        for _ in range(4):
+            target = validate_url_for_fetch(current_url)
+            with pinned_dns(target):
+                candidate = requests.get(
+                    current_url,
+                    headers=headers,
+                    stream=True,
+                    timeout=60,
+                    allow_redirects=False,
+                )
+            if candidate.status_code not in (301, 302, 303, 307, 308):
+                response = candidate
+                break
+            location = candidate.headers.get("location")
+            candidate.close()
+            if not location:
+                raise SSRFBlocked("redirect without location")
+            current_url = urljoin(current_url, location)
+        else:
+            raise SSRFBlocked("too many redirects")
+        assert response is not None
+        final_url = getattr(response, "url", "") or current_url
+        if isinstance(final_url, str) and final_url != current_url:
+            validate_url_for_fetch(final_url)
+        response.raise_for_status()
+        return response
+
+    def _stream_response_to_file(
+        self,
+        response,
+        local_path: Path,
+        filename: str,
+        progress_callback: Optional[Callable[[int, int], None]],
+        cancel_callback: Optional[Callable[[], bool]],
+    ) -> Path:
+        """Stream one response to disk with progress and cancel checks."""
+        total_size = int(response.headers.get("content-length", 0))
+        downloaded = 0
+        part_path = local_path.with_name(local_path.name + ".part")
+
+        try:
+            with open(part_path, "wb") as f:
+                for chunk in response.iter_content(chunk_size=8192):
+                    if cancel_callback and cancel_callback():
+                        raise DownloadCancelledError(
+                            f"Cancelled download for {filename}"
+                        )
+                    if chunk:
+                        f.write(chunk)
+                        downloaded += len(chunk)
+
+                        if progress_callback and total_size > 0:
+                            progress_callback(downloaded, total_size)
+            if total_size > 0 and downloaded != total_size:
+                raise RuntimeError(
+                    f"Truncated download for {filename}: "
+                    f"{downloaded} of {total_size} bytes"
+                )
+            os.replace(part_path, local_path)
+        except BaseException:
+            part_path.unlink(missing_ok=True)
+            raise
+
+        logger.info("Downloaded: %s", local_path)
+        return local_path
 
     def download_model(
         self,
