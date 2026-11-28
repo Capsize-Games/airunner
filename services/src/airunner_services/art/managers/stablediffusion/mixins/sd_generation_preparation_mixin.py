@@ -84,6 +84,35 @@ class SDGenerationPreparationMixin:
         self.logger.debug("Preparing data")
         self._set_seed()
 
+        width, height, data = self._prepare_generation_config()
+        image, mask = self._resolve_generation_image_and_mask(
+            data, width, height, active_rect
+        )
+        self._apply_generation_image_data(data, image, mask, width, height)
+
+        # DEBUG: Log strength value from image_request
+        self.logger.debug(
+            "[PREPARE_DATA DEBUG] image_request.strength=%s, is_img2img=%s",
+            self.image_request.strength, getattr(self, "is_img2img", False)
+        )
+        data.update(
+            {
+                "strength": clamp_float(
+                    self.image_request.strength,
+                    MIN_STRENGTH,
+                    MAX_STRENGTH,
+                    0.5,
+                ),
+            }
+        )
+
+        # Prepare deterministic noise for SDE schedulers
+        data = self._prepare_sde_noise_sampler(data)
+
+        return data
+
+    def _prepare_generation_config(self):
+        """Snap dimensions and build the base generation config."""
         width = snap_dimension(self.image_request.width, 1024)
         height = snap_dimension(self.image_request.height, 1024)
         steps = clamp_int(
@@ -120,78 +149,100 @@ class SDGenerationPreparationMixin:
                     "negative_prompt": self.negative_prompt,
                 }
             )
+        return width, height, data
 
-        image = None
-        mask = None
-
+    def _resolve_generation_image_and_mask(
+        self, data, width, height, active_rect=None
+    ):
+        """Resolve the source image/mask for the active generation mode."""
         if self.is_txt2img or self.is_outpaint or self.is_img2img:
             data.update({"width": width, "height": height})
 
         if self.is_img2img:
-            # Use image from image_request if available (passed from GUI),
-            # otherwise fall back to img2img_image property
-            image = (
-                self.image_request.image
-                if self.image_request.image is not None
-                else self.img2img_image
+            return self._resolve_img2img_image(data), None
+        if self.is_inpaint:
+            return self._resolve_inpaint_image_and_mask()
+        if self.is_outpaint:
+            return self._resolve_outpaint_image_and_mask(
+                width, height, active_rect
             )
-            if (
-                data["num_inference_steps"]
-                < AIRUNNER_MIN_NUM_INFERENCE_STEPS_IMG2IMG
-            ):
-                data["num_inference_steps"] = (
-                    AIRUNNER_MIN_NUM_INFERENCE_STEPS_IMG2IMG
-                )
-        elif self.is_inpaint:
-            image = self.image_request.image
-            if image is None:
-                image = self.img2img_image_cached or self.drawing_pad_image
-            mask = self.image_request.mask
-            if mask is None:
-                mask = self.drawing_pad_mask
-            if image is None:
-                raise ValueError("No image provided for inpainting")
-            if mask is None:
-                raise ValueError("No mask provided for inpainting")
-        elif self.is_outpaint:
-            image = self.image_request.image
-            if image is None:
-                image = self.outpaint_image
-            if image is None:
-                image = self.drawing_pad_image
-            mask = self.image_request.mask
-            if mask is None:
-                mask = self.drawing_pad_mask
-            if image is None:
-                raise ValueError("No image provided for outpainting")
-            if mask is None:
-                raise ValueError("No mask provided for outpainting")
-            if active_rect is None:
-                from airunner_services.art.managers.stablediffusion.rect import (
-                    Rect,
-                )
+        if self.image_request.image is not None:
+            return self.image_request.image, None
+        return None, None
 
-                active_rect = Rect(0, 0, width, height)
+    def _resolve_img2img_image(self, data):
+        """Resolve the img2img source image and enforce its step floor."""
+        # Use image from image_request if available (passed from GUI),
+        # otherwise fall back to img2img_image property
+        image = (
+            self.image_request.image
+            if self.image_request.image is not None
+            else self.img2img_image
+        )
+        if (
+            data["num_inference_steps"]
+            < AIRUNNER_MIN_NUM_INFERENCE_STEPS_IMG2IMG
+        ):
+            data["num_inference_steps"] = (
+                AIRUNNER_MIN_NUM_INFERENCE_STEPS_IMG2IMG
+            )
+        return image
 
-            # Crop the image based on the active grid location
-            active_grid_x = active_rect.left()
-            active_grid_y = active_rect.top()
-            cropped_image = image.crop(
-                (
-                    active_grid_x,
-                    active_grid_y,
-                    width + active_grid_x,
-                    height + active_grid_y,
-                )
+    def _resolve_inpaint_image_and_mask(self):
+        """Resolve and validate the inpaint image/mask pair."""
+        image = self.image_request.image
+        if image is None:
+            image = self.img2img_image_cached or self.drawing_pad_image
+        mask = self.image_request.mask
+        if mask is None:
+            mask = self.drawing_pad_mask
+        if image is None:
+            raise ValueError("No image provided for inpainting")
+        if mask is None:
+            raise ValueError("No mask provided for inpainting")
+        return image, mask
+
+    def _resolve_outpaint_image_and_mask(self, width, height, active_rect=None):
+        """Resolve and validate the outpaint image/mask pair."""
+        image = self.image_request.image
+        if image is None:
+            image = self.outpaint_image
+        if image is None:
+            image = self.drawing_pad_image
+        mask = self.image_request.mask
+        if mask is None:
+            mask = self.drawing_pad_mask
+        if image is None:
+            raise ValueError("No image provided for outpainting")
+        if mask is None:
+            raise ValueError("No mask provided for outpainting")
+        if active_rect is None:
+            from airunner_services.art.managers.stablediffusion.rect import (
+                Rect,
             )
 
-            # Create a new image with a black strip at the bottom
-            new_image = PIL.Image.new("RGBA", (width, height), (0, 0, 0, 255))
-            new_image.paste(cropped_image, (0, 0))
-            image = new_image.convert("RGB")
-        elif self.image_request.image is not None:
-            image = self.image_request.image
+            active_rect = Rect(0, 0, width, height)
 
+        # Crop the image based on the active grid location
+        active_grid_x = active_rect.left()
+        active_grid_y = active_rect.top()
+        cropped_image = image.crop(
+            (
+                active_grid_x,
+                active_grid_y,
+                width + active_grid_x,
+                height + active_grid_y,
+            )
+        )
+
+        # Create a new image with a black strip at the bottom
+        new_image = PIL.Image.new("RGBA", (width, height), (0, 0, 0, 255))
+        new_image.paste(cropped_image, (0, 0))
+        image = new_image.convert("RGB")
+        return image, mask
+
+    def _apply_generation_image_data(self, data, image, mask, width, height) -> None:
+        """Attach resized image/mask data to the generation config."""
         data["guidance_scale"] = self.image_request.scale
 
         if image is not None:
@@ -205,27 +256,6 @@ class SDGenerationPreparationMixin:
                     mask, blur_factor=self.mask_blur
                 )
             data["mask_image"] = mask
-
-        # DEBUG: Log strength value from image_request
-        self.logger.debug(
-            "[PREPARE_DATA DEBUG] image_request.strength=%s, is_img2img=%s",
-            self.image_request.strength, getattr(self, "is_img2img", False)
-        )
-        data.update(
-            {
-                "strength": clamp_float(
-                    self.image_request.strength,
-                    MIN_STRENGTH,
-                    MAX_STRENGTH,
-                    0.5,
-                ),
-            }
-        )
-
-        # Prepare deterministic noise for SDE schedulers
-        data = self._prepare_sde_noise_sampler(data)
-
-        return data
 
     @staticmethod
     def _resize_image(
