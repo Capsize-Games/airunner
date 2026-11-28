@@ -114,3 +114,55 @@ def test_defaults_fill_absent_fields(monkeypatch):
     assert name == "Unknown Model"
     assert repo_id == ""
     assert convert is False
+
+
+def test_gui_delegate_short_circuits(monkeypatch):
+    host = _host()
+    monkeypatch.setattr(host, "_has_download_ui_delegate", lambda: True)
+    requested = []
+    monkeypatch.setattr(
+        host,
+        "_request_gui_download",
+        lambda *a, **k: requested.append((a, k)) or True,
+    )
+    host._dispatch_model_download({"id": "m"}, "/p", "org/m", ["f"])
+    assert requested
+    assert host._download_dialog_showing is False
+
+
+def test_gui_delegate_failure_aborts(monkeypatch):
+    host = _host()
+    monkeypatch.setattr(host, "_has_download_ui_delegate", lambda: True)
+    monkeypatch.setattr(
+        host, "_request_gui_download", lambda *a, **k: False
+    )
+    started = []
+    monkeypatch.setattr(
+        model_download_mixin.threading,
+        "Thread",
+        lambda **k: (_ for _ in ()).throw(Exception("no thread")),
+    )
+    host._dispatch_model_download({"id": "m"}, "/p", "org/m", None)
+
+
+def test_headless_starts_thread_when_no_delegate(monkeypatch):
+    host = _host()
+    monkeypatch.setattr(host, "_has_download_ui_delegate", lambda: False)
+    calls = {}
+
+    class FakeThread:
+        def __init__(self, target=None, args=(), daemon=None, name=None):
+            calls["target"] = target
+            calls["args"] = args
+            calls["daemon"] = daemon
+            calls["name"] = name
+
+        def start(self):
+            calls["started"] = True
+
+    monkeypatch.setattr(model_download_mixin.threading, "Thread", FakeThread)
+    host._dispatch_model_download({"id": "m"}, "/p", "org/m", ["f"])
+    assert calls["started"] is True
+    assert calls["daemon"] is True
+    assert calls["name"] == "llm-headless-download"
+    assert host._download_dialog_showing is True

@@ -227,12 +227,27 @@ class ModelDownloadMixin:
             model_info["is_gguf"] = True
             model_info["gguf_filename"] = gguf_filename
 
+        self._dispatch_model_download(
+            model_info,
+            model_path,
+            repo_id,
+            data.get("missing_files"),
+        )
+
+    def _dispatch_model_download(
+        self,
+        model_info,
+        model_path,
+        repo_id,
+        missing_files,
+    ) -> None:
+        """Route one resolved download to the GUI or headless flow."""
         if self._has_download_ui_delegate():
             if self._request_gui_download(
                 model_info,
                 model_path,
                 repo_id,
-                data.get("missing_files"),
+                missing_files,
             ):
                 return
             self.logger.error("Unable to show GUI download dialog")
@@ -249,7 +264,7 @@ class ModelDownloadMixin:
                 model_info,
                 model_path,
                 repo_id,
-                data.get("missing_files"),
+                missing_files,
             ),
             daemon=True,
             name="llm-headless-download",
