@@ -801,11 +801,8 @@ class TTSGeneratorWorker(Worker):
 			)
 		return default_threshold
 
-	def _generate(self, message):
-		if self.do_interrupt:
-			return
-		self.logger.debug("Generating TTS...")
-
+	def _parse_generate_message(self, message):
+		"""Unwrap the message payload and apply the publication pre-check."""
 		if type(message) == dict:
 			message = message.get("message", "")
 
@@ -814,21 +811,38 @@ class TTSGeneratorWorker(Worker):
 			self.logger.debug(
 				"TTS publication denied by content safety policy"
 			)
-			return
-		TTSGeneratorWorker._log_tts_input(self, message)
+			return None
+		return message
 
+	def _resolve_generate_model(self):
+		"""Resolve the active TTS model and type, or None to skip."""
 		model = (
 			AIRUNNER_TTS_MODEL_TYPE or self.chatbot_voice_settings.model_type
 		)
 
 		if model is None:
 			self.logger.error("No TTS model found. Skipping generation.")
-			return
+			return None, None
 
 		model_type = TTSModel(model)
 		if is_deferred_tts_model_type(model_type):
 			self._failed_model = model
 			self.logger.warning(OPENVOICE_DEFERRED_DETAILS)
+			return model, None
+		return model, model_type
+
+	def _generate(self, message):
+		if self.do_interrupt:
+			return
+		self.logger.debug("Generating TTS...")
+
+		message = self._parse_generate_message(message)
+		if message is None:
+			return
+		TTSGeneratorWorker._log_tts_input(self, message)
+
+		model, model_type = self._resolve_generate_model()
+		if model_type is None:
 			return
 
 		self.logger.debug(f"self.tts: {self.tts} | model_type: {model_type}")
