@@ -1307,18 +1307,8 @@ class SDWorker(Worker):
 		}
 
 	def _finalize_do_generate_signal(self, message: Dict):
-		request_id = message.get("request_id")
-		if request_id:
-			with self._api_art_request_lock:
-				cancelled = request_id in self._cancelled_api_art_request_ids
-				if cancelled:
-					self._cancelled_api_art_request_ids.discard(request_id)
-			if cancelled:
-				image_request = message.get("image_request")
-				callback = getattr(image_request, "callback", None)
-				if callable(callback):
-					callback("Art generation cancelled")
-				return
+		if self._check_api_request_cancelled(message):
+			return
 		mm = self.model_manager
 		self.logger.info(
 			"[FINALIZE] _finalize_do_generate_signal called: "
@@ -1328,69 +1318,93 @@ class SDWorker(Worker):
 			mm.model_is_loaded if mm else "N/A",
 		)
 		if mm:
-			if not mm.model_is_loaded:
-				if self._has_terminal_model_load_failure(mm):
-					self._notify_failed_model_load(
-						message.get("image_request", None)
-					)
-					return
-				if getattr(mm, "_pipe", None) is not None:
-					self.logger.warning(
-						"Pipeline present but model status is %s; "
-						"proceeding with present pipeline instead of "
-						"stranding the request",
-						mm.model_status.get(mm.model_type, "unknown"),
-					)
-				else:
-					self.logger.info(
-						"Model not loaded yet, skipping generation "
-						"(download may be in progress)"
-					)
-					return
+			if not self._gate_generation_on_model_state(message, mm):
+				return
+			self._execute_generate_signal(message, mm)
 
-			try:
-				self._is_generating = True
-				mm.handle_generate_signal(message)
-			except (PipeNotLoadedException, TypeError) as error:
-				error_message = getattr(error, "message", str(error))
-				self.handle_error(error_message)
-				image_request = message.get("image_request", None)
-				err = "Image model failed to load"
-				if (
-					image_request is not None
-					and getattr(image_request, "model_path", None) == ""
-				):
-					err = "You must select a model before generating images."
-				if image_request is not None and image_request.callback:
-					image_request.callback(err)
-				self.send_missing_model_alert(err)
-			except Exception as error:
-				import traceback
+	def _check_api_request_cancelled(self, message: Dict) -> bool:
+		"""Return True when the request was cancelled via the API."""
+		request_id = message.get("request_id")
+		if not request_id:
+			return False
+		with self._api_art_request_lock:
+			cancelled = request_id in self._cancelled_api_art_request_ids
+			if cancelled:
+				self._cancelled_api_art_request_ids.discard(request_id)
+		if cancelled:
+			image_request = message.get("image_request")
+			callback = getattr(image_request, "callback", None)
+			if callable(callback):
+				callback("Art generation cancelled")
+			return True
+		return False
 
-				traceback_text = traceback.format_exc()
-				error_message = str(error) or f"{type(error).__name__}"
-				self.handle_error(
-					f"Unexpected error: {error_message}\n{traceback_text}"
+	def _gate_generation_on_model_state(self, message: Dict, mm) -> bool:
+		"""Return False when generation must not proceed for the model state."""
+		if mm.model_is_loaded:
+			return True
+		if self._has_terminal_model_load_failure(mm):
+			self._notify_failed_model_load(message.get("image_request", None))
+			return False
+		if getattr(mm, "_pipe", None) is not None:
+			self.logger.warning(
+				"Pipeline present but model status is %s; "
+				"proceeding with present pipeline instead of "
+				"stranding the request",
+				mm.model_status.get(mm.model_type, "unknown"),
+			)
+			return True
+		self.logger.info(
+			"Model not loaded yet, skipping generation "
+			"(download may be in progress)"
+		)
+		return False
+
+	def _execute_generate_signal(self, message: Dict, mm) -> None:
+		"""Run signal handling with error reporting and deferred cleanup."""
+		try:
+			self._is_generating = True
+			mm.handle_generate_signal(message)
+		except (PipeNotLoadedException, TypeError) as error:
+			error_message = getattr(error, "message", str(error))
+			self.handle_error(error_message)
+			image_request = message.get("image_request", None)
+			err = "Image model failed to load"
+			if (
+				image_request is not None
+				and getattr(image_request, "model_path", None) == ""
+			):
+				err = "You must select a model before generating images."
+			if image_request is not None and image_request.callback:
+				image_request.callback(err)
+			self.send_missing_model_alert(err)
+		except Exception as error:
+			import traceback
+
+			traceback_text = traceback.format_exc()
+			error_message = str(error) or f"{type(error).__name__}"
+			self.handle_error(
+				f"Unexpected error: {error_message}\n{traceback_text}"
+			)
+			image_request = message.get("image_request", None)
+			failure_message = (
+				"An unexpected error occurred during image generation. "
+				"Please check logs."
+			)
+			if image_request is not None and image_request.callback:
+				image_request.callback(failure_message)
+			self.send_missing_model_alert(failure_message)
+		finally:
+			self._is_generating = False
+			self._update_art_activity_timestamp()
+			if self._pending_scheduler is not None:
+				pending = self._pending_scheduler
+				self._pending_scheduler = None
+				self.logger.info(
+					"Applying deferred scheduler change to: %s",
+					pending,
 				)
-				image_request = message.get("image_request", None)
-				failure_message = (
-					"An unexpected error occurred during image generation. "
-					"Please check logs."
-				)
-				if image_request is not None and image_request.callback:
-					image_request.callback(failure_message)
-				self.send_missing_model_alert(failure_message)
-			finally:
-				self._is_generating = False
-				self._update_art_activity_timestamp()
-				if self._pending_scheduler is not None:
-					pending = self._pending_scheduler
-					self._pending_scheduler = None
-					self.logger.info(
-						"Applying deferred scheduler change to: %s",
-						pending,
-					)
-					self._apply_scheduler_change(pending)
+				self._apply_scheduler_change(pending)
 
 	def handle_error(self, error_message: str) -> None:
 		"""Log one SD worker error."""
