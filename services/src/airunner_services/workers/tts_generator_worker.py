@@ -49,7 +49,363 @@ SignalCode = signal_code_proxy(
 )
 
 
-class TTSGeneratorWorker(Worker):
+class TTSStreamSignalsMixin:
+    """Queue-based LLM stream and control signal handlers."""
+
+    def on_llm_thinking_signal(self, data: Optional[Dict]) -> None:
+        """Track active reasoning so TTS only speaks final visible text."""
+        if not isinstance(data, dict):
+            return
+
+        TTSGeneratorWorker._sync_llm_stream_state(
+            self,
+            data.get("request_id"),
+        )
+
+        status = str(data.get("status", "")).strip().lower()
+        if status == "started":
+            self._llm_thinking_active = True
+            self._llm_thinking_content = None
+            return
+        if status == "streaming":
+            self._llm_thinking_active = True
+            return
+        if status == "completed":
+            self._llm_thinking_active = False
+            self._llm_thinking_content = normalize_thinking_content(
+                data.get("content")
+            )
+
+    @property
+    def tts_enabled(self) -> bool:
+        """Return whether TTS playback is enabled."""
+        return (
+            self.application_settings and self.application_settings.tts_enabled
+        ) or AIRUNNER_TTS_ON
+
+    def on_llm_text_streamed_signal(self, data: dict) -> None:
+        """Buffer streamed LLM text and queue completed replies for TTS."""
+        response = data.get("response", None)
+        if self._skip_stream_response(data, response):
+            return
+
+        if not response:
+            raise ValueError("No LLMResponse object found in data")
+
+        TTSGeneratorWorker._sync_llm_stream_state(
+            self,
+            getattr(response, "request_id", None),
+            is_first_message=bool(
+                getattr(response, "is_first_message", False)
+            ),
+        )
+
+        self._buffer_stream_chunk(response)
+
+        if TTSGeneratorWorker._has_daemon_tts_capability(self):
+            self._queue_daemon_final_message(response)
+            return
+
+        if not response.is_end_of_message:
+            return
+
+        queued_message = (
+            getattr(response, "final_visible_message", None)
+            or TTSGeneratorWorker._current_visible_tts_text(self).strip()
+        )
+        if not queued_message:
+            TTSGeneratorWorker._reset_llm_stream_state(self)
+            return
+
+        active_model = self._active_tts_model()
+        failed_local_model = (
+            active_model is not None
+            and getattr(self, "_failed_model", None) == active_model
+        )
+        if (
+            not TTSGeneratorWorker._has_daemon_tts_capability(self)
+            and not failed_local_model
+        ):
+            if not self.tts or self._current_tts_status() not in [
+                ModelStatus.LOADED,
+                ModelStatus.LOADING,
+            ]:
+                self._load_tts()
+
+        if self.do_interrupt:
+            self.logger.debug("Unblocking TTS due to new message")
+            self.on_unblock_tts_generator_signal(None)
+
+        if queued_message[-1] not in ".!?":
+            queued_message += "."
+
+        self.add_to_queue(
+            {
+                "message": queued_message,
+                "is_end_of_message": True,
+            }
+        )
+
+        TTSGeneratorWorker._reset_llm_stream_state(self)
+
+    def _skip_stream_response(self, data, response) -> bool:
+        """Return whether this stream event should be ignored entirely."""
+        if data.get("_skip_worker_manager_tts"):
+            return True
+        if response is not None and getattr(response, "skip_tts_stream", False):
+            return True
+        if not self.tts_enabled:
+            return True
+        if response is None:
+            return False
+        if response.action is LLMActionType.GENERATE_IMAGE:
+            return True
+        if getattr(response, "is_system_message", False):
+            return True
+        return False
+
+    def _buffer_stream_chunk(self, response) -> None:
+        """Append one visible chunk to the buffered stream text."""
+        cleaned_message = strip_thinking_tags(response.message).replace(
+            "</s>",
+            "",
+        )
+        if cleaned_message:
+            self._llm_raw_visible_chunks.append(cleaned_message)
+
+    def _queue_daemon_final_message(self, response) -> None:
+        """Publish the daemon visible reply and reset stream state at end."""
+        if self.do_interrupt:
+            self.logger.debug("Unblocking TTS due to new message")
+            self.on_unblock_tts_generator_signal(None)
+        if response.is_end_of_message:
+            final_message = (
+                TTSGeneratorWorker._current_visible_tts_text(self).strip()
+            )
+            if final_message:
+                if final_message[-1] not in ".!?":
+                    final_message += "."
+                self._generate_daemon_visible_reply_async(
+                    final_message
+                )
+            TTSGeneratorWorker._reset_llm_stream_state(self)
+
+    def on_interrupt_process_signal(self, data: dict = None):
+        """Interrupt playback and clear pending TTS work."""
+        client = self._daemon_client()
+        request_id = self._active_request_id
+        if client is not None and request_id is not None:
+            try:
+                client.cancel_runtime(
+                    "tts",
+                    deployment_mode="sidecar",
+                    request_id=request_id,
+                    auto_start=False,
+                )
+            except RuntimeError:
+                pass
+            self._active_request_id = None
+        self.play_queue = []
+        self.play_queue_started = False
+        self.tokens = []
+        self._sentence_buffer = []
+        self.queue = queue.Queue()
+        self.do_interrupt = True
+        self.paused = True
+        TTSGeneratorWorker._reset_llm_stream_state(self)
+        if self.tts:
+            self.tts.interrupt_process_signal()
+
+    def on_unblock_tts_generator_signal(self, data: Optional[Dict]):
+        """Unblock TTS generation and run any unblock callback."""
+        if self.tts_enabled:
+            self.logger.debug("Unblocking TTS generation...")
+            self.do_interrupt = False
+            self.paused = False
+            if self.tts:
+                self.tts.unblock_tts_generator_signal()
+        if data is not None:
+            callback = data.get("callback", None)
+            if callback is not None:
+                callback()
+
+    def on_enable_tts_signal(self, data: dict = None):
+        """Handle a request to enable and load TTS."""
+        self.logger.debug("ON ENABLE TTS SIGNAL")
+        self._failed_model = None
+        self._load_tts()
+
+    def on_disable_tts_signal(self, data: dict = None):
+        """Handle a request to disable and unload TTS."""
+        self._unload_tts()
+
+
+class TTSDaemonAccessMixin:
+    """API/daemon client resolution and status for TTS."""
+
+    def _current_api(self):
+        """Return the freshest API reference available to this worker."""
+        candidates = []
+        refresher = getattr(self, "refresh_api_reference", None)
+        if callable(refresher):
+            candidates.append(refresher())
+        candidates.append(getattr(self, "api", None))
+        resolve_api = getattr(
+            self,
+            "_resolve_api_instance",
+            TTSGeneratorWorker._resolve_api_instance,
+        )
+        candidates.append(resolve_api())
+        main_window_getter = getattr(
+            self,
+            "_main_window",
+            TTSGeneratorWorker._main_window,
+        )
+        candidates.append(main_window_getter())
+
+        fallback_api = None
+        for candidate in candidates:
+            candidate = TTSGeneratorWorker._normalize_api_candidate(candidate)
+            if candidate is None or getattr(candidate, "headless", False):
+                continue
+            if getattr(candidate, "daemon_client", None) is not None:
+                self.api = candidate
+                return candidate
+            if fallback_api is None:
+                fallback_api = candidate
+
+        if fallback_api is not None:
+            self.api = fallback_api
+        return fallback_api
+
+    @staticmethod
+    def _normalize_api_candidate(candidate):
+        """Return one app-like API object from a nested candidate."""
+        if candidate is None:
+            return None
+
+        root_api = getattr(candidate, "api", None)
+        if root_api is not None and getattr(
+            candidate,
+            "daemon_client",
+            None,
+        ) is None:
+            return root_api
+
+        app_api = getattr(getattr(candidate, "app", None), "api", None)
+        if app_api is not None and getattr(
+            candidate,
+            "daemon_client",
+            None,
+        ) is None:
+            return app_api
+        return candidate
+
+    @staticmethod
+    def _resolve_api_instance():
+        """Resolve the registered App/API object when worker init ran early."""
+        return peek_registered_api()
+
+    @staticmethod
+    def _main_window_api():
+        """Return the API exposed by the active GUI main window."""
+        main_window = TTSGeneratorWorker._main_window()
+        if main_window is None:
+            return None
+        return getattr(main_window, "api", None) or getattr(
+            getattr(main_window, "app", None),
+            "api",
+            None,
+        )
+
+    @staticmethod
+    def _main_window():
+        """Return the registered GUI main window when one exists."""
+        api = TTSGeneratorWorker._normalize_api_candidate(
+            peek_registered_api()
+        )
+        if api is None:
+            return None
+        return getattr(api, "main_window", None)
+
+    def _daemon_client(self):
+        api = self._current_api()
+        if api is None or getattr(api, "headless", False):
+            return None
+        client = getattr(api, "daemon_client", None)
+        if client is not None:
+            return client
+
+        main_window_getter = getattr(
+            self,
+            "_main_window",
+            TTSGeneratorWorker._main_window,
+        )
+        main_window = main_window_getter()
+        if main_window is None:
+            return None
+
+        worker_manager = getattr(main_window, "worker_manager", None)
+        daemon_getter = getattr(worker_manager, "_daemon_client", None)
+        if callable(daemon_getter):
+            client = daemon_getter()
+            if client is not None:
+                return client
+
+        for candidate in (
+            getattr(main_window, "api", None),
+            getattr(getattr(main_window, "app", None), "api", None),
+        ):
+            candidate = TTSGeneratorWorker._normalize_api_candidate(candidate)
+            if candidate is None or getattr(candidate, "headless", False):
+                continue
+            client = getattr(candidate, "daemon_client", None)
+            if client is not None:
+                return client
+        return None
+
+    def _active_tts_model(self) -> Optional[str]:
+        """Return the currently selected TTS model name."""
+        return AIRUNNER_TTS_MODEL_TYPE or self.chatbot_voice_settings.model_type
+
+    def _has_daemon_tts_capability(self) -> bool:
+        """Return whether streamed TTS should use the daemon path."""
+        current_api_getter = getattr(self, "_current_api", None)
+        if callable(current_api_getter):
+            return TTSGeneratorWorker._daemon_client(self) is not None
+
+        daemon_client_getter = getattr(self, "_daemon_client", None)
+        if callable(daemon_client_getter):
+            return daemon_client_getter() is not None
+        return False
+
+    def _report_tts_load_error(self, error: Exception) -> None:
+        """Surface one local TTS load failure to the application boundary."""
+        api = self._current_api()
+        reporter = getattr(api, "application_error", None)
+        if callable(reporter):
+            reporter(error)
+            return
+        self.logger.error("TTS load failed: %s", error)
+
+    def _current_tts_status(self) -> ModelStatus:
+        """Return the active local TTS runtime status."""
+        if self.tts is None:
+            return ModelStatus.UNLOADED
+
+        status = getattr(self.tts, "status", None)
+        if isinstance(status, ModelStatus):
+            return status
+
+        model_status = getattr(self.tts, "model_status", None)
+        if isinstance(model_status, dict):
+            return model_status.get(ModelType.TTS, ModelStatus.UNLOADED)
+        if isinstance(model_status, ModelStatus):
+            return model_status
+        return ModelStatus.UNLOADED
+
+
+class TTSGeneratorWorker(TTSStreamSignalsMixin, TTSDaemonAccessMixin, Worker):
 	"""Generate TTS audio from streamed or queued text."""
 
 	tokens = []
@@ -167,354 +523,6 @@ class TTSGeneratorWorker(Worker):
 			return False
 		handler({"message": response})
 		return True
-
-	def on_llm_thinking_signal(self, data: Optional[Dict]) -> None:
-		"""Track active reasoning so TTS only speaks final visible text."""
-		if not isinstance(data, dict):
-			return
-
-		TTSGeneratorWorker._sync_llm_stream_state(
-			self,
-			data.get("request_id"),
-		)
-
-		status = str(data.get("status", "")).strip().lower()
-		if status == "started":
-			self._llm_thinking_active = True
-			self._llm_thinking_content = None
-			return
-		if status == "streaming":
-			self._llm_thinking_active = True
-			return
-		if status == "completed":
-			self._llm_thinking_active = False
-			self._llm_thinking_content = normalize_thinking_content(
-				data.get("content")
-			)
-
-	@property
-	def tts_enabled(self) -> bool:
-		"""Return whether TTS playback is enabled."""
-		return (
-			self.application_settings and self.application_settings.tts_enabled
-		) or AIRUNNER_TTS_ON
-
-	def _current_api(self):
-		"""Return the freshest API reference available to this worker."""
-		candidates = []
-		refresher = getattr(self, "refresh_api_reference", None)
-		if callable(refresher):
-			candidates.append(refresher())
-		candidates.append(getattr(self, "api", None))
-		resolve_api = getattr(
-			self,
-			"_resolve_api_instance",
-			TTSGeneratorWorker._resolve_api_instance,
-		)
-		candidates.append(resolve_api())
-		main_window_getter = getattr(
-			self,
-			"_main_window",
-			TTSGeneratorWorker._main_window,
-		)
-		candidates.append(main_window_getter())
-
-		fallback_api = None
-		for candidate in candidates:
-			candidate = TTSGeneratorWorker._normalize_api_candidate(candidate)
-			if candidate is None or getattr(candidate, "headless", False):
-				continue
-			if getattr(candidate, "daemon_client", None) is not None:
-				self.api = candidate
-				return candidate
-			if fallback_api is None:
-				fallback_api = candidate
-
-		if fallback_api is not None:
-			self.api = fallback_api
-		return fallback_api
-
-	@staticmethod
-	def _normalize_api_candidate(candidate):
-		"""Return one app-like API object from a nested candidate."""
-		if candidate is None:
-			return None
-
-		root_api = getattr(candidate, "api", None)
-		if root_api is not None and getattr(
-			candidate,
-			"daemon_client",
-			None,
-		) is None:
-			return root_api
-
-		app_api = getattr(getattr(candidate, "app", None), "api", None)
-		if app_api is not None and getattr(
-			candidate,
-			"daemon_client",
-			None,
-		) is None:
-			return app_api
-		return candidate
-
-	@staticmethod
-	def _resolve_api_instance():
-		"""Resolve the registered App/API object when worker init ran early."""
-		return peek_registered_api()
-
-	@staticmethod
-	def _main_window_api():
-		"""Return the API exposed by the active GUI main window."""
-		main_window = TTSGeneratorWorker._main_window()
-		if main_window is None:
-			return None
-		return getattr(main_window, "api", None) or getattr(
-			getattr(main_window, "app", None),
-			"api",
-			None,
-		)
-
-	@staticmethod
-	def _main_window():
-		"""Return the registered GUI main window when one exists."""
-		api = TTSGeneratorWorker._normalize_api_candidate(
-			peek_registered_api()
-		)
-		if api is None:
-			return None
-		return getattr(api, "main_window", None)
-
-	def _daemon_client(self):
-		api = self._current_api()
-		if api is None or getattr(api, "headless", False):
-			return None
-		client = getattr(api, "daemon_client", None)
-		if client is not None:
-			return client
-
-		main_window_getter = getattr(
-			self,
-			"_main_window",
-			TTSGeneratorWorker._main_window,
-		)
-		main_window = main_window_getter()
-		if main_window is None:
-			return None
-
-		worker_manager = getattr(main_window, "worker_manager", None)
-		daemon_getter = getattr(worker_manager, "_daemon_client", None)
-		if callable(daemon_getter):
-			client = daemon_getter()
-			if client is not None:
-				return client
-
-		for candidate in (
-			getattr(main_window, "api", None),
-			getattr(getattr(main_window, "app", None), "api", None),
-		):
-			candidate = TTSGeneratorWorker._normalize_api_candidate(candidate)
-			if candidate is None or getattr(candidate, "headless", False):
-				continue
-			client = getattr(candidate, "daemon_client", None)
-			if client is not None:
-				return client
-		return None
-
-	def _active_tts_model(self) -> Optional[str]:
-		"""Return the currently selected TTS model name."""
-		return AIRUNNER_TTS_MODEL_TYPE or self.chatbot_voice_settings.model_type
-
-	def _has_daemon_tts_capability(self) -> bool:
-		"""Return whether streamed TTS should use the daemon path."""
-		current_api_getter = getattr(self, "_current_api", None)
-		if callable(current_api_getter):
-			return TTSGeneratorWorker._daemon_client(self) is not None
-
-		daemon_client_getter = getattr(self, "_daemon_client", None)
-		if callable(daemon_client_getter):
-			return daemon_client_getter() is not None
-		return False
-
-	def _report_tts_load_error(self, error: Exception) -> None:
-		"""Surface one local TTS load failure to the application boundary."""
-		api = self._current_api()
-		reporter = getattr(api, "application_error", None)
-		if callable(reporter):
-			reporter(error)
-			return
-		self.logger.error("TTS load failed: %s", error)
-
-	def _current_tts_status(self) -> ModelStatus:
-		"""Return the active local TTS runtime status."""
-		if self.tts is None:
-			return ModelStatus.UNLOADED
-
-		status = getattr(self.tts, "status", None)
-		if isinstance(status, ModelStatus):
-			return status
-
-		model_status = getattr(self.tts, "model_status", None)
-		if isinstance(model_status, dict):
-			return model_status.get(ModelType.TTS, ModelStatus.UNLOADED)
-		if isinstance(model_status, ModelStatus):
-			return model_status
-		return ModelStatus.UNLOADED
-
-	def on_llm_text_streamed_signal(self, data: dict) -> None:
-		"""Buffer streamed LLM text and queue completed replies for TTS."""
-		response = data.get("response", None)
-		if self._skip_stream_response(data, response):
-			return
-
-		if not response:
-			raise ValueError("No LLMResponse object found in data")
-
-		TTSGeneratorWorker._sync_llm_stream_state(
-			self,
-			getattr(response, "request_id", None),
-			is_first_message=bool(
-				getattr(response, "is_first_message", False)
-			),
-		)
-
-		self._buffer_stream_chunk(response)
-
-		if TTSGeneratorWorker._has_daemon_tts_capability(self):
-			self._queue_daemon_final_message(response)
-			return
-
-		if not response.is_end_of_message:
-			return
-
-		queued_message = (
-			getattr(response, "final_visible_message", None)
-			or TTSGeneratorWorker._current_visible_tts_text(self).strip()
-		)
-		if not queued_message:
-			TTSGeneratorWorker._reset_llm_stream_state(self)
-			return
-
-		active_model = self._active_tts_model()
-		failed_local_model = (
-			active_model is not None
-			and getattr(self, "_failed_model", None) == active_model
-		)
-		if (
-			not TTSGeneratorWorker._has_daemon_tts_capability(self)
-			and not failed_local_model
-		):
-			if not self.tts or self._current_tts_status() not in [
-				ModelStatus.LOADED,
-				ModelStatus.LOADING,
-			]:
-				self._load_tts()
-
-		if self.do_interrupt:
-			self.logger.debug("Unblocking TTS due to new message")
-			self.on_unblock_tts_generator_signal(None)
-
-		if queued_message[-1] not in ".!?":
-			queued_message += "."
-
-		self.add_to_queue(
-			{
-				"message": queued_message,
-				"is_end_of_message": True,
-			}
-		)
-
-		TTSGeneratorWorker._reset_llm_stream_state(self)
-
-	def _skip_stream_response(self, data, response) -> bool:
-		"""Return whether this stream event should be ignored entirely."""
-		if data.get("_skip_worker_manager_tts"):
-			return True
-		if response is not None and getattr(response, "skip_tts_stream", False):
-			return True
-		if not self.tts_enabled:
-			return True
-		if response is None:
-			return False
-		if response.action is LLMActionType.GENERATE_IMAGE:
-			return True
-		if getattr(response, "is_system_message", False):
-			return True
-		return False
-
-	def _buffer_stream_chunk(self, response) -> None:
-		"""Append one visible chunk to the buffered stream text."""
-		cleaned_message = strip_thinking_tags(response.message).replace(
-			"</s>",
-			"",
-		)
-		if cleaned_message:
-			self._llm_raw_visible_chunks.append(cleaned_message)
-
-	def _queue_daemon_final_message(self, response) -> None:
-		"""Publish the daemon visible reply and reset stream state at end."""
-		if self.do_interrupt:
-			self.logger.debug("Unblocking TTS due to new message")
-			self.on_unblock_tts_generator_signal(None)
-		if response.is_end_of_message:
-			final_message = (
-				TTSGeneratorWorker._current_visible_tts_text(self).strip()
-			)
-			if final_message:
-				if final_message[-1] not in ".!?":
-					final_message += "."
-				self._generate_daemon_visible_reply_async(
-					final_message
-				)
-			TTSGeneratorWorker._reset_llm_stream_state(self)
-
-	def on_interrupt_process_signal(self, data: dict = None):
-		"""Interrupt playback and clear pending TTS work."""
-		client = self._daemon_client()
-		request_id = self._active_request_id
-		if client is not None and request_id is not None:
-			try:
-				client.cancel_runtime(
-					"tts",
-					deployment_mode="sidecar",
-					request_id=request_id,
-					auto_start=False,
-				)
-			except RuntimeError:
-				pass
-			self._active_request_id = None
-		self.play_queue = []
-		self.play_queue_started = False
-		self.tokens = []
-		self._sentence_buffer = []
-		self.queue = queue.Queue()
-		self.do_interrupt = True
-		self.paused = True
-		TTSGeneratorWorker._reset_llm_stream_state(self)
-		if self.tts:
-			self.tts.interrupt_process_signal()
-
-	def on_unblock_tts_generator_signal(self, data: Optional[Dict]):
-		"""Unblock TTS generation and run any unblock callback."""
-		if self.tts_enabled:
-			self.logger.debug("Unblocking TTS generation...")
-			self.do_interrupt = False
-			self.paused = False
-			if self.tts:
-				self.tts.unblock_tts_generator_signal()
-		if data is not None:
-			callback = data.get("callback", None)
-			if callback is not None:
-				callback()
-
-	def on_enable_tts_signal(self, data: dict = None):
-		"""Handle a request to enable and load TTS."""
-		self.logger.debug("ON ENABLE TTS SIGNAL")
-		self._failed_model = None
-		self._load_tts()
-
-	def on_disable_tts_signal(self, data: dict = None):
-		"""Handle a request to disable and unload TTS."""
-		self._unload_tts()
 
 	def start_worker_thread(self):
 		"""Start the worker thread and load TTS when enabled."""
