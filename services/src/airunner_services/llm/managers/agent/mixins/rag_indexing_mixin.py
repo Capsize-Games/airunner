@@ -366,126 +366,152 @@ class RAGIndexingMixin:
             True if indexing succeeded, False otherwise
         """
         try:
-            self.logger.info(
-                "=== Starting per-document indexing (index_all_documents called) ==="
-            )
-
-            # Emit initial progress signal
-            self.logger.info("Emitting initial RAG_INDEXING_PROGRESS signal")
-            self.emit_signal(
-                SignalCode.RAG_INDEXING_PROGRESS,
-                {
-                    "progress": 0,
-                    "current": 0,
-                    "total": 0,
-                    "document_name": "Preparing to index...",
-                },
-            )
-
-            # Get all unindexed documents
-            self.logger.info("Getting list of unindexed documents...")
-            unindexed_docs = self._get_unindexed_documents()
-            total_docs = len(unindexed_docs)
-            self.logger.info(f"Found {total_docs} unindexed documents")
-
-            if total_docs == 0:
-                self.logger.info("No documents need indexing")
-                self.emit_signal(
-                    SignalCode.RAG_INDEXING_COMPLETE,
-                    {
-                        "success": True,
-                        "message": "All documents already indexed",
-                    },
-                )
+            unindexed_docs = self._begin_index_all_documents()
+            if unindexed_docs is None:
                 return True
+            total_docs = len(unindexed_docs)
+            success_count, interrupted = self._index_documents_loop(
+                unindexed_docs, total_docs
+            )
+            if interrupted:
+                return False
+            return self._complete_indexing(success_count, total_docs)
 
-            # Reset any previous interrupt flag
-            try:
-                if hasattr(self, "do_interrupt"):
-                    setattr(self, "do_interrupt", False)
-            except Exception:
-                pass
+        except Exception as e:
+            return self._fail_indexing(e)
 
-            # Index each document separately
-            success_count = 0
-            for idx, db_doc in enumerate(unindexed_docs, 1):
-                # Check for external interrupt/cancel request
-                if getattr(self, "do_interrupt", False):
-                    self.logger.info("Indexing interrupted by user")
-                    self.emit_signal(
-                        SignalCode.RAG_INDEXING_COMPLETE,
-                        {
-                            "success": False,
-                            "message": f"Indexing cancelled by user ({success_count}/{total_docs} completed)",
-                        },
-                    )
-                    # Reset flag
-                    try:
-                        setattr(self, "do_interrupt", False)
-                    except Exception:
-                        pass
-                    return False
+    def _begin_index_all_documents(self):
+        """Emit the start signal and fetch documents; None when done."""
+        self.logger.info(
+            "=== Starting per-document indexing (index_all_documents called) ==="
+        )
 
-                if not os.path.exists(db_doc.path):
-                    self.logger.warning(f"Document not found: {db_doc.path}")
-                    continue
+        # Emit initial progress signal
+        self.logger.info("Emitting initial RAG_INDEXING_PROGRESS signal")
+        self.emit_signal(
+            SignalCode.RAG_INDEXING_PROGRESS,
+            {
+                "progress": 0,
+                "current": 0,
+                "total": 0,
+                "document_name": "Preparing to index...",
+            },
+        )
 
-                # Emit progress
-                doc_name = os.path.basename(db_doc.path)
-                progress_data = {
-                    "current": idx,
-                    "total": total_docs,
-                    "progress": min((idx / total_docs) * 100, 99),
-                    "document_name": doc_name,
-                }
-                self.logger.debug(
-                    f"Emitting RAG_INDEXING_PROGRESS: {progress_data}"
-                )
-                self.emit_signal(
-                    SignalCode.RAG_INDEXING_PROGRESS,
-                    progress_data,
-                )
+        # Get all unindexed documents
+        self.logger.info("Getting list of unindexed documents...")
+        unindexed_docs = self._get_unindexed_documents()
+        total_docs = len(unindexed_docs)
+        self.logger.info(f"Found {total_docs} unindexed documents")
 
-                self.logger.info(
-                    f"Indexing ({idx}/{total_docs}): {db_doc.path}"
-                )
-
-                # Index the document
-                if self._index_or_reindex_document(db_doc):
-                    success_count += 1
-
-            # Emit completion
-            self._cache_validated = True
-
+        if total_docs == 0:
+            self.logger.info("No documents need indexing")
             self.emit_signal(
                 SignalCode.RAG_INDEXING_COMPLETE,
                 {
                     "success": True,
-                    "message": f"Successfully indexed {success_count}/{total_docs} document(s)",
+                    "message": "All documents already indexed",
                 },
             )
+            return None
+        return unindexed_docs
 
-            self.logger.info(
-                f"Per-document indexing complete: {success_count}/{total_docs} documents indexed"
-            )
-            return success_count > 0
+    def _index_documents_loop(self, unindexed_docs, total_docs):
+        """Index each document; return (successes, interrupted)."""
+        # Reset any previous interrupt flag
+        try:
+            if hasattr(self, "do_interrupt"):
+                setattr(self, "do_interrupt", False)
+        except Exception:
+            pass
 
-        except Exception as e:
-            self.logger.error(f"Error during per-document indexing: {e}")
-            self.emit_signal(
-                SignalCode.RAG_INDEXING_COMPLETE,
-                {
-                    "success": False,
-                    "message": f"Indexing failed: {str(e)}",
-                },
-            )
-            # Ensure interrupt flag cleared on failure
-            try:
-                if hasattr(self, "do_interrupt"):
+        # Index each document separately
+        success_count = 0
+        for idx, db_doc in enumerate(unindexed_docs, 1):
+            # Check for external interrupt/cancel request
+            if getattr(self, "do_interrupt", False):
+                self.logger.info("Indexing interrupted by user")
+                self.emit_signal(
+                    SignalCode.RAG_INDEXING_COMPLETE,
+                    {
+                        "success": False,
+                        "message": f"Indexing cancelled by user ({success_count}/{total_docs} completed)",
+                    },
+                )
+                # Reset flag
+                try:
                     setattr(self, "do_interrupt", False)
-            except Exception:
-                pass
-            return False
+                except Exception:
+                    pass
+                return success_count, True
+
+            if not os.path.exists(db_doc.path):
+                self.logger.warning(f"Document not found: {db_doc.path}")
+                continue
+
+            if self._index_one_document(db_doc, idx, total_docs):
+                success_count += 1
+        return success_count, False
+
+    def _index_one_document(self, db_doc, idx: int, total_docs: int) -> bool:
+        """Emit progress and index one document."""
+        # Emit progress
+        doc_name = os.path.basename(db_doc.path)
+        progress_data = {
+            "current": idx,
+            "total": total_docs,
+            "progress": min((idx / total_docs) * 100, 99),
+            "document_name": doc_name,
+        }
+        self.logger.debug(
+            f"Emitting RAG_INDEXING_PROGRESS: {progress_data}"
+        )
+        self.emit_signal(
+            SignalCode.RAG_INDEXING_PROGRESS,
+            progress_data,
+        )
+
+        self.logger.info(
+            f"Indexing ({idx}/{total_docs}): {db_doc.path}"
+        )
+
+        # Index the document
+        return bool(self._index_or_reindex_document(db_doc))
+
+    def _complete_indexing(self, success_count: int, total_docs: int) -> bool:
+        """Emit the success signal and report whether anything indexed."""
+        self._cache_validated = True
+
+        self.emit_signal(
+            SignalCode.RAG_INDEXING_COMPLETE,
+            {
+                "success": True,
+                "message": f"Successfully indexed {success_count}/{total_docs} document(s)",
+            },
+        )
+
+        self.logger.info(
+            f"Per-document indexing complete: {success_count}/{total_docs} documents indexed"
+        )
+        return success_count > 0
+
+    def _fail_indexing(self, exc: Exception) -> bool:
+        """Emit the failure signal and clear any interrupt flag."""
+        self.logger.error(f"Error during per-document indexing: {exc}")
+        self.emit_signal(
+            SignalCode.RAG_INDEXING_COMPLETE,
+            {
+                "success": False,
+                "message": f"Indexing failed: {str(exc)}",
+            },
+        )
+        # Ensure interrupt flag cleared on failure
+        try:
+            if hasattr(self, "do_interrupt"):
+                setattr(self, "do_interrupt", False)
+        except Exception:
+            pass
+        return False
 
 
 def _restore_registry_file(path: str, contents: bytes | None) -> None:
