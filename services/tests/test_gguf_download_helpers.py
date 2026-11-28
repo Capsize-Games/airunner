@@ -25,7 +25,7 @@ def _make_worker():
     worker._failed_files = {"old"}
     worker._file_progress = {"old"}
     worker._file_sizes = {"old"}
-    worker._file_threads = {"old"}
+    worker._file_threads = {}
     worker._total_downloaded = 99
     worker._total_size = 99
     worker._prepare_temp_dir = MagicMock(return_value="/tmp/t")
@@ -72,3 +72,27 @@ def test_probe_defaults_zero_on_request_error(monkeypatch):
         MagicMock(side_effect=worker_mod.requests.RequestException("x")),
     )
     assert worker._probe_gguf_file_size("r", "main", "f.gguf", "") == 0
+
+
+def test_start_gguf_thread_registers_and_starts(monkeypatch):
+    worker = _make_worker()
+    started = {}
+
+    class _FakeThread:
+        def __init__(self, target=None, kwargs=None, daemon=None):
+            started["target"] = target
+            started["kwargs"] = kwargs
+            started["daemon"] = daemon
+
+        def start(self):
+            started["started"] = True
+
+    monkeypatch.setattr(worker_mod.threading, "Thread", _FakeThread)
+    worker._start_gguf_thread(
+        "r", "f.gguf", 10, "/tmp/t", "/m", "k", "main", None
+    )
+    assert started["started"] is True
+    assert started["daemon"] is True
+    assert started["kwargs"]["filename"] == "f.gguf"
+    assert started["kwargs"]["file_size"] == 10
+    assert worker._file_threads["f.gguf"] is not None

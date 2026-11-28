@@ -1090,6 +1090,39 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
             {"message": f"Downloading: {gguf_filename} ({file_size / (1024**3):.2f} GB)"},
         )
 
+        self._start_gguf_thread(
+            repo_id,
+            gguf_filename,
+            file_size,
+            temp_dir,
+            model_path,
+            api_key,
+            revision,
+            expected_sha256,
+        )
+
+        # Wait for completion
+        if not self._wait_for_completion(1):
+            return
+
+        self._cleanup_temp_files()
+        self.emit_signal(
+            self._complete_signal,
+            {"model_path": str(model_path), "repo_id": repo_id, "model_type": "gguf"},
+        )
+
+    def _start_gguf_thread(
+        self,
+        repo_id,
+        gguf_filename,
+        file_size,
+        temp_dir,
+        model_path,
+        api_key,
+        revision,
+        expected_sha256,
+    ) -> None:
+        """Start the download thread and register it for the filename."""
         # Start download in thread
         thread = threading.Thread(
             target=self._download_file,
@@ -1107,16 +1140,6 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
         )
         self._file_threads[gguf_filename] = thread
         thread.start()
-
-        # Wait for completion
-        if not self._wait_for_completion(1):
-            return
-
-        self._cleanup_temp_files()
-        self.emit_signal(
-            self._complete_signal,
-            {"model_path": str(model_path), "repo_id": repo_id, "model_type": "gguf"},
-        )
 
     def _prepare_gguf_download(self, output_dir, gguf_filename, repo_id):
         """Create directories, reset state, and log the download start.
