@@ -21,7 +21,7 @@
       "airunner-tts-vendor",
       "facehuggershield"
     ],
-    "lock_sha256": "350990b0cb1846a073991872a7147f588f4734aee1fa1bb79aa9044d8ed5d101",
+    "lock_sha256": "88fb2271fbc787a7d5748283cd850e27a833088f584d28eb236a9cd5ba9482b9",
     "artifact_sources": "package/linux-release-v4-artifact-sources.json",
     "selected_distribution_count": 244,
     "validation_record": "release-planning/services/input-reviews/linux-release-v6-input-validation.md"

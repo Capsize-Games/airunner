@@ -119,7 +119,7 @@ _REVIEWED_LLM_NATIVE = [
     "sumy==0.11.0",
     "sentencepiece==0.2.1",
     "lingua-language-detector==2.1.0+capsize.1",
-    "markdown==3.11.2",
+    "markdown==3.11.4",
     "mistral_common>=1.8.5",
     "rank-bm25>=0.2.2",
     "llama-cloud==0.1.23",

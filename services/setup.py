@@ -74,7 +74,7 @@ CORE_REQUIREMENTS = [
     # hashes stay in the P02 linux-release lock once generated.
     "sqlalchemy>=2.0.38,<2.1",
     "jinja2==3.1.6",
-    "pyyaml==6.0.2",
+    "pyyaml==6.0.4",
     "python-dotenv==1.2.2",
     "fastapi==0.141.1",
     # Direct base-startup import (api/server.py imports HTTPConnection
@@ -172,7 +172,7 @@ LLM_NATIVE_REQUIREMENTS = [
     "sumy==0.11.0",
     "sentencepiece==0.2.1",
     "lingua-language-detector==2.1.0+capsize.1",
-    "markdown==3.11.2",
+    "markdown==3.11.4",
     "mistral_common>=1.8.5",
     "rank-bm25>=0.2.2",
     "llama-cloud==0.1.23",
