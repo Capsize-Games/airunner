@@ -471,30 +471,8 @@ class LocalFallbackLLMClient(_SignalRuntimeClient):
 
 
 
-class LocalFallbackTTSClient(_SignalRuntimeClient):
-    """Use configured headless TTS backends with opt-in legacy playback."""
-
-    def __init__(
-        self,
-        provider: str = DEFAULT_PROVIDER,
-        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
-        signal_source: Any = None,
-        mediator: Any = None,
-        health_provider: Optional[HealthProvider] = None,
-        allow_legacy_playback: bool = False,
-    ) -> None:
-        super().__init__(
-            RuntimeKind.TTS,
-            provider,
-            signal_source=signal_source or _build_tts_service(),
-            mediator=mediator,
-            timeout_seconds=timeout_seconds,
-            health_provider=health_provider,
-            model_type=_resolve_model_type("TTS"),
-        )
-        self._espeak_cli_renderer = EspeakCliRenderer()
-        self._espeak_cli_ready = False
-        self._allow_legacy_playback = bool(allow_legacy_playback)
+class LocalFallbackTTSHealthMixin:
+    """Health reporting for the fallback TTS client."""
 
     def healthcheck(self) -> RuntimeHealth:
         """Report loaded TTS identity without creating a worker or model."""
@@ -589,6 +567,31 @@ class LocalFallbackTTSClient(_SignalRuntimeClient):
         return health.model_copy(
             update={"status": runtime_status, "metadata": metadata}
         )
+
+class LocalFallbackTTSClient(LocalFallbackTTSHealthMixin, _SignalRuntimeClient):
+    """Use configured headless TTS backends with opt-in legacy playback."""
+
+    def __init__(
+        self,
+        provider: str = DEFAULT_PROVIDER,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        signal_source: Any = None,
+        mediator: Any = None,
+        health_provider: Optional[HealthProvider] = None,
+        allow_legacy_playback: bool = False,
+    ) -> None:
+        super().__init__(
+            RuntimeKind.TTS,
+            provider,
+            signal_source=signal_source or _build_tts_service(),
+            mediator=mediator,
+            timeout_seconds=timeout_seconds,
+            health_provider=health_provider,
+            model_type=_resolve_model_type("TTS"),
+        )
+        self._espeak_cli_renderer = EspeakCliRenderer()
+        self._espeak_cli_ready = False
+        self._allow_legacy_playback = bool(allow_legacy_playback)
 
     def _existing_tts_worker(self) -> Any:
         """Return an instantiated worker without triggering its lazy property."""
