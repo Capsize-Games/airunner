@@ -1243,233 +1243,46 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
         """
         self.logger.info(f"[DOWNLOAD THREAD] Starting download for {filename} from {repo_id}")
 
-        revision = _safe_hf_revision(revision)
-        filename = safe_hf_filename(filename)
-        temp_path = _contained_hf_path(temp_dir, filename)
-        final_path = _contained_hf_path(model_path, filename)
+        temp_path, final_path, url, headers = self._prepare_file_download(
+            repo_id, filename, temp_dir, model_path, api_key, revision
+        )
+        resume_state = self._prepare_file_resume(
+            temp_path, final_path, filename, file_size, url, headers,
+            expected_sha256,
+        )
+        if resume_state is None:
+            return
+        resume_from, file_mode = resume_state
+        self._execute_file_download(
+            url,
+            headers,
+            temp_path,
+            final_path,
+            filename,
+            file_size,
+            resume_from,
+            file_mode,
+            expected_sha256,
+        )
 
-        # Create parent directories for files in subdirectories
-        temp_path.parent.mkdir(parents=True, exist_ok=True)
-
-        url = f"https://huggingface.co/{repo_id}/resolve/{revision}/{filename}"
-        self.logger.debug(f"[DOWNLOAD THREAD] URL: {url}")
-        
-        headers = {}
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
-
-        # Check if we can resume a partial download
-        resume_from = 0
-        file_mode = "wb"
-        if temp_path.exists():
-            existing_size = temp_path.stat().st_size
-            if existing_size > 0 and (
-                file_size <= 0 or existing_size < file_size
-            ):
-                # Attempt to resume from where we left off. When file_size
-                # is unknown (<= 0, e.g. a failed HEAD request upstream) an
-                # existing temp file is never treated as already complete
-                # below -- an arbitrary partial file must never be promoted
-                # just because there was no expected size to compare against
-                # (release issue D02) -- so it is always resumed/re-verified
-                # against the server's own response instead.
-                resume_from = existing_size
-                file_mode = "ab"  # Append mode
-                headers["Range"] = f"bytes={existing_size}-"
-                self.logger.info(
-                    f"Resuming download of {filename} from byte {existing_size}"
-                )
-            elif file_size > 0 and existing_size >= file_size:
-                # A same-sized temp file must not be promoted just
-                # because its byte count matches (release issue D02
-                # review finding F3): most models have no pinned digest
-                # (see _resolve_bootstrap_revision), so without a check
-                # here a stale or corrupted leftover temp file would be
-                # silently promoted with zero verification and zero
-                # network calls. A lightweight HEAD request confirms the
-                # file's identity against the server before trusting it.
-                self.logger.info(
-                    f"Temp file {filename} already appears complete; "
-                    "verifying identity before promoting"
-                )
-                try:
-                    stored_identity = self._read_stored_identity(temp_path)
-                    with _open_validated_hf_response(
-                        "head", url, headers, 30
-                    ) as head_response:
-                        head_response.raise_for_status()
-                        response_identity = self._response_identity(
-                            head_response
-                        )
-                    identity_confirmed = (
-                        stored_identity is not None
-                        and response_identity is not None
-                        and stored_identity == response_identity
-                    )
-                    if expected_sha256 or identity_confirmed:
-                        self._verify_and_finalize(
-                            temp_path=temp_path,
-                            final_path=final_path,
-                            filename=filename,
-                            expected_sha256=expected_sha256,
-                        )
-                        return
-                    self.logger.warning(
-                        "Could not confirm identity of already-complete "
-                        "temp file %s (stored=%r, current=%r); discarding "
-                        "and re-downloading instead of promoting it "
-                        "unverified",
-                        filename,
-                        stored_identity,
-                        response_identity,
-                    )
-                    self._discard_temp_file(temp_path)
-                    # Fall through to re-download from scratch.
-                except Exception as e:
-                    self.logger.error(f"Failed to verify complete temp file {filename}: {e}")
-                    # Fall through to re-download
-
+    def _execute_file_download(
+        self, url: str, headers: dict, temp_path: Path, final_path: Path,
+        filename: str, file_size: int, resume_from: int, file_mode: str,
+        expected_sha256: Optional[str],
+    ) -> None:
+        """Run download attempts and finalize; cancellation returns silently."""
         try:
-            request_attempts = 0
-            while True:
-                request_attempts += 1
-                with _open_validated_hf_response(
-                    "get", url, headers, 30
-                ) as response:
-                    # Check if server supports range requests
-                    if resume_from > 0:
-                        if response.status_code == 206:
-                            # Partial content: verify it is actually the
-                            # continuation of THIS temp file before trusting
-                            # it, not just any 206 (release issue D02).
-                            range_ok = self._content_range_start_matches(
-                                response.headers.get("content-range", ""),
-                                resume_from,
-                            )
-                            stored_identity = self._read_stored_identity(
-                                temp_path
-                            )
-                            response_identity = self._response_identity(
-                                response
-                            )
-                            # Fail closed, not open: neither a missing
-                            # sidecar (stored_identity is None) nor a
-                            # sidecar that recorded "no identity was ever
-                            # available" (stored_identity == "") proves
-                            # anything about whether this response is a
-                            # genuine continuation. Both must be a real,
-                            # matching, non-empty identity value before a
-                            # resume is trusted -- comparing two empty
-                            # values as "equal" was a second fail-open
-                            # path, functionally identical to the
-                            # original bug, for any server that never
-                            # sends ETag/Last-Modified (release issue D02
-                            # second-review finding: "empty validators
-                            # are not a fail-closed identity check").
-                            identity_ok = bool(stored_identity) and (
-                                stored_identity == response_identity
-                            )
-                            if range_ok and identity_ok:
-                                self.logger.info(f"Server accepted range request for {filename}")
-                            elif request_attempts == 1:
-                                self.logger.warning(
-                                    "Unsafe 206 response for %s (range_ok=%s, "
-                                    "identity_ok=%s); deleting temp file and "
-                                    "restarting",
-                                    filename,
-                                    range_ok,
-                                    identity_ok,
-                                )
-                                self.emit_signal(
-                                    SignalCode.UPDATE_DOWNLOAD_LOG,
-                                    {
-                                        "message": f"Detected a changed or invalid partial download for {filename}. Restarting..."
-                                    },
-                                )
-                                self._discard_temp_file(temp_path)
-                                resume_from = 0
-                                file_mode = "wb"
-                                headers.pop("Range", None)
-                                continue
-                            else:
-                                raise RuntimeError(
-                                    f"Server returned an unsafe partial "
-                                    f"response for {filename} and retrying "
-                                    "did not resolve it"
-                                )
-                        elif response.status_code == 200:
-                            # Server doesn't support range requests, start over
-                            self.logger.warning(
-                                f"Server doesn't support range requests for {filename}, restarting download"
-                            )
-                            resume_from = 0
-                            file_mode = "wb"
-                            headers.pop("Range", None)
-                        elif response.status_code == 416 and request_attempts == 1:
-                            # The partial temp file is stale or larger than the current remote file.
-                            self.logger.warning(
-                                "Server rejected range request for %s with HTTP 416; deleting temp file and restarting",
-                                filename,
-                            )
-                            self.emit_signal(
-                                SignalCode.UPDATE_DOWNLOAD_LOG,
-                                {
-                                    "message": f"Stale partial download detected for {filename}. Restarting that file..."
-                                },
-                            )
-                            self._discard_temp_file(temp_path)
-                            resume_from = 0
-                            file_mode = "wb"
-                            headers.pop("Range", None)
-                            continue
-                        else:
-                            response.raise_for_status()
-                    else:
-                        response.raise_for_status()
-
-                    if resume_from == 0:
-                        # Record this attempt's server identity so a later
-                        # resume (even from a fresh worker/process) can tell
-                        # whether the upstream content has since changed
-                        # (release issue D02).
-                        self._write_stored_identity(
-                            temp_path, self._response_identity(response)
-                        )
-
-                    content_length = response.headers.get("content-length")
-                    if content_length:
-                        remaining_size = int(content_length)
-                        total_file_size = resume_from + remaining_size
-                        with self._lock:
-                            # Update total_size if bootstrap had 0 for this file
-                            old_file_size = self._file_sizes.get(filename, 0)
-                            if old_file_size == 0 and total_file_size > 0:
-                                self._total_size += total_file_size
-                            elif old_file_size != total_file_size:
-                                # Adjust total_size for the difference
-                                self._total_size += (total_file_size - old_file_size)
-                            self._file_sizes[filename] = total_file_size
-                    else:
-                        total_file_size = file_size
-
-                    downloaded = resume_from
-                    with open(temp_path, file_mode) as f:
-                        for chunk in response.iter_content(chunk_size=8192):
-                            if self.is_cancelled:
-                                f.close()
-                                # Don't delete temp file on cancel - can resume later
-                                return
-
-                            if chunk:
-                                f.write(chunk)
-                                downloaded += len(chunk)
-
-                                if downloaded % (1024 * 1024) < 8192:
-                                    self._update_file_progress(
-                                        filename, downloaded, total_file_size
-                                    )
-
-                    break
+            downloaded, total_file_size = self._download_file_attempts(
+                url,
+                headers,
+                temp_path,
+                filename,
+                file_size,
+                resume_from,
+                file_mode,
+            )
+            if downloaded is None:
+                return
 
             self._update_file_progress(filename, downloaded, total_file_size)
 
@@ -1489,12 +1302,338 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
             )
 
         except Exception as e:
-            import traceback
-            self.logger.error(f"Failed to download {filename}: {e}")
-            self.logger.error(f"Traceback: {traceback.format_exc()}")
+            self._report_download_failure(filename, e)
+
+    def _report_download_failure(self, filename: str, exc: Exception) -> None:
+        """Log and signal one failed file download."""
+        import traceback
+        self.logger.error(f"Failed to download {filename}: {exc}")
+        self.logger.error(f"Traceback: {traceback.format_exc()}")
+        self.emit_signal(
+            SignalCode.UPDATE_DOWNLOAD_LOG,
+            {"message": f"✗ Error downloading {filename}: {exc}"},
+        )
+        self._mark_file_failed(filename)
+        # Don't delete temp file - can resume later
+
+    def _prepare_file_download(
+        self, repo_id: str, filename: str, temp_dir: Path, model_path: Path,
+        api_key: str, revision: str,
+    ):
+        """Resolve safe paths, URL, and auth headers for one file download."""
+        filename = safe_hf_filename(filename)
+        revision = _safe_hf_revision(revision)
+        temp_path = _contained_hf_path(temp_dir, filename)
+        final_path = _contained_hf_path(model_path, filename)
+
+        # Create parent directories for files in subdirectories
+        temp_path.parent.mkdir(parents=True, exist_ok=True)
+
+        url = f"https://huggingface.co/{repo_id}/resolve/{revision}/{filename}"
+        self.logger.debug(f"[DOWNLOAD THREAD] URL: {url}")
+
+        headers = {}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        return temp_path, final_path, url, headers
+
+    def _prepare_file_resume(
+        self, temp_path: Path, final_path: Path, filename: str, file_size: int,
+        url: str, headers: dict, expected_sha256: Optional[str],
+    ):
+        """Return (resume_from, file_mode), or None when already finalized.
+
+        The complete-temp-file branch finalizes and signals the caller to
+        return; another branch discards the temp file so the caller falls
+        through to a full re-download.
+        """
+        # Check if we can resume a partial download
+        if not temp_path.exists():
+            return 0, "wb"
+        existing_size = temp_path.stat().st_size
+        if existing_size > 0 and (
+            file_size <= 0 or existing_size < file_size
+        ):
+            # Attempt to resume from where we left off. When file_size
+            # is unknown (<= 0, e.g. a failed HEAD request upstream) an
+            # existing temp file is never treated as already complete
+            # below -- an arbitrary partial file must never be promoted
+            # just because there was no expected size to compare against
+            # (release issue D02) -- so it is always resumed/re-verified
+            # against the server's own response instead.
+            headers["Range"] = f"bytes={existing_size}-"
+            self.logger.info(
+                f"Resuming download of {filename} from byte {existing_size}"
+            )
+            return existing_size, "ab"  # Append mode
+        if not (file_size > 0 and existing_size >= file_size):
+            return 0, "wb"
+        # A same-sized temp file must not be promoted just
+        # because its byte count matches (release issue D02
+        # review finding F3): most models have no pinned digest
+        # (see _resolve_bootstrap_revision), so without a check
+        # here a stale or corrupted leftover temp file would be
+        # silently promoted with zero verification and zero
+        # network calls. A lightweight HEAD request confirms the
+        # file's identity against the server before trusting it.
+        self.logger.info(
+            f"Temp file {filename} already appears complete; "
+            "verifying identity before promoting"
+        )
+        return self._verify_complete_temp_file(
+            temp_path, final_path, filename, url, headers, expected_sha256
+        )
+
+    def _verify_complete_temp_file(
+        self, temp_path: Path, final_path: Path, filename: str, url: str,
+        headers: dict, expected_sha256: Optional[str],
+    ):
+        """Verify-then-finalize or discard; None signals caller to return."""
+        try:
+            stored_identity, response_identity = (
+                self._read_temp_identity_and_response(temp_path, url, headers)
+            )
+            identity_confirmed = (
+                stored_identity is not None
+                and response_identity is not None
+                and stored_identity == response_identity
+            )
+            if expected_sha256 or identity_confirmed:
+                self._verify_and_finalize(
+                    temp_path=temp_path,
+                    final_path=final_path,
+                    filename=filename,
+                    expected_sha256=expected_sha256,
+                )
+                return None
+            self.logger.warning(
+                "Could not confirm identity of already-complete "
+                "temp file %s (stored=%r, current=%r); discarding "
+                "and re-downloading instead of promoting it "
+                "unverified",
+                filename,
+                stored_identity,
+                response_identity,
+            )
+            self._discard_temp_file(temp_path)
+            # Fall through to re-download from scratch.
+        except Exception as e:
+            self.logger.error(f"Failed to verify complete temp file {filename}: {e}")
+            # Fall through to re-download
+        return 0, "wb"
+
+    def _read_temp_identity_and_response(
+        self, temp_path: Path, url: str, headers: dict
+    ):
+        """Read the stored identity and HEAD-fetch the current one."""
+        stored_identity = self._read_stored_identity(temp_path)
+        with _open_validated_hf_response(
+            "head", url, headers, 30
+        ) as head_response:
+            head_response.raise_for_status()
+            response_identity = self._response_identity(
+                head_response
+            )
+        return stored_identity, response_identity
+
+    def _download_file_attempts(
+        self, url: str, headers: dict, temp_path: Path, filename: str,
+        file_size: int, resume_from: int, file_mode: str,
+    ):
+        """Run GET attempts until chunks complete; (downloaded, total)."""
+        request_attempts = 0
+        while True:
+            request_attempts += 1
+            with _open_validated_hf_response(
+                "get", url, headers, 30
+            ) as response:
+                resume_from, file_mode, restart = (
+                    self._precheck_resume_response(
+                        response,
+                        temp_path,
+                        filename,
+                        resume_from,
+                        file_mode,
+                        headers,
+                        request_attempts,
+                    )
+                )
+                if restart:
+                    continue
+                total_file_size = self._record_download_sizes(
+                    response, filename, file_size, resume_from
+                )
+                downloaded = self._write_download_chunks(
+                    response,
+                    temp_path,
+                    filename,
+                    resume_from,
+                    file_mode,
+                    total_file_size,
+                )
+                if downloaded is None:
+                    return None, total_file_size
+                break
+        return downloaded, total_file_size
+
+    def _precheck_resume_response(
+        self, response, temp_path: Path, filename: str, resume_from: int,
+        file_mode: str, headers: dict, request_attempts: int,
+    ):
+        """Handle one GET response; True restarts the attempt loop."""
+        # Check if server supports range requests
+        if resume_from > 0:
+            restart = self._handle_partial_content_response(
+                response, temp_path, filename, resume_from, headers,
+                request_attempts,
+            )
+            if restart:
+                return 0, "wb", True
+            if response.status_code == 200:
+                resume_from, file_mode = self._restart_from_scratch(
+                    filename, headers
+                )
+            elif response.status_code == 416 and request_attempts == 1:
+                self._discard_stale_partial(temp_path, filename)
+                headers.pop("Range", None)
+                return 0, "wb", True
+            elif response.status_code != 206:
+                response.raise_for_status()
+        else:
+            response.raise_for_status()
+
+        if resume_from == 0:
+            # Record this attempt's server identity so a later
+            # resume (even from a fresh worker/process) can tell
+            # whether the upstream content has since changed
+            # (release issue D02).
+            self._write_stored_identity(
+                temp_path, self._response_identity(response)
+            )
+        return resume_from, file_mode, False
+
+    def _handle_partial_content_response(
+        self, response, temp_path: Path, filename: str, resume_from: int,
+        headers: dict, request_attempts: int,
+    ) -> bool:
+        """Trust-or-restart one 206; True restarts the attempt loop.
+
+        Fail closed, not open: neither a missing sidecar
+        (stored_identity is None) nor a sidecar that recorded "no
+        identity was ever available" (stored_identity == "") proves
+        anything about whether this response is a genuine
+        continuation. Both must be a real, matching, non-empty
+        identity value before a resume is trusted -- comparing two
+        empty values as "equal" was a second fail-open path,
+        functionally identical to the original bug, for any server
+        that never sends ETag/Last-Modified (release issue D02
+        second-review finding: "empty validators are not a
+        fail-closed identity check").
+        """
+        if response.status_code != 206:
+            return False
+        # Partial content: verify it is actually the
+        # continuation of THIS temp file before trusting
+        # it, not just any 206 (release issue D02).
+        range_ok = self._content_range_start_matches(
+            response.headers.get("content-range", ""),
+            resume_from,
+        )
+        stored_identity = self._read_stored_identity(temp_path)
+        response_identity = self._response_identity(response)
+        identity_ok = bool(stored_identity) and (
+            stored_identity == response_identity
+        )
+        if range_ok and identity_ok:
+            self.logger.info(f"Server accepted range request for {filename}")
+            return False
+        if request_attempts == 1:
+            self.logger.warning(
+                "Unsafe 206 response for %s (range_ok=%s, "
+                "identity_ok=%s); deleting temp file and "
+                "restarting",
+                filename,
+                range_ok,
+                identity_ok,
+            )
             self.emit_signal(
                 SignalCode.UPDATE_DOWNLOAD_LOG,
-                {"message": f"✗ Error downloading {filename}: {e}"},
+                {
+                    "message": f"Detected a changed or invalid partial download for {filename}. Restarting..."
+                },
             )
-            self._mark_file_failed(filename)
-            # Don't delete temp file - can resume later
+            self._discard_temp_file(temp_path)
+            headers.pop("Range", None)
+            return True
+        raise RuntimeError(
+            f"Server returned an unsafe partial "
+            f"response for {filename} and retrying "
+            "did not resolve it"
+        )
+
+    def _restart_from_scratch(self, filename: str, headers: dict):
+        """Drop range state after a full-content response."""
+        # Server doesn't support range requests, start over
+        self.logger.warning(
+            f"Server doesn't support range requests for {filename}, restarting download"
+        )
+        headers.pop("Range", None)
+        return 0, "wb"
+
+    def _discard_stale_partial(self, temp_path: Path, filename: str) -> None:
+        """Discard a temp file the server rejected as stale (HTTP 416)."""
+        # The partial temp file is stale or larger than the current remote file.
+        self.logger.warning(
+            "Server rejected range request for %s with HTTP 416; deleting temp file and restarting",
+            filename,
+        )
+        self.emit_signal(
+            SignalCode.UPDATE_DOWNLOAD_LOG,
+            {
+                "message": f"Stale partial download detected for {filename}. Restarting that file..."
+            },
+        )
+        self._discard_temp_file(temp_path)
+
+    def _record_download_sizes(
+        self, response, filename: str, file_size: int, resume_from: int
+    ) -> int:
+        """Update size bookkeeping from one response and return the total."""
+        content_length = response.headers.get("content-length")
+        if not content_length:
+            return file_size
+        remaining_size = int(content_length)
+        total_file_size = resume_from + remaining_size
+        with self._lock:
+            # Update total_size if bootstrap had 0 for this file
+            old_file_size = self._file_sizes.get(filename, 0)
+            if old_file_size == 0 and total_file_size > 0:
+                self._total_size += total_file_size
+            elif old_file_size != total_file_size:
+                # Adjust total_size for the difference
+                self._total_size += (total_file_size - old_file_size)
+            self._file_sizes[filename] = total_file_size
+        return total_file_size
+
+    def _write_download_chunks(
+        self, response, temp_path: Path, filename: str, resume_from: int,
+        file_mode: str, total_file_size: int,
+    ):
+        """Stream one response to disk; None when cancelled."""
+        downloaded = resume_from
+        with open(temp_path, file_mode) as f:
+            for chunk in response.iter_content(chunk_size=8192):
+                if self.is_cancelled:
+                    f.close()
+                    # Don't delete temp file on cancel - can resume later
+                    return None
+
+                if chunk:
+                    f.write(chunk)
+                    downloaded += len(chunk)
+
+                    if downloaded % (1024 * 1024) < 8192:
+                        self._update_file_progress(
+                            filename, downloaded, total_file_size
+                        )
+        return downloaded
