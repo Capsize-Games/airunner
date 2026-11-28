@@ -631,33 +631,51 @@ class TTSGeneratorWorker(Worker):
 	def handle_message(self, data: dict) -> None:
 		"""Dispatch one queued TTS message or control signal."""
 		message_type = data.get("_message_type") if data else None
-		if message_type == "interrupt":
-			self.on_interrupt_process_signal(data.get("data"))
-			return
-		if message_type == "unblock_tts_generator":
-			self.on_unblock_tts_generator_signal(data.get("data"))
-			return
-		if message_type == "llm_text_streamed":
-			self.on_llm_text_streamed_signal(data.get("data") or {})
-			return
-		if message_type == "llm_thinking":
-			self.on_llm_thinking_signal(data.get("data") or {})
-			return
-		if message_type == "application_settings_changed":
-			self.on_application_settings_changed_signal(
-				data.get("data") or {}
-			)
-			return
-		if message_type == "tts_enable":
-			self.on_enable_tts_signal(data.get("data"))
-			return
-		if message_type == "tts_disable":
-			self.on_disable_tts_signal(data.get("data"))
+		if self._dispatch_tts_signal(data, message_type):
 			return
 
 		if self.do_interrupt:
 			return
 
+		text, is_end_of_message = self._accumulate_stream_text(data)
+
+		if is_end_of_message:
+			self._handle_stream_end(text)
+		else:
+			self._handle_stream_continuation(text)
+
+		if self.do_interrupt:
+			self.on_interrupt_process_signal()
+
+	def _dispatch_tts_signal(self, data: dict, message_type) -> bool:
+		"""Handle one control signal; return True when the message is consumed."""
+		if message_type == "interrupt":
+			self.on_interrupt_process_signal(data.get("data"))
+			return True
+		if message_type == "unblock_tts_generator":
+			self.on_unblock_tts_generator_signal(data.get("data"))
+			return True
+		if message_type == "llm_text_streamed":
+			self.on_llm_text_streamed_signal(data.get("data") or {})
+			return True
+		if message_type == "llm_thinking":
+			self.on_llm_thinking_signal(data.get("data") or {})
+			return True
+		if message_type == "application_settings_changed":
+			self.on_application_settings_changed_signal(
+				data.get("data") or {}
+			)
+			return True
+		if message_type == "tts_enable":
+			self.on_enable_tts_signal(data.get("data"))
+			return True
+		if message_type == "tts_disable":
+			self.on_disable_tts_signal(data.get("data"))
+			return True
+		return False
+
+	def _accumulate_stream_text(self, data: dict):
+		"""Append one streamed chunk and return combined, normalized text."""
 		message = data.get("message", "")
 		is_end_of_message = data.get("is_end_of_message", False)
 
@@ -669,6 +687,22 @@ class TTSGeneratorWorker(Worker):
 		text = combine_stream_chunks(self.tokens)
 		timestamp_pattern = re.compile(r"\b(\d{1,2}):(\d{2})\b")
 		text = timestamp_pattern.sub(r"\1 \2", text)
+		return text, is_end_of_message
+
+	def _handle_stream_end(self, text: str) -> None:
+		"""Flush buffered sentences as one generation at end of message."""
+		if self._sentence_buffer or text.strip():
+			all_text = " ".join(self._sentence_buffer)
+			if text.strip():
+				all_text = (all_text + " " + text.strip()).strip()
+			if all_text:
+				self._generate(all_text)
+				self.play_queue_started = True
+		self._sentence_buffer = []
+		self.tokens = []
+
+	def _handle_stream_continuation(self, text: str) -> None:
+		"""Buffer sentences until a generation threshold is reached."""
 
 		def word_count(s: str) -> int:
 			"""Return the number of words in one text chunk."""
@@ -677,61 +711,46 @@ class TTSGeneratorWorker(Worker):
 		word_threshold = (
 			TTSGeneratorWorker._sentence_generation_word_threshold(self)
 		)
+		sentence_endings = [".", "?", "!", "\n"]
+		for punctuation in sentence_endings:
+			if self.do_interrupt:
+				return
+			text = text.strip()
+			if punctuation in text:
+				split_text = text.split(punctuation, 1)
+				if len(split_text) > 1:
+					before, after = split_text[0], split_text[1]
+					if word_count(before) >= 2:
+						sentence = before + punctuation
+						self._sentence_buffer.append(sentence)
 
-		if is_end_of_message:
-			if self._sentence_buffer or text.strip():
-				all_text = " ".join(self._sentence_buffer)
-				if text.strip():
-					all_text = (all_text + " " + text.strip()).strip()
-				if all_text:
-					self._generate(all_text)
-					self.play_queue_started = True
-			self._sentence_buffer = []
-			self.tokens = []
-		else:
-			sentence_endings = [".", "?", "!", "\n"]
-			for punctuation in sentence_endings:
-				if self.do_interrupt:
-					return
-				text = text.strip()
-				if punctuation in text:
-					split_text = text.split(punctuation, 1)
-					if len(split_text) > 1:
-						before, after = split_text[0], split_text[1]
-						if word_count(before) >= 2:
-							sentence = before + punctuation
-							self._sentence_buffer.append(sentence)
+						total_words = sum(
+							word_count(sentence_text)
+							for sentence_text in self._sentence_buffer
+						)
 
-							total_words = sum(
-								word_count(sentence_text)
-								for sentence_text in self._sentence_buffer
+						should_generate = (
+							len(self._sentence_buffer)
+							>= self.SENTENCE_BUFFER_SIZE
+							or total_words >= word_threshold
+						)
+
+						if should_generate:
+							combined_text = " ".join(
+								self._sentence_buffer
 							)
+							self._generate(combined_text)
+							self.play_queue_started = True
+							self._sentence_buffer = []
 
-							should_generate = (
-								len(self._sentence_buffer)
-								>= self.SENTENCE_BUFFER_SIZE
-								or total_words >= word_threshold
+						remaining_text = after.strip()
+						if not self.do_interrupt:
+							self.tokens = (
+								[remaining_text]
+								if remaining_text
+								else []
 							)
-
-							if should_generate:
-								combined_text = " ".join(
-									self._sentence_buffer
-								)
-								self._generate(combined_text)
-								self.play_queue_started = True
-								self._sentence_buffer = []
-
-							remaining_text = after.strip()
-							if not self.do_interrupt:
-								self.tokens = (
-									[remaining_text]
-									if remaining_text
-									else []
-								)
-							break
-
-		if self.do_interrupt:
-			self.on_interrupt_process_signal()
+						break
 
 	def _load_tts(self):
 		if self._daemon_client() is not None:
