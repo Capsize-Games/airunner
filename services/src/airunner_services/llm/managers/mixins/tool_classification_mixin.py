@@ -49,62 +49,9 @@ _SEARCH_TRIGGER_WORDS: Tuple[str, ...] = (
 )
 
 
-class ToolClassificationMixin:
-    """Classify prompts into tool categories and direct tool routes."""
+class SimplePromptDetectionMixin:
+    """Detect trivial prompts that should route before tool classification."""
 
-    ALWAYS_INCLUDE_CATEGORIES = {"knowledge"}
-    CONSTRAINED_REPLY_HINTS = _CONSTRAINED_REPLY_HINTS
-    SEARCH_TRIGGER_WORDS = _SEARCH_TRIGGER_WORDS
-    SIMPLE_SYSTEM_TOOL_PATTERNS: Tuple[Tuple[str, str], ...] = (
-        (r"\bwhat\s+time\s+is\s+it\b", "get_current_datetime"),
-        (
-            r"\bwhat(?:'s| is)?\s+the\s+(?:current\s+)?time\b",
-            "get_current_datetime",
-        ),
-        (
-            r"\btell\s+me\s+the\s+(?:current\s+)?time\b",
-            "get_current_datetime",
-        ),
-        (r"\bcurrent\s+date\s+and\s+time\b", "get_current_datetime"),
-        (
-            r"\bwhat(?:'s| is)?\s+(?:today'?s\s+)?date\b",
-            "get_current_datetime",
-        ),
-        (
-            r"\bwhat(?:'s| is)?\s+the\s+current\s+date\b",
-            "get_current_datetime",
-        ),
-        (r"\bwhat\s+day\s+is\s+it\b", "get_current_datetime"),
-        (r"\btoday'?s\s+date\b", "get_current_datetime"),
-        (r"\bdate\s+and\s+time\b", "get_current_datetime"),
-    )
-    SIMPLE_GREETING_PATTERNS: Tuple[str, ...] = (
-        r"^\s*hello[!.?,\s]*$",
-        r"^\s*hi[!.?,\s]*$",
-        r"^\s*hey[!.?,\s]*$",
-        r"^\s*yo[!.?,\s]*$",
-        r"^\s*sup[!.?,\s]*$",
-        r"^\s*good\s+morning[!.?,\s]*$",
-        r"^\s*good\s+afternoon[!.?,\s]*$",
-        r"^\s*good\s+evening[!.?,\s]*$",
-        r"^\s*thanks[!.?,\s]*$",
-        r"^\s*thank\s+you[!.?,\s]*$",
-    )
-    SIMPLE_NO_TOOL_PATTERNS: Tuple[str, ...] = (
-        r"^\s*how\s+are\s+you[!.?,\s]*$",
-        r"^\s*who\s+are\s+you[!.?,\s]*$",
-        r"^\s*what(?:'s|\s+is)\s+your\s+name[!.?,\s]*$",
-        r"^\s*what\s+can\s+you\s+do[!.?,\s]*$",
-        r"^\s*(?:tell\s+me\s+another|another\s+one)\b.*$",
-        r"^\s*(?:like\s+what|for\s+example)[!.?,\s]*$",
-        r"^\s*(?:can\s+you\s+)?tell\s+me\s+"
-        r"(?:a|another)?\s*joke\b.*$",
-        r"^\s*(?:please\s+)?(?:tell\s+me|write\s+me|make\s+up)\s+"
-        r"(?:a|another)?\s*(?:story|poem|haiku|riddle)\b.*$",
-        r"^\s*(?:give\s+me|share)\s+(?:a\s+)?"
-        r"(?:fun\s+fact|quote)\b.*$",
-        r"^\s*(?:make\s+me\s+laugh|be\s+funny)[!.?,\s]*$",
-    )
     @classmethod
     def _detect_simple_tool_route(
         cls,
@@ -183,6 +130,63 @@ class ToolClassificationMixin:
             return True
         return False
 
+
+class ToolClassificationMixin(SimplePromptDetectionMixin):
+    """Classify prompts into tool categories and direct tool routes."""
+
+    ALWAYS_INCLUDE_CATEGORIES = {"knowledge"}
+    CONSTRAINED_REPLY_HINTS = _CONSTRAINED_REPLY_HINTS
+    SEARCH_TRIGGER_WORDS = _SEARCH_TRIGGER_WORDS
+    SIMPLE_SYSTEM_TOOL_PATTERNS: Tuple[Tuple[str, str], ...] = (
+        (r"\bwhat\s+time\s+is\s+it\b", "get_current_datetime"),
+        (
+            r"\bwhat(?:'s| is)?\s+the\s+(?:current\s+)?time\b",
+            "get_current_datetime",
+        ),
+        (
+            r"\btell\s+me\s+the\s+(?:current\s+)?time\b",
+            "get_current_datetime",
+        ),
+        (r"\bcurrent\s+date\s+and\s+time\b", "get_current_datetime"),
+        (
+            r"\bwhat(?:'s| is)?\s+(?:today'?s\s+)?date\b",
+            "get_current_datetime",
+        ),
+        (
+            r"\bwhat(?:'s| is)?\s+the\s+current\s+date\b",
+            "get_current_datetime",
+        ),
+        (r"\bwhat\s+day\s+is\s+it\b", "get_current_datetime"),
+        (r"\btoday'?s\s+date\b", "get_current_datetime"),
+        (r"\bdate\s+and\s+time\b", "get_current_datetime"),
+    )
+    SIMPLE_GREETING_PATTERNS: Tuple[str, ...] = (
+        r"^\s*hello[!.?,\s]*$",
+        r"^\s*hi[!.?,\s]*$",
+        r"^\s*hey[!.?,\s]*$",
+        r"^\s*yo[!.?,\s]*$",
+        r"^\s*sup[!.?,\s]*$",
+        r"^\s*good\s+morning[!.?,\s]*$",
+        r"^\s*good\s+afternoon[!.?,\s]*$",
+        r"^\s*good\s+evening[!.?,\s]*$",
+        r"^\s*thanks[!.?,\s]*$",
+        r"^\s*thank\s+you[!.?,\s]*$",
+    )
+    SIMPLE_NO_TOOL_PATTERNS: Tuple[str, ...] = (
+        r"^\s*how\s+are\s+you[!.?,\s]*$",
+        r"^\s*who\s+are\s+you[!.?,\s]*$",
+        r"^\s*what(?:'s|\s+is)\s+your\s+name[!.?,\s]*$",
+        r"^\s*what\s+can\s+you\s+do[!.?,\s]*$",
+        r"^\s*(?:tell\s+me\s+another|another\s+one)\b.*$",
+        r"^\s*(?:like\s+what|for\s+example)[!.?,\s]*$",
+        r"^\s*(?:can\s+you\s+)?tell\s+me\s+"
+        r"(?:a|another)?\s*joke\b.*$",
+        r"^\s*(?:please\s+)?(?:tell\s+me|write\s+me|make\s+up)\s+"
+        r"(?:a|another)?\s*(?:story|poem|haiku|riddle)\b.*$",
+        r"^\s*(?:give\s+me|share)\s+(?:a\s+)?"
+        r"(?:fun\s+fact|quote)\b.*$",
+        r"^\s*(?:make\s+me\s+laugh|be\s+funny)[!.?,\s]*$",
+    )
     @staticmethod
     def _split_classification_response(
         response_text: str,
@@ -426,118 +430,28 @@ class ToolClassificationMixin:
     ) -> list:
         """Use the active model to classify tool needs."""
         available_categories = [cat.value for cat in ToolCategory]
-        prompt_directive = "" if allow_thinking else "/no_think\n"
-        classification_prompt = f"""{prompt_directive}
-Classify which tool categories are needed for this user message.
-
-Categories: {', '.join(available_categories)}
-
-Message: \"{prompt[:500]}\"
-
-Reply with ONLY category names (comma-separated) or \"none\":"""
+        classification_prompt = self._build_classification_prompt(
+            prompt, available_categories, allow_thinking
+        )
 
         try:
-            if self._workflow_manager and hasattr(
-                self._workflow_manager,
-                "_original_chat_model",
-            ):
-                chat_model = self._workflow_manager._original_chat_model
-                if chat_model:
-                    original_thinking = getattr(
-                        chat_model,
-                        "enable_thinking",
-                        True,
-                    )
-                    if hasattr(chat_model, "enable_thinking"):
-                        chat_model.enable_thinking = allow_thinking
-
-                    original_temp = getattr(chat_model, "temperature", 0.7)
-                    if hasattr(chat_model, "temperature"):
-                        chat_model.temperature = 0.1
-
-                    original_tool_choice = getattr(
-                        chat_model,
-                        "tool_choice",
-                        None,
-                    )
-                    if hasattr(chat_model, "tool_choice"):
-                        chat_model.tool_choice = "none"
-
-                    try:
-                        if allow_thinking:
-                            thinking_text, response_text = (
-                                self._stream_classification_response(
-                                    chat_model,
-                                    classification_prompt,
-                                    allow_thinking,
-                                )
-                            )
-                        else:
-                            thinking_text, response_text = (
-                                self._invoke_classification_response(
-                                    chat_model,
-                                    classification_prompt,
-                                )
-                            )
-                    finally:
-                        if hasattr(chat_model, "enable_thinking"):
-                            chat_model.enable_thinking = original_thinking
-                        if hasattr(chat_model, "temperature"):
-                            chat_model.temperature = original_temp
-                        if hasattr(chat_model, "tool_choice"):
-                            chat_model.tool_choice = original_tool_choice
-
-                    print_stream_debug(
-                        "tool_classification.response",
-                        original_enable_thinking=original_thinking,
-                        requested_enable_thinking=allow_thinking,
-                        prompt_no_think=not allow_thinking,
-                        content=response_text,
-                        reasoning_content=thinking_text,
-                    )
-
-                    candidate_texts = self._classification_candidates(
-                        response_text
-                    )
-                    candidate_text = candidate_texts[0] if candidate_texts else ""
-                    self.logger.info(
-                        "LLM classification response: %s",
-                        candidate_text,
-                    )
-                    if candidate_text == "none" or not candidate_text:
-                        self.logger.info(
-                            "Auto mode: LLM determined no tools needed"
-                        )
-                        return []
-
-                    selected_categories = []
-                    for candidate in candidate_texts:
-                        selected_categories = self._parse_selected_categories(
-                            candidate,
-                            available_categories,
-                        )
-                        if selected_categories:
-                            break
-
-                    if not selected_categories and len(candidate_texts) > 1:
-                        selected_categories = self._parse_selected_categories(
-                            " ".join(candidate_texts),
-                            available_categories,
-                        )
-
-                    if not selected_categories:
-                        self.logger.info(
-                            "Auto mode: No valid categories parsed, defaulting "
-                            "to search"
-                        )
-                        selected_categories = ["search"]
-
-                    self.logger.info(
-                        "Auto mode (LLM): Selected %s categories: %s",
-                        len(selected_categories),
-                        selected_categories,
-                    )
-                    return selected_categories
+            chat_model = self._resolve_classification_chat_model()
+            if chat_model:
+                originals = self._snapshot_chat_model_flags(chat_model)
+                thinking_text, response_text = self._run_classification_request(
+                    chat_model, classification_prompt, allow_thinking, originals
+                )
+                print_stream_debug(
+                    "tool_classification.response",
+                    original_enable_thinking=originals[0],
+                    requested_enable_thinking=allow_thinking,
+                    prompt_no_think=not allow_thinking,
+                    content=response_text,
+                    reasoning_content=thinking_text,
+                )
+                return self._select_classified_categories(
+                    response_text, available_categories
+                )
         except Exception as exc:
             self.logger.warning(
                 "LLM classification failed: %s, falling back to all tools",
@@ -549,6 +463,136 @@ Reply with ONLY category names (comma-separated) or \"none\":"""
             "access"
         )
         return ["search", "knowledge", "system", "math"]
+
+    def _build_classification_prompt(
+        self, prompt: str, available_categories: list, allow_thinking: bool
+    ) -> str:
+        """Assemble the classification prompt for one user message."""
+        prompt_directive = "" if allow_thinking else "/no_think\n"
+        return f"""{prompt_directive}
+Classify which tool categories are needed for this user message.
+
+Categories: {', '.join(available_categories)}
+
+Message: \"{prompt[:500]}\"
+
+Reply with ONLY category names (comma-separated) or \"none\":"""
+
+    def _resolve_classification_chat_model(self):
+        """Return the workflow chat model, or None when unavailable."""
+        if self._workflow_manager and hasattr(
+            self._workflow_manager,
+            "_original_chat_model",
+        ):
+            chat_model = self._workflow_manager._original_chat_model
+            if chat_model:
+                return chat_model
+        return None
+
+    def _run_classification_request(
+        self,
+        chat_model,
+        classification_prompt: str,
+        allow_thinking: bool,
+        originals,
+    ):
+        """Patch chat-model flags, generate, and restore them in finally."""
+        self._apply_chat_model_flags(chat_model, originals, allow_thinking)
+        try:
+            if allow_thinking:
+                return self._stream_classification_response(
+                    chat_model,
+                    classification_prompt,
+                    allow_thinking,
+                )
+            return self._invoke_classification_response(
+                chat_model,
+                classification_prompt,
+            )
+        finally:
+            self._restore_chat_model_flags(chat_model, originals)
+
+    def _snapshot_chat_model_flags(self, chat_model):
+        """Return current thinking/temperature/tool-choice flag values."""
+        return (
+            getattr(chat_model, "enable_thinking", True),
+            getattr(chat_model, "temperature", 0.7),
+            getattr(chat_model, "tool_choice", None),
+        )
+
+    def _apply_chat_model_flags(
+        self, chat_model, originals, allow_thinking: bool
+    ) -> None:
+        """Apply classification thinking/temperature/tool-choice flags."""
+        if hasattr(chat_model, "enable_thinking"):
+            chat_model.enable_thinking = allow_thinking
+        if hasattr(chat_model, "temperature"):
+            chat_model.temperature = 0.1
+        if hasattr(chat_model, "tool_choice"):
+            chat_model.tool_choice = "none"
+
+    def _restore_chat_model_flags(self, chat_model, originals) -> None:
+        """Restore classification flag values onto the chat model."""
+        original_thinking, original_temp, original_tool_choice = originals
+        if hasattr(chat_model, "enable_thinking"):
+            chat_model.enable_thinking = original_thinking
+        if hasattr(chat_model, "temperature"):
+            chat_model.temperature = original_temp
+        if hasattr(chat_model, "tool_choice"):
+            chat_model.tool_choice = original_tool_choice
+
+    def _select_classified_categories(
+        self, response_text: str, available_categories: list
+    ) -> list:
+        """Map one classification response to selected tool categories."""
+        candidate_texts = self._classification_candidates(response_text)
+        candidate_text = candidate_texts[0] if candidate_texts else ""
+        self.logger.info(
+            "LLM classification response: %s",
+            candidate_text,
+        )
+        if candidate_text == "none" or not candidate_text:
+            self.logger.info(
+                "Auto mode: LLM determined no tools needed"
+            )
+            return []
+
+        selected_categories = self._parse_classification_candidates(
+            candidate_texts, available_categories
+        )
+        if not selected_categories:
+            self.logger.info(
+                "Auto mode: No valid categories parsed, defaulting "
+                "to search"
+            )
+            selected_categories = ["search"]
+
+        self.logger.info(
+            "Auto mode (LLM): Selected %s categories: %s",
+            len(selected_categories),
+            selected_categories,
+        )
+        return selected_categories
+
+    def _parse_classification_candidates(
+        self, candidate_texts: list, available_categories: list
+    ) -> list:
+        """Parse the first candidate yielding valid categories."""
+        selected_categories = []
+        for candidate in candidate_texts:
+            selected_categories = self._parse_selected_categories(
+                candidate,
+                available_categories,
+            )
+            if selected_categories:
+                break
+
+        if not selected_categories and len(candidate_texts) > 1:
+            selected_categories = self._parse_selected_categories(
+                " ".join(candidate_texts),
+                available_categories,
+            )
+        return selected_categories
 
     def _should_use_harness(self, prompt: str) -> bool:
         """Check if a prompt should use the long-running harness."""
