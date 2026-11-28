@@ -470,6 +470,27 @@ def create_app(
         Configured FastAPI application
     """
     # Store app_instance in app state if provided
+    app = _build_app_instance(app_instance)
+    _attach_app_instance(app, app_instance)
+    api_key, require_api_key, insecure_no_auth, allowed_tenants = (
+        _resolve_auth_config()
+    )
+    _configure_app_middleware(
+        app,
+        allowed_origins,
+        enable_cors,
+        api_key=api_key,
+        require_api_key=require_api_key,
+        insecure_no_auth=insecure_no_auth,
+        allowed_tenants=allowed_tenants,
+    )
+    _register_routers(app)
+    _register_root_and_handlers(app)
+    return app
+
+
+def _build_app_instance(app_instance) -> FastAPI:
+    """Construct the FastAPI application and its runtime registry state."""
     app = FastAPI(
         title="AI Runner API",
         description="REST and WebSocket API for AI Runner",
@@ -492,7 +513,11 @@ def create_app(
         )
     except Exception:
         logger.exception("Failed to build runtime registry")
+    return app
 
+
+def _attach_app_instance(app: FastAPI, app_instance) -> None:
+    """Bind one app instance and its runtime/lifecycle services to state."""
     if app_instance:
         app.state.airunner_app = app_instance
         if app.state.runtime_registry is not None:
@@ -508,6 +533,9 @@ def create_app(
             app.state.runtime_registry = _resolve_runtime_registry(app_instance)
         app.state.lifecycle_service = _resolve_lifecycle_service(app_instance)
 
+
+def _resolve_auth_config():
+    """Resolve API-key/insecure-auth/tenant policy from the environment."""
     # Optional API key auth for production.
     # If AIRUNNER_API_KEY is set, requests must provide it via:
     # - X-API-Key: <key>
@@ -523,7 +551,19 @@ def create_app(
 
     allowed_env = (os.environ.get("AIRUNNER_ALLOWED_TENANT_KEYS") or "").strip()
     allowed_tenants = {t.strip() for t in allowed_env.split(",") if t.strip()}
+    return api_key, require_api_key, insecure_no_auth, allowed_tenants
 
+
+def _configure_app_middleware(
+    app: FastAPI,
+    allowed_origins,
+    enable_cors: bool,
+    api_key: str,
+    require_api_key: bool,
+    insecure_no_auth: bool,
+    allowed_tenants,
+) -> None:
+    """Register admission, tenant/auth middleware, and CORS policy."""
     # Registered before auth so rejected credentials never consume capacity.
     app.add_middleware(AdmissionMiddleware)
     app.middleware("http")(
@@ -549,7 +589,10 @@ def create_app(
         insecure_no_auth=insecure_no_auth,
         allowed_tenants=allowed_tenants,
     )
-    _register_routers(app)
+
+
+def _register_root_and_handlers(app: FastAPI) -> None:
+    """Register the root route, client bundle, and global error handler."""
 
     @app.get("/")
     async def root() -> dict[str, str]:
@@ -581,8 +624,6 @@ def create_app(
                 "correlation_id": correlation_id,
             },
         )
-
-    return app
 
 
 class APIServer:
