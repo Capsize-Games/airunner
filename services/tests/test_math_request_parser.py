@@ -6,6 +6,7 @@ byte cap, and the validation rejections via fake stdin/stdout.
 """
 
 import io
+from unittest.mock import MagicMock
 import json
 
 from airunner_services.llm.core.math_worker import _parse_math_request
@@ -56,3 +57,29 @@ def test_missing_code_rejected(monkeypatch):
 def test_invalid_json_rejected(monkeypatch):
     _patched(monkeypatch, b"not json{")
     assert _parse_math_request() is None
+
+
+def test_execute_history_runs_code(monkeypatch):
+    import airunner_services.llm.core.math_worker as math_mod
+
+    confine = MagicMock()
+    writer = MagicMock()
+    writer.text.return_value = "out"
+    writer.overflow = False
+    confine.CappedWriter.return_value = writer
+    monkeypatch.setattr(math_mod, "_run", lambda *a: None)
+    out = math_mod._execute_math_history(["h"], "1+1", {}, confine)
+    assert out == "out"
+
+
+def test_execute_history_overflow_denies():
+    import airunner_services.llm.core.math_worker as math_mod
+
+    confine = MagicMock()
+    writer = MagicMock()
+    writer.text.return_value = "x"
+    writer.overflow = True
+    confine.CappedWriter.return_value = writer
+    assert (
+        math_mod._execute_math_history([], "1+1", {}, confine) is None
+    )

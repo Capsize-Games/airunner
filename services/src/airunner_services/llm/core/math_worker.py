@@ -254,37 +254,8 @@ def worker_main() -> int:
     limits = _isolate(timeout_ms)
     confine = _load_confine()
     namespace = _create_base_namespace()
-    try:
-        devnull: Any = confine.CappedWriter(0)
-        for past in history:
-            _run(past, namespace, devnull)
-        captured = confine.CappedWriter(OUTPUT_CAP_BYTES)
-        _run(code, namespace, captured)
-    except SyntaxError as error:
-        sys.stdout.write(
-            json.dumps(
-                {"ok": False, "error": f"Syntax error: {error}"}
-            )
-        )
-        return 0
-    except Exception as error:
-        sys.stdout.write(
-            json.dumps(
-                {"ok": False, "error": f"Execution error: {error}"}
-            )
-        )
-        return 0
-    stdout_text = captured.text()
-    if captured.overflow:
-        sys.stdout.write(
-            json.dumps(
-                {
-                    "ok": False,
-                    "error": "Execution error: output exceeded "
-                    "the byte cap",
-                }
-            )
-        )
+    stdout_text = _execute_math_history(history, code, namespace, confine)
+    if stdout_text is None:
         return 0
     result = _json_safe(_extract_result(namespace, stdout_text))
     bindings = {
@@ -306,6 +277,45 @@ def worker_main() -> int:
         )
     )
     return 0
+
+
+def _execute_math_history(
+    history: list, code: str, namespace: dict, confine
+) -> str | None:
+    """Run history plus the target code; None after a failure frame."""
+    try:
+        devnull: Any = confine.CappedWriter(0)
+        for past in history:
+            _run(past, namespace, devnull)
+        captured = confine.CappedWriter(OUTPUT_CAP_BYTES)
+        _run(code, namespace, captured)
+    except SyntaxError as error:
+        sys.stdout.write(
+            json.dumps(
+                {"ok": False, "error": f"Syntax error: {error}"}
+            )
+        )
+        return None
+    except Exception as error:
+        sys.stdout.write(
+            json.dumps(
+                {"ok": False, "error": f"Execution error: {error}"}
+            )
+        )
+        return None
+    stdout_text = captured.text()
+    if captured.overflow:
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "ok": False,
+                    "error": "Execution error: output exceeded "
+                    "the byte cap",
+                }
+            )
+        )
+        return None
+    return stdout_text
 
 
 def _parse_math_request() -> tuple | None:
