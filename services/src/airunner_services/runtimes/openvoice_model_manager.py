@@ -554,6 +554,37 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
         except Exception as exc:
             self.logger.debug("OpenVoice warmup skipped: %s", exc)
 
+    def _missing_converter_files(self) -> bool:
+        """Return whether any converter checkpoint file is unreadable."""
+        # Check for the converter checkpoint files (from ZIP download).
+        # Open each file directly instead of exists()-then-open: the
+        # pre-check races a concurrent download or cleanup.
+        converter_config = os.path.join(
+            self._checkpoint_converter_path, "config.json"
+        )
+        converter_checkpoint = os.path.join(
+            self._checkpoint_converter_path, "checkpoint.pth"
+        )
+        return not _readable_file(
+            converter_config
+        ) or not _readable_file(converter_checkpoint)
+
+    def _missing_model_ids(self, model_ids) -> list:
+        """Return the subset of model ids still needing download."""
+        missing = []
+        for model_id in model_ids:
+            model_path = os.path.join(
+                self._tts_model_root,
+                model_id,
+            )
+            should_download, _ = should_trigger_openvoice_download(
+                model_path,
+                model_id,
+            )
+            if should_download:
+                missing.append(model_id)
+        return missing
+
     def _check_and_trigger_download(self):
         """Check for missing OpenVoice model files and trigger download if needed.
 
@@ -571,49 +602,16 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
             OPENVOICE_LANGUAGE_MODELS,
         )
 
-        # Check for the converter checkpoint files (from ZIP download).
-        # Open each file directly instead of exists()-then-open: the
-        # pre-check races a concurrent download or cleanup.
-        converter_config = os.path.join(
-            self._checkpoint_converter_path, "config.json"
-        )
-        converter_checkpoint = os.path.join(
-            self._checkpoint_converter_path, "checkpoint.pth"
-        )
-        needs_converter = not _readable_file(
-            converter_config
-        ) or not _readable_file(converter_checkpoint)
+        needs_converter = self._missing_converter_files()
 
         # Check which core models are missing
-        missing_core_models = []
-        for model_id in OPENVOICE_CORE_MODELS:
-            model_path = os.path.join(
-                self._tts_model_root,
-                model_id,
-            )
-            should_download, _ = should_trigger_openvoice_download(
-                model_path,
-                model_id,
-            )
-            if should_download:
-                missing_core_models.append(model_id)
+        missing_core_models = self._missing_model_ids(OPENVOICE_CORE_MODELS)
 
         # Check which language models are missing
         missing_languages = []
         for lang_key, lang_info in OPENVOICE_LANGUAGE_MODELS.items():
-            for model_id in lang_info["models"]:
-                model_path = os.path.join(
-                    self._tts_model_root,
-                    model_id,
-                )
-                should_download, _ = should_trigger_openvoice_download(
-                    model_path,
-                    model_id,
-                )
-                if should_download:
-                    if lang_key not in missing_languages:
-                        missing_languages.append(lang_key)
-                    break  # Found one missing model for this language
+            if self._missing_model_ids(lang_info["models"]):
+                missing_languages.append(lang_key)
 
         # Determine if this is a first-time setup (core models or converter missing)
         # vs just missing optional language models
