@@ -349,36 +349,44 @@ class SDWorker(Worker):
 			except Exception:
 				pass
 		if mm:
-			if do_reload:
-				self.logger.info("[LOAD] Reloading model")
-				mm.reload()
-			elif not mm.model_is_loaded:
-				self.logger.info(
-					"[LOAD] Loading model: path=%s version=%s",
-					getattr(image_request, "model_path", None),
-					getattr(image_request, "version", None),
-				)
-				mm.load()
-				self.logger.info(
-					"[LOAD] load() returned: model_is_loaded=%s "
-					"pipe=%s",
-					mm.model_is_loaded,
-					getattr(mm, "_pipe", "N/A") is not None,
-				)
+			self._run_model_load(mm, do_reload, image_request)
+		self._report_model_load_outcome(data, mm)
+
+	def _run_model_load(self, mm, do_reload, image_request) -> None:
+		"""Reload, load, or verify the model and record its signature."""
+		if do_reload:
+			self.logger.info("[LOAD] Reloading model")
+			mm.reload()
+		elif not mm.model_is_loaded:
+			self.logger.info(
+				"[LOAD] Loading model: path=%s version=%s",
+				getattr(image_request, "model_path", None),
+				getattr(image_request, "version", None),
+			)
+			mm.load()
+			self.logger.info(
+				"[LOAD] load() returned: model_is_loaded=%s "
+				"pipe=%s",
+				mm.model_is_loaded,
+				getattr(mm, "_pipe", "N/A") is not None,
+			)
+		try:
+			self.logger.debug(
+				"[LOAD DEBUG] After load: mm._pipe=%s, mm=%s",
+				getattr(mm, "_pipe", "N/A"),
+				id(mm),
+			)
+		except Exception:
+			pass
+		if mm.model_is_loaded:
+			self._record_loaded_model_signature(image_request)
 			try:
-				self.logger.debug(
-					"[LOAD DEBUG] After load: mm._pipe=%s, mm=%s",
-					getattr(mm, "_pipe", "N/A"),
-					id(mm),
-				)
+				self._update_art_activity_timestamp()
 			except Exception:
 				pass
-			if mm.model_is_loaded:
-				self._record_loaded_model_signature(image_request)
-				try:
-					self._update_art_activity_timestamp()
-				except Exception:
-					pass
+
+	def _report_model_load_outcome(self, data, mm) -> None:
+		"""Invoke the generation callback or log the load outcome."""
 		if data and mm and mm.model_is_loaded:
 			callback = data.get("callback", None)
 			if callback is not None:
