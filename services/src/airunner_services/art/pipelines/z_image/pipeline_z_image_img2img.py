@@ -369,6 +369,23 @@ class ZImageImg2ImgPipeline(ZImageCallMixin, DiffusionPipeline, FromSingleFileMi
         return self._interrupt
 
     @torch.no_grad()
+    def _validate_image_input(self, image, height, width):
+        """Fill missing dimensions from the image and round for the VAE."""
+        if isinstance(image, Image.Image):
+            if height is None:
+                height = image.height
+            if width is None:
+                width = image.width
+        elif isinstance(image, torch.Tensor):
+            if height is None:
+                height = image.shape[-2]
+            if width is None:
+                width = image.shape[-1]
+        height = height - (height % (self.vae_scale_factor * 2))
+        width = width - (width % (self.vae_scale_factor * 2))
+        return height, width
+
+    @torch.no_grad()
     def _validate_img2img_call(
         self, prompt, image, strength, height, width,
         callback_on_step_end_tensor_inputs, prompt_embeds,
@@ -382,21 +399,7 @@ class ZImageImg2ImgPipeline(ZImageCallMixin, DiffusionPipeline, FromSingleFileMi
         # match; text-bearing flows are gated with request text above.
         enforce_prompt_text(prompt)
 
-        # Get image dimensions if not provided
-        if isinstance(image, Image.Image):
-            if height is None:
-                height = image.height
-            if width is None:
-                width = image.width
-        elif isinstance(image, torch.Tensor):
-            if height is None:
-                height = image.shape[-2]
-            if width is None:
-                width = image.shape[-1]
-
-        # Ensure dimensions are divisible by vae_scale_factor * 2
-        height = height - (height % (self.vae_scale_factor * 2))
-        width = width - (width % (self.vae_scale_factor * 2))
+        height, width = self._validate_image_input(image, height, width)
 
         # 1. Check inputs
         self.check_inputs(
@@ -411,20 +414,13 @@ class ZImageImg2ImgPipeline(ZImageCallMixin, DiffusionPipeline, FromSingleFileMi
         )
         return height, width
 
-    def _prepare_img2img_context(
-        self, prompt, image, strength, height, width, num_inference_steps,
-        sigmas, num_images_per_prompt, prompt_embeds, max_sequence_length,
-        device=None, generator=None, latents=None,
+    def _compute_image_embeds(
+        self, prompt, image, height, width, num_images_per_prompt,
+        prompt_embeds, max_sequence_length, device=None,
     ):
-        """Build the batch, image prep, prompt, latents, timesteps, and CFG."""
+        """Resolve batch/device and return (batch, device, image, embeds)."""
         batch_size, device = self._call_parameters(prompt, prompt_embeds)
-
-        # 3. Preprocess image
-        init_image = self.prepare_image(
-            image, width, height, device, self.vae.dtype
-        )
-
-        # 4. Encode prompt
+        init_image = self.prepare_image(image, width, height, device, self.vae.dtype)
         prompt_embeds = self.encode_prompt(
             prompt=prompt,
             num_images_per_prompt=num_images_per_prompt,
@@ -432,47 +428,28 @@ class ZImageImg2ImgPipeline(ZImageCallMixin, DiffusionPipeline, FromSingleFileMi
             prompt_embeds=prompt_embeds,
             max_sequence_length=max_sequence_length,
         )
+        return batch_size, device, init_image, prompt_embeds
 
-        # 5. Prepare timesteps
-        (
-            timesteps,
-            num_inference_steps,
-            latent_timestep,
-            num_warmup_steps,
-        ) = self._prepare_img2img_timesteps(
-            height, width, num_inference_steps, sigmas, strength, device
-        )
+    def _setup_init_latents(
+        self, height, width, num_inference_steps, sigmas, strength, device,
+        init_image, batch_size, num_images_per_prompt, generator, latents,
+        max_sequence_length,
+    ):
+        """Return timesteps, latents, batch, CFG, and warmup for denoise."""
+        timesteps, num_inference_steps, latent_timestep, num_warmup_steps = self._prepare_img2img_timesteps(height, width, num_inference_steps, sigmas, strength, device)
+        latents, actual_batch_size = self._prepare_img2img_latents(init_image, latent_timestep, batch_size, num_images_per_prompt, height, width, device, generator, latents)
+        uncond_prompt_embeds = self._prepare_call_cfg(self._guidance_scale, batch_size, num_images_per_prompt, device, max_sequence_length)
+        return timesteps, num_inference_steps, latent_timestep, latents, actual_batch_size, uncond_prompt_embeds, num_warmup_steps
 
-        # 6. Prepare latents
-        latents, actual_batch_size = self._prepare_img2img_latents(
-            init_image,
-            latent_timestep,
-            batch_size,
-            num_images_per_prompt,
-            height,
-            width,
-            device,
-            generator,
-            latents,
-        )
-
-        # 7. CFG preparation
-        uncond_prompt_embeds = self._prepare_call_cfg(
-            self._guidance_scale, batch_size, num_images_per_prompt, device,
-            max_sequence_length,
-        )
-        return (
-            batch_size,
-            device,
-            init_image,
-            prompt_embeds,
-            timesteps,
-            num_inference_steps,
-            latent_timestep,
-            latents,
-            actual_batch_size,
-            uncond_prompt_embeds,
-        )
+    def _prepare_img2img_context(
+        self, prompt, image, strength, height, width, num_inference_steps,
+        sigmas, num_images_per_prompt, prompt_embeds, max_sequence_length,
+        device=None, generator=None, latents=None,
+    ):
+        """Build the batch, image prep, prompt, latents, timesteps, and CFG."""
+        batch_size, device, init_image, prompt_embeds = self._compute_image_embeds(prompt, image, height, width, num_images_per_prompt, prompt_embeds, max_sequence_length, device)
+        timesteps, num_inference_steps, latent_timestep, latents, actual_batch_size, uncond_prompt_embeds, num_warmup_steps = self._setup_init_latents(height, width, num_inference_steps, sigmas, strength, device, init_image, batch_size, num_images_per_prompt, generator, latents, max_sequence_length)
+        return (batch_size, device, init_image, prompt_embeds, timesteps, num_inference_steps, latent_timestep, latents, actual_batch_size, uncond_prompt_embeds, num_warmup_steps)
 
     def _prepare_img2img_latents(
         self, init_image, latent_timestep, batch_size,
@@ -538,6 +515,20 @@ class ZImageImg2ImgPipeline(ZImageCallMixin, DiffusionPipeline, FromSingleFileMi
         num_warmup_steps = max(len(timesteps) - num_inference_steps * self.scheduler.order, 0)
         self._num_timesteps = len(timesteps)
         return timesteps, num_inference_steps, timesteps[:1], num_warmup_steps
+
+    def _finish_img2img_call(self, context, guidance_scale, callback_on_step_end, callback_on_step_end_tensor_inputs, output_type, return_dict):
+        """Run denoise and return latents/images for one img2img call."""
+        batch_size, device, init_image, prompt_embeds, timesteps, num_inference_steps, latent_timestep, latents, actual_batch_size, uncond_prompt_embeds, num_warmup_steps = context
+        latents, prompt_embeds, uncond_prompt_embeds = self._run_call_denoising(latents, prompt_embeds, uncond_prompt_embeds, timesteps, num_inference_steps, guidance_scale, callback_on_step_end, callback_on_step_end_tensor_inputs, num_warmup_steps, actual_batch_size)
+        if output_type == "latent":
+            if not return_dict:
+                return (latents,)
+            return ZImagePipelineOutput(images=latents)
+        images = self._decode_img2img_latents(latents, output_type)
+        self.maybe_free_model_hooks()
+        if not return_dict:
+            return (images,)
+        return ZImagePipelineOutput(images=images)
 
     def __call__(
         self,
@@ -634,47 +625,4 @@ class ZImageImg2ImgPipeline(ZImageCallMixin, DiffusionPipeline, FromSingleFileMi
             generator=generator,
             latents=latents,
         )
-        (
-            batch_size,
-            device,
-            init_image,
-            prompt_embeds,
-            timesteps,
-            num_inference_steps,
-            latent_timestep,
-            latents,
-            actual_batch_size,
-            uncond_prompt_embeds,
-        ) = context
-
-        # 8. Denoising loop
-        latents, prompt_embeds, uncond_prompt_embeds = (
-            self._run_call_denoising(
-                latents,
-                prompt_embeds,
-                uncond_prompt_embeds,
-                timesteps,
-                num_inference_steps,
-                guidance_scale,
-                callback_on_step_end,
-                callback_on_step_end_tensor_inputs,
-                num_warmup_steps,
-                actual_batch_size,
-            )
-        )
-
-        if output_type == "latent":
-            if not return_dict:
-                return (latents,)
-            return ZImagePipelineOutput(images=latents)
-
-        # 9. Decode latents
-        images = self._decode_img2img_latents(latents, output_type)
-
-        # Offload all models
-        self.maybe_free_model_hooks()
-
-        if not return_dict:
-            return (images,)
-
-        return ZImagePipelineOutput(images=images)
+        return self._finish_img2img_call(context, guidance_scale, callback_on_step_end, callback_on_step_end_tensor_inputs, output_type, return_dict)
