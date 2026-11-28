@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 from airunner_services.llm.adapters import is_gguf_model
 from airunner_services.llm.config.provider_config import LLMProviderConfig
@@ -30,6 +30,17 @@ class ModelAvailabilityMixin:
             self._missing_gguf = False
             return False
 
+        verdict = self._check_gguf_preempts(model_path)
+        if verdict is not None:
+            return verdict
+
+        required_files = self._resolve_required_model_files(model_path)
+        if required_files is None:
+            return self._verify_model_files(model_path)
+        return self._check_required_model_files(model_path, required_files)
+
+    def _check_gguf_preempts(self: "LLMModelManager", model_path) -> Optional[bool]:
+        """Return a verdict when GGUF artifacts settle the check, else None."""
         expected_gguf_path = self._get_expected_gguf_path()
         if expected_gguf_path and os.path.exists(expected_gguf_path):
             self.logger.info(
@@ -68,7 +79,10 @@ class ModelAvailabilityMixin:
             self._missing_files = None
             self._missing_gguf = True
             return False
+        return None
 
+    def _resolve_required_model_files(self: "LLMModelManager", model_path):
+        """Return required-file specs, or None for basic validation."""
         repo_id = self._get_repo_id_for_model()
         if not repo_id:
             self.logger.warning(
@@ -77,7 +91,7 @@ class ModelAvailabilityMixin:
             )
             self._missing_files = None
             self._missing_gguf = False
-            return self._verify_model_files(model_path)
+            return None
 
         from airunner_services.database.bootstrap.llm_file_bootstrap_data import (
             LLM_FILE_BOOTSTRAP_DATA,
@@ -91,9 +105,11 @@ class ModelAvailabilityMixin:
             )
             self._missing_files = None
             self._missing_gguf = False
-            return self._verify_model_files(model_path)
+            return None
+        return LLM_FILE_BOOTSTRAP_DATA[repo_id]["files"]
 
-        required_files = LLM_FILE_BOOTSTRAP_DATA[repo_id]["files"]
+    def _check_required_model_files(self: "LLMModelManager", model_path, required_files) -> bool:
+        """Return whether every required file meets its expected size."""
         missing_files = []
         for required_file, expected_size in required_files.items():
             file_path = os.path.join(model_path, required_file)
