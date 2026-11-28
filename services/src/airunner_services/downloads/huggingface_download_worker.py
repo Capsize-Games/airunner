@@ -1070,45 +1070,13 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
             )
             return
 
-        model_path = Path(output_dir)
-        model_path.mkdir(parents=True, exist_ok=True)
-
-        # Initialize download state
-        self.is_cancelled = False
-        self._completed_files.clear()
-        self._failed_files.clear()
-        self._file_progress.clear()
-        self._file_sizes.clear()
-        self._file_threads.clear()
-        self._total_downloaded = 0
-        self._total_size = 0
-
-        temp_dir = self._prepare_temp_dir(model_path)
-
-        self._model_path = model_path
-        self._temp_dir = temp_dir
-
-        self.emit_signal(
-            SignalCode.UPDATE_DOWNLOAD_LOG,
-            {"message": f"Starting GGUF download: {repo_id}/{gguf_filename}"},
+        model_path, temp_dir = self._prepare_gguf_download(
+            output_dir, gguf_filename, repo_id
         )
 
-        # Get file size from HuggingFace API
-        url = f"https://huggingface.co/{repo_id}/resolve/{revision}/{gguf_filename}"
-        headers = {}
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
-
-        try:
-            with _open_validated_hf_response(
-                "head", url, headers, 30
-            ) as head_response:
-                head_response.raise_for_status()
-                file_size = int(head_response.headers.get("Content-Length", 0))
-        except (requests.RequestException, ValueError) as e:
-            self.logger.error(f"Failed to get GGUF file size: {e}")
-            # Continue without size - progress will be approximate
-            file_size = 0
+        file_size = self._probe_gguf_file_size(
+            repo_id, revision, gguf_filename, api_key
+        )
 
         self._total_size = file_size
         self._file_sizes[gguf_filename] = file_size
@@ -1149,6 +1117,55 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
             self._complete_signal,
             {"model_path": str(model_path), "repo_id": repo_id, "model_type": "gguf"},
         )
+
+    def _prepare_gguf_download(self, output_dir, gguf_filename, repo_id):
+        """Create directories, reset state, and log the download start.
+
+        Returns:
+            The model path and temp directory for the download.
+        """
+        model_path = Path(output_dir)
+        model_path.mkdir(parents=True, exist_ok=True)
+
+        # Initialize download state
+        self.is_cancelled = False
+        self._completed_files.clear()
+        self._failed_files.clear()
+        self._file_progress.clear()
+        self._file_sizes.clear()
+        self._file_threads.clear()
+        self._total_downloaded = 0
+        self._total_size = 0
+
+        temp_dir = self._prepare_temp_dir(model_path)
+
+        self._model_path = model_path
+        self._temp_dir = temp_dir
+
+        self.emit_signal(
+            SignalCode.UPDATE_DOWNLOAD_LOG,
+            {"message": f"Starting GGUF download: {repo_id}/{gguf_filename}"},
+        )
+        return model_path, temp_dir
+
+    def _probe_gguf_file_size(self, repo_id, revision, gguf_filename, api_key):
+        """Probe the remote file size, defaulting to 0 when unavailable."""
+        # Get file size from HuggingFace API
+        url = f"https://huggingface.co/{repo_id}/resolve/{revision}/{gguf_filename}"
+        headers = {}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        try:
+            with _open_validated_hf_response(
+                "head", url, headers, 30
+            ) as head_response:
+                head_response.raise_for_status()
+                return int(head_response.headers.get("Content-Length", 0))
+        except (requests.RequestException, ValueError) as e:
+            self.logger.error(f"Failed to get GGUF file size: {e}")
+            # Continue without size - progress will be approximate
+            return 0
 
     def _download_file(
         self,
