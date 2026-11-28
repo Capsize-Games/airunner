@@ -139,6 +139,22 @@ class SDModelLoadingMixin:
             f"_load_safety_checker called. use_safety_checker={self.use_safety_checker}"
         )
 
+        safety_checker_path = self._prepare_safety_checker_load()
+        if safety_checker_path is None:
+            return True
+
+        # Check for missing files and trigger download if needed
+        try:
+            if self._check_safety_checker_files(safety_checker_path):
+                return False
+            self._load_safety_checker_models(safety_checker_path)
+            return True
+
+        except Exception as e:
+            return self._fail_safety_checker_load(e)
+
+    def _prepare_safety_checker_load(self):
+        """Mark LOADING and resolve the checker path; None when disabled."""
         if not self.use_safety_checker:
             self.logger.info(
                 "Safety checker disabled in settings, skipping load"
@@ -146,7 +162,7 @@ class SDModelLoadingMixin:
             self.change_model_status(
                 ModelType.SAFETY_CHECKER, ModelStatus.UNLOADED
             )
-            return True
+            return None
 
         self.logger.info("Safety checker enabled, proceeding with load...")
         self.change_model_status(ModelType.SAFETY_CHECKER, ModelStatus.LOADING)
@@ -163,109 +179,121 @@ class SDModelLoadingMixin:
 
         # Ensure directory exists
         os.makedirs(safety_checker_path, exist_ok=True)
+        return safety_checker_path
 
-        # Check for missing files and trigger download if needed
-        try:
-            from airunner_services.art.utils.model_file_checker import (
-                ModelFileChecker,
+    def _check_safety_checker_files(self, safety_checker_path: str) -> bool:
+        """Return True when files are missing and a download was triggered."""
+        from airunner_services.art.utils.model_file_checker import (
+            ModelFileChecker,
+        )
+
+        # Check safety checker files
+        self.logger.info(
+            f"Checking for missing safety checker files at: {safety_checker_path}"
+        )
+        should_download_checker, download_info_checker = (
+            ModelFileChecker.should_trigger_download(
+                model_path=safety_checker_path,
+                model_type="art",
+                version="Safety Checker",
+                pipeline_action="safety_checker",
             )
+        )
 
-            # Check safety checker files
-            self.logger.info(
-                f"Checking for missing safety checker files at: {safety_checker_path}"
-            )
-            should_download_checker, download_info_checker = (
-                ModelFileChecker.should_trigger_download(
-                    model_path=safety_checker_path,
-                    model_type="art",
-                    version="Safety Checker",
-                    pipeline_action="safety_checker",
-                )
-            )
-
-            self.logger.info(
-                f"should_download_checker={should_download_checker}, "
-                f"download_info={download_info_checker}"
-            )
-
-            if should_download_checker:
-                self.logger.info(
-                    f"Safety checker files missing, triggering download: "
-                    f"{download_info_checker.get('missing_files', [])}"
-                )
-
-                from airunner_services.art.runtime_enums import SignalCode
-
-                # Request download via global HuggingFace download worker
-                self.emit_signal(
-                    SignalCode.ART_MODEL_DOWNLOAD_REQUIRED,
-                    {
-                        "repo_id": download_info_checker.get(
-                            "repo_id",
-                            "CompVis/stable-diffusion-safety-checker",
-                        ),
-                        "model_path": safety_checker_path,
-                        "model_type": "art",
-                        "version": "Safety Checker",
-                        "pipeline_action": "safety_checker",
-                        "missing_files": download_info_checker.get(
-                            "missing_files", []
-                        ),
-                        "image_request": getattr(self, "image_request", None),
-                    },
-                )
-
-                # Register for download completion/failure to retry or log
-                self._unregister_safety_checker_download_handlers()
-                self.register(
-                    SignalCode.HUGGINGFACE_DOWNLOAD_COMPLETE,
-                    self._on_safety_checker_download_complete,
-                )
-                self.register(
-                    SignalCode.HUGGINGFACE_DOWNLOAD_FAILED,
-                    self._on_safety_checker_download_failed,
-                )
-                return False
-
-            # Try to load the models
-            self.logger.info(
-                f"Loading safety checker from: {safety_checker_path}"
-            )
-            self._safety_checker = (
-                StableDiffusionSafetyChecker.from_pretrained(
-                    safety_checker_path,
-                    torch_dtype=self.data_type,
-                    local_files_only=AIRUNNER_LOCAL_FILES_ONLY,
-                )
-            )
-            if self._safety_checker:
-                self._safety_checker.to(self._device)
-                self.logger.info("Safety checker loaded successfully")
-
-            # Load feature extractor (uses same preprocessor_config.json as safety checker)
-            self.logger.info(
-                f"Loading feature extractor from: {safety_checker_path}"
-            )
-            self._feature_extractor = CLIPImageProcessor.from_pretrained(
-                safety_checker_path,
-                local_files_only=AIRUNNER_LOCAL_FILES_ONLY,
-            )
-            if self._feature_extractor:
-                self.logger.info("Feature extractor loaded successfully")
-
-            self.change_model_status(
-                ModelType.SAFETY_CHECKER, ModelStatus.LOADED
+        self.logger.info(
+            f"should_download_checker={should_download_checker}, "
+            f"download_info={download_info_checker}"
+        )
+        if should_download_checker:
+            self._trigger_safety_checker_download(
+                safety_checker_path, download_info_checker
             )
             return True
+        return False
 
-        except Exception as e:
-            self.logger.error(f"Failed to load safety checker: {e}")
-            self._safety_checker = None
-            self._feature_extractor = None
-            self.change_model_status(
-                ModelType.SAFETY_CHECKER, ModelStatus.FAILED
+    def _trigger_safety_checker_download(
+        self, safety_checker_path: str, download_info_checker: Dict
+    ) -> None:
+        """Request one safety-checker download and register its callbacks."""
+        self.logger.info(
+            f"Safety checker files missing, triggering download: "
+            f"{download_info_checker.get('missing_files', [])}"
+        )
+
+        from airunner_services.art.runtime_enums import SignalCode
+
+        # Request download via global HuggingFace download worker
+        self.emit_signal(
+            SignalCode.ART_MODEL_DOWNLOAD_REQUIRED,
+            {
+                "repo_id": download_info_checker.get(
+                    "repo_id",
+                    "CompVis/stable-diffusion-safety-checker",
+                ),
+                "model_path": safety_checker_path,
+                "model_type": "art",
+                "version": "Safety Checker",
+                "pipeline_action": "safety_checker",
+                "missing_files": download_info_checker.get(
+                    "missing_files", []
+                ),
+                "image_request": getattr(self, "image_request", None),
+            },
+        )
+        self._register_safety_checker_download_handlers(SignalCode)
+
+    def _register_safety_checker_download_handlers(self, SignalCode) -> None:
+        """Register for download completion/failure to retry or log."""
+        self._unregister_safety_checker_download_handlers()
+        self.register(
+            SignalCode.HUGGINGFACE_DOWNLOAD_COMPLETE,
+            self._on_safety_checker_download_complete,
+        )
+        self.register(
+            SignalCode.HUGGINGFACE_DOWNLOAD_FAILED,
+            self._on_safety_checker_download_failed,
+        )
+
+    def _load_safety_checker_models(self, safety_checker_path: str) -> None:
+        """Load the safety checker and feature extractor from disk."""
+        self.logger.info(
+            f"Loading safety checker from: {safety_checker_path}"
+        )
+        self._safety_checker = (
+            StableDiffusionSafetyChecker.from_pretrained(
+                safety_checker_path,
+                torch_dtype=self.data_type,
+                local_files_only=AIRUNNER_LOCAL_FILES_ONLY,
             )
-            return False
+        )
+        if self._safety_checker:
+            self._safety_checker.to(self._device)
+            self.logger.info("Safety checker loaded successfully")
+
+        # Load feature extractor (uses same preprocessor_config.json as safety checker)
+        self.logger.info(
+            f"Loading feature extractor from: {safety_checker_path}"
+        )
+        self._feature_extractor = CLIPImageProcessor.from_pretrained(
+            safety_checker_path,
+            local_files_only=AIRUNNER_LOCAL_FILES_ONLY,
+        )
+        if self._feature_extractor:
+            self.logger.info("Feature extractor loaded successfully")
+
+        self.change_model_status(
+            ModelType.SAFETY_CHECKER, ModelStatus.LOADED
+        )
+
+    def _fail_safety_checker_load(self, exc: Exception) -> bool:
+        """Clear half-loaded models and mark the checker FAILED."""
+        self.logger.error(f"Failed to load safety checker: {exc}")
+        self._safety_checker = None
+        self._feature_extractor = None
+        self.change_model_status(
+            ModelType.SAFETY_CHECKER, ModelStatus.FAILED
+        )
+        return False
 
     def _on_safety_checker_download_complete(self, data: Dict):
         """Retry safety checker load after custom downloader finishes."""
