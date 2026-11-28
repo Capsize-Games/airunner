@@ -284,6 +284,20 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
         overwrote each other's audio mid-flight.
         """
         generation_start = perf_counter()
+        context = self._resolve_generate_context(tts_request)
+        src_path, output_path = self._allocate_generate_temp_files()
+        synthesis_start = perf_counter()
+        self._synthesize_source_file(context, src_path, output_path)
+        synthesis_elapsed = perf_counter() - synthesis_start
+        return self._convert_and_report(
+            src_path,
+            output_path,
+            generation_start,
+            synthesis_elapsed,
+        )
+
+    def _resolve_generate_context(self, tts_request):
+        """Resolve text, speed, language, speaker, and expression params."""
         message = self._prepare_text(tts_request.message)
         speed = openvoice_speed_multiplier(tts_request, self._speed)
         lang = self.language_settings.bot_language
@@ -312,7 +326,18 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
         sdp_ratio = (settings.sdp_ratio if settings.sdp_ratio is not None else 50) / 100.0
         noise_scale = (settings.noise_scale if settings.noise_scale is not None else 80) / 100.0
         noise_scale_w = (settings.noise_scale_w if settings.noise_scale_w is not None else 90) / 100.0
+        return (
+            message,
+            speed,
+            speaker_ids,
+            speaker_id,
+            sdp_ratio,
+            noise_scale,
+            noise_scale_w,
+        )
 
+    def _allocate_generate_temp_files(self):
+        """Create unique per-request temp files for one synthesis."""
         os.makedirs(self._output_dir, exist_ok=True)
         src_fd, src_path = tempfile.mkstemp(
             prefix="openvoice-src-", suffix=".wav", dir=self._output_dir
@@ -327,8 +352,19 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
         # Backwards-compatible alias: single-threaded callers that read
         # the last synthesis straight off the manager.
         self.src_path = src_path
+        return src_path, output_path
 
-        synthesis_start = perf_counter()
+    def _synthesize_source_file(self, context, src_path, output_path) -> None:
+        """Synthesize the source audio, cleaning temps on failure."""
+        (
+            message,
+            speed,
+            speaker_ids,
+            speaker_id,
+            sdp_ratio,
+            noise_scale,
+            noise_scale_w,
+        ) = context
         try:
             self.model.tts_to_file(
                 message,
@@ -340,14 +376,13 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
                 noise_scale_w=noise_scale_w,
             )
         except Exception:
-            for stale in (src_path, output_path):
-                try:
-                    os.unlink(stale)
-                except OSError:
-                    pass
+            self._remove_temp_files(src_path, output_path)
             raise
-        synthesis_elapsed = perf_counter() - synthesis_start
 
+    def _convert_and_report(
+        self, src_path, output_path, generation_start, synthesis_elapsed
+    ):
+        """Convert source audio, clean temps, log timings, return response."""
         conversion_start = perf_counter()
         try:
             response = self.tone_color_converter.convert(
@@ -357,13 +392,7 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
                 output_path=output_path,
             )
         finally:
-            # Both paths are intermediates (convert returns audio, not a
-            # path); remove them so per-request temps never accumulate.
-            for stale in (src_path, output_path):
-                try:
-                    os.unlink(stale)
-                except OSError:
-                    pass
+            self._remove_temp_files(src_path, output_path)
         conversion_elapsed = perf_counter() - conversion_start
         self.logger.info(
             "OpenVoice generate timings: tts_to_file=%.3fs "
@@ -373,6 +402,15 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
             perf_counter() - generation_start,
         )
         return response
+
+    @staticmethod
+    def _remove_temp_files(*paths) -> None:
+        """Unlink intermediate temp files, ignoring missing files."""
+        for stale in paths:
+            try:
+                os.unlink(stale)
+            except OSError:
+                pass
 
     def load(self, _target_model: Optional[str] = None) -> bool:
         """
