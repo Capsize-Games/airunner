@@ -175,74 +175,14 @@ async def websocket_chat(websocket: WebSocket) -> None:
     pending_events: list[dict] = []
     try:
         client = resolve_llm_client(require_websocket_runtime_registry(websocket))
-        while True:
-            try:
-                data = await receive_json_or_pending(websocket, pending_events)
-            except ValueError:
-                # Malformed JSON (json.JSONDecodeError, a ValueError
-                # subclass): reject with the same deterministic
-                # invalid_request code as a structurally-wrong-but-valid
-                # -JSON payload, and keep the connection open, instead of
-                # falling through to the generic exception handler below
-                # (which would close the connection on every parse error).
-                await _send_chat_error(
-                    websocket,
-                    code="invalid_request",
-                    content="Invalid request",
-                )
-                continue
-
-            if await _check_rate_limits(
-                websocket,
-                principal=principal,
-                connection_principal=connection_principal,
-            ):
-                continue
-
-            if is_client_chat(data):
-                request_id = resolve_request_id(data.get("request_id"))
-                if request_id is None:
-                    await _send_chat_error(
-                        websocket, code="invalid_request_id"
-                    )
-                    continue
-                await stream_client_chat(
-                    websocket,
-                    client,
-                    data,
-                    request_id=request_id,
-                    owner=websocket_owner(websocket, get_tenant_key()),
-                    pending_events=pending_events,
-                )
-                continue
-
-            try:
-                parsed = parse_stream_message(data)
-            except ValidationError:
-                await _send_chat_error(
-                    websocket,
-                    code="invalid_request",
-                    content="Invalid request",
-                )
-                continue
-            except LLMStreamValidationError as exc:
-                await _send_chat_error(
-                    websocket, code=exc.code, content="Request rejected"
-                )
-                continue
-            request_id = resolve_request_id(parsed.request_id)
-            if request_id is None:
-                await _send_chat_error(websocket, code="invalid_request_id")
-                continue
-            await stream_owned_request(
-                websocket,
-                client,
-                websocket_envelope(parsed.model_dump(), request_id),
-                request_id,
-                websocket_owner(websocket, get_tenant_key()),
-                websocket_chunk,
-                pending_events,
-            )
+        await _pump_stream_messages(
+            websocket,
+            client,
+            principal,
+            connection_principal,
+            pending_events,
+            get_tenant_key=get_tenant_key,
+        )
     except WebSocketDisconnect:
         logger.info("WebSocket connection closed")
     except HTTPException as exc:
@@ -262,3 +202,93 @@ async def websocket_chat(websocket: WebSocket) -> None:
         )
     finally:
         reset_tenant_key(conn_token)
+
+
+async def _pump_stream_messages(
+    websocket: WebSocket,
+    client,
+    principal: str,
+    connection_principal: str,
+    pending_events: list[dict],
+    get_tenant_key,
+) -> None:
+    """Run the receive/rate-limit/dispatch loop for one connection."""
+    while True:
+        try:
+            data = await receive_json_or_pending(websocket, pending_events)
+        except ValueError:
+            # Malformed JSON (json.JSONDecodeError, a ValueError
+            # subclass): reject with the same deterministic
+            # invalid_request code as a structurally-wrong-but-valid
+            # -JSON payload, and keep the connection open, instead of
+            # falling through to the generic exception handler below
+            # (which would close the connection on every parse error).
+            await _send_chat_error(
+                websocket,
+                code="invalid_request",
+                content="Invalid request",
+            )
+            continue
+
+        if await _check_rate_limits(
+            websocket,
+            principal=principal,
+            connection_principal=connection_principal,
+        ):
+            continue
+
+        await _dispatch_stream_message(
+            websocket, client, data, pending_events, get_tenant_key
+        )
+
+
+async def _dispatch_stream_message(
+    websocket: WebSocket,
+    client,
+    data,
+    pending_events: list[dict],
+    get_tenant_key,
+) -> None:
+    """Route one received message to client-chat or the owned-request path."""
+    if is_client_chat(data):
+        request_id = resolve_request_id(data.get("request_id"))
+        if request_id is None:
+            await _send_chat_error(websocket, code="invalid_request_id")
+            return
+        await stream_client_chat(
+            websocket,
+            client,
+            data,
+            request_id=request_id,
+            owner=websocket_owner(websocket, get_tenant_key()),
+            pending_events=pending_events,
+        )
+        return
+
+    try:
+        parsed = parse_stream_message(data)
+    except ValidationError:
+        await _send_chat_error(
+            websocket,
+            code="invalid_request",
+            content="Invalid request",
+        )
+        return
+    except LLMStreamValidationError as exc:
+        await _send_chat_error(
+            websocket, code=exc.code, content="Request rejected"
+        )
+        return
+    request_id = resolve_request_id(parsed.request_id)
+    if request_id is None:
+        await _send_chat_error(websocket, code="invalid_request_id")
+        return
+    await stream_owned_request(
+        websocket,
+        client,
+        websocket_envelope(parsed.model_dump(), request_id),
+        request_id,
+        websocket_owner(websocket, get_tenant_key()),
+        websocket_chunk,
+        pending_events,
+    )
