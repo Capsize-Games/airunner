@@ -76,6 +76,10 @@ def get_executor_session() -> str:
     return _executor_session_var.get()
 
 
+class _MathWorkerFailure(Exception):
+    """Carry one worker failure message from a helper to _run_in_worker."""
+
+
 class SafePythonExecutor:
     """Safely execute Python code for math calculations.
 
@@ -393,6 +397,7 @@ class SafePythonExecutor:
     def _run_in_worker(
         self, history: List[str], code: str
     ) -> Tuple[bool, Any, Any]:
+        """Spawn the confined worker and collect its single reply (inline)."""
         """Spawn the confined worker and collect its single reply."""
         request = {
             "history": history,
@@ -405,62 +410,27 @@ class SafePythonExecutor:
             error_msg = f"Execution error: cannot encode request: {exc}"
             logger.warning(error_msg)
             return False, error_msg, None
+        proc = self._spawn_math_worker()
+        if proc is None:
+            return False, "Execution error: math worker spawn failed", None
         try:
-            proc = subprocess.Popen(
-                [sys.executable, self._worker_path()],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                close_fds=True,
-            )
-        except OSError as exc:
-            error_msg = f"Execution error: math worker spawn failed: {exc}"
-            logger.warning(error_msg)
-            return False, error_msg, None
-        self.last_worker_pid = proc.pid
-        try:
-            stdout, stderr = proc.communicate(
-                payload, timeout=self.timeout
-            )
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            try:
-                proc.wait(timeout=5)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
-            error_msg = (
-                f"Execution timed out after {self.timeout} seconds"
-            )
-            logger.warning(error_msg)
-            return False, error_msg, None
-        if proc.returncode != 0:
-            tail = stderr.decode("utf-8", "replace")[-500:]
-            error_msg = (
-                "Execution error: math worker exited with status "
-                f"{proc.returncode}: {tail}"
-            )
-            logger.warning(error_msg)
-            return False, error_msg, None
+            stdout, stderr = self._collect_worker_output(proc, payload)
+        except _MathWorkerFailure as failure:
+            return False, failure.args[0], None
+        exit_error = self._check_worker_exit(proc, stderr)
+        if exit_error is not None:
+            return False, exit_error, None
         if stderr:
             logger.debug(
                 "math worker stderr: %s",
                 stderr.decode("utf-8", "replace")[:2000],
             )
         try:
-            response = json.loads(stdout.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError) as exc:
-            error_msg = (
-                f"Execution error: math worker returned an "
-                f"invalid response: {exc}"
-            )
-            logger.warning(error_msg)
-            return False, error_msg, None
+            response = self._parse_worker_response(stdout)
+        except _MathWorkerFailure as failure:
+            return False, failure.args[0], None
         if not isinstance(response, dict) or not response.get("ok"):
-            detail = (
-                response.get("error")
-                if isinstance(response, dict)
-                else None
-            )
+            detail = response.get("error")
             error_msg = (
                 str(detail)
                 if detail
@@ -475,6 +445,65 @@ class SafePythonExecutor:
                 response.get("pid"),
             )
         return True, response.get("result"), response
+
+    def _spawn_math_worker(self):
+        """Spawn the confined math worker process, or None on failure."""
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, self._worker_path()],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                close_fds=True,
+            )
+        except OSError as exc:
+            error_msg = f"Execution error: math worker spawn failed: {exc}"
+            logger.warning(error_msg)
+            return None
+        self.last_worker_pid = proc.pid
+        return proc
+
+    def _collect_worker_output(self, proc, payload):
+        """Feed the payload and await stdout/stderr, killed on timeout."""
+        try:
+            return proc.communicate(payload, timeout=self.timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            try:
+                proc.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            error_msg = (
+                f"Execution timed out after {self.timeout} seconds"
+            )
+            logger.warning(error_msg)
+            raise _MathWorkerFailure(error_msg) from None
+
+    @staticmethod
+    def _check_worker_exit(proc, stderr):
+        """Return the exit-failure message, or None for a clean exit."""
+        if proc.returncode == 0:
+            return None
+        tail = stderr.decode("utf-8", "replace")[-500:]
+        error_msg = (
+            "Execution error: math worker exited with status "
+            f"{proc.returncode}: {tail}"
+        )
+        logger.warning(error_msg)
+        return error_msg
+
+    @staticmethod
+    def _parse_worker_response(stdout):
+        """Parse worker stdout JSON, raising _MathWorkerFailure when invalid."""
+        try:
+            return json.loads(stdout.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            error_msg = (
+                f"Execution error: math worker returned an "
+                f"invalid response: {exc}"
+            )
+            logger.warning(error_msg)
+            raise _MathWorkerFailure(error_msg) from None
 
     def execute(self, code: str) -> Tuple[bool, Any, str]:
         """Execute Python code in a confined worker and capture output.
