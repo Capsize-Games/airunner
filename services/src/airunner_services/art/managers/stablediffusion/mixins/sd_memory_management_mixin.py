@@ -30,7 +30,248 @@ from airunner_common.settings import (
 from airunner_services.art.runtime_memory import is_ampere_or_newer
 
 
-class SDMemoryManagementMixin:
+class TorchCompileMixin:
+    """Apply lazy torch.compile to the active UNet with eager fallback."""
+
+    def _apply_torch_compile(self, enabled: bool) -> bool:
+        """Configure lazy UNet compilation only after the opt-in preflight.
+
+        ``torch.compile`` creates a lazy wrapper; model compilation itself
+        occurs on the first forward pass and is intentionally not triggered
+        while loading a model.
+        """
+        if not enabled:
+            return self._disable_torch_compile()
+
+        if not self._torch_compile_preflight():
+            return False
+
+        compile_pipe = self._pipe
+        current_unet = compile_pipe.unet
+        original, compiled_unet = self._align_torch_compile_owner(compile_pipe)
+        if current_unet is original:
+            return self._compile_unet_with_fallback(
+                compile_pipe, original, compiled_unet
+            )
+        self.torch_compile_applied = True
+        self._set_torch_compile_status(
+            "configured; compilation starts on the first UNet forward pass"
+        )
+        return True
+
+    def _disable_torch_compile(self) -> bool:
+        """Restore the eager UNet and clear compile bookkeeping."""
+        owner_pipe = getattr(self, "_torch_compile_owner_pipe", None)
+        original = getattr(self, "_torch_compile_original_unet", None)
+        compiled = getattr(self, "_torch_compile_compiled_unet", None)
+        if (
+            owner_pipe is not None
+            and owner_pipe is self._pipe
+            and original is not None
+            and compiled is not None
+            and getattr(owner_pipe, "unet", None) is compiled
+        ):
+            owner_pipe.unet = original
+        self._torch_compile_original_unet = None
+        self._torch_compile_owner_pipe = None
+        self._torch_compile_compiled_unet = None
+        self.torch_compile_applied = False
+        self._set_torch_compile_status("disabled")
+        return True
+
+    def _torch_compile_preflight(self) -> bool:
+        """Release stale references and verify CUDA/Triton availability."""
+        self._release_stale_torch_compile_refs()
+        if not torch.cuda.is_available():
+            self.torch_compile_applied = False
+            self._set_torch_compile_status(
+                "unavailable: CUDA is not available"
+            )
+            return False
+
+        from airunner_services.art.triton_runtime import ensure_available
+
+        available, reason = ensure_available()
+        if not available:
+            self.torch_compile_applied = False
+            self._set_torch_compile_status(f"unavailable: {reason}")
+            self.logger.warning(
+                "torch.compile remains disabled; "
+                "install the reviewed Triton candidate and configure its NVIDIA "
+                "toolchain paths. "
+                f"{reason}"
+            )
+            return False
+        return True
+
+    def _release_stale_torch_compile_refs(self) -> None:
+        """Clear compile references owned by a no-longer-current pipeline."""
+        owner_pipe = getattr(self, "_torch_compile_owner_pipe", None)
+        compiled_unet = getattr(self, "_torch_compile_compiled_unet", None)
+        if owner_pipe is not None and (
+            owner_pipe is not self._pipe
+            or getattr(owner_pipe, "unet", None) is not compiled_unet
+        ):
+            # Release stale pipeline/module references before preflight can
+            # return early on an unavailable toolchain.
+            self._torch_compile_original_unet = None
+            self._torch_compile_owner_pipe = None
+            self._torch_compile_compiled_unet = None
+            self.torch_compile_applied = False
+
+    def _align_torch_compile_owner(self, compile_pipe):
+        """Align ownership bookkeeping with the installed UNet."""
+        current_unet = compile_pipe.unet
+        owner_pipe = getattr(self, "_torch_compile_owner_pipe", None)
+        original = getattr(self, "_torch_compile_original_unet", None)
+        compiled_unet = getattr(self, "_torch_compile_compiled_unet", None)
+        if owner_pipe is not compile_pipe or current_unet is not compiled_unet:
+            # A new pipeline (or a replacement UNet on the same pipeline) owns
+            # its own eager module. Never restore a previous pipeline's UNet
+            # over the component currently installed here.
+            original = current_unet
+            self._torch_compile_original_unet = original
+            self._torch_compile_owner_pipe = compile_pipe
+            self._torch_compile_compiled_unet = None
+            compiled_unet = None
+        return original, compiled_unet
+
+    def _compile_unet_with_fallback(
+        self, compile_pipe, original, compiled_unet
+    ) -> bool:
+        """Compile one UNet, falling back to eager on forward failures."""
+        try:
+            compiled_unet = torch.compile(original)
+            compiled_unet.forward = self._make_compile_forward_fallback(
+                compile_pipe, original, compiled_unet
+            )
+            compile_pipe.unet = compiled_unet
+            self._torch_compile_compiled_unet = compiled_unet
+        except Exception as exc:
+            return self._handle_compile_setup_failure(
+                exc, compile_pipe, original, compiled_unet
+            )
+        self.torch_compile_applied = True
+        self._set_torch_compile_status(
+            "configured; compilation starts on the first UNet forward pass"
+        )
+        return True
+
+    def _make_compile_forward_fallback(
+        self, compile_pipe, original, compiled_unet
+    ):
+        """Build the forward wrapper with eager fallback on backend failure."""
+        compiled_forward = compiled_unet.forward
+
+        def _forward_with_eager_fallback(*args, **kwargs):
+            try:
+                return compiled_forward(*args, **kwargs)
+            except Exception as exc:
+                if not self._is_compile_backend_failure(exc):
+                    raise
+                if (
+                    self._pipe is compile_pipe
+                    and compile_pipe.unet is compiled_unet
+                ):
+                    compile_pipe.unet = original
+                if (
+                    self._pipe is compile_pipe
+                    and self._torch_compile_owner_pipe is compile_pipe
+                    and compile_pipe.unet is original
+                ):
+                    self._torch_compile_original_unet = None
+                    self._torch_compile_owner_pipe = None
+                    self._torch_compile_compiled_unet = None
+                    self.torch_compile_applied = False
+                    self._memory_settings_flags[
+                        "torch_compile_applied"
+                    ] = None
+                    self._set_torch_compile_status(
+                        "compile failed on forward; eager UNet fallback is active"
+                    )
+                    self.logger.warning(
+                        "torch.compile failed during UNet execution; "
+                        "using the eager UNet for this and later calls: "
+                        f"{type(exc).__name__}"
+                    )
+                return original(*args, **kwargs)
+
+        return _forward_with_eager_fallback
+
+    def _handle_compile_setup_failure(
+        self, exc: Exception, compile_pipe, original, compiled_unet
+    ) -> bool:
+        """Mark eager fallback after a failed compile setup."""
+        if not self._is_compile_backend_failure(exc):
+            self._torch_compile_original_unet = None
+            self._torch_compile_owner_pipe = None
+            self._torch_compile_compiled_unet = None
+            self.torch_compile_applied = False
+            self._set_torch_compile_status(
+                "setup interrupted; eager UNet remains active"
+            )
+            raise
+        if (
+            self._pipe is compile_pipe
+            and compile_pipe.unet is compiled_unet
+        ):
+            compile_pipe.unet = original
+        self._torch_compile_original_unet = None
+        self._torch_compile_owner_pipe = None
+        self._torch_compile_compiled_unet = None
+        self.torch_compile_applied = False
+        self._set_torch_compile_status(
+            "unavailable: compiler setup failed"
+        )
+        self.logger.warning(
+            "torch.compile compiler setup failed; the eager UNet remains active: "
+            f"{type(exc).__name__}"
+        )
+        return False
+
+    def _set_torch_compile_status(self, status: str) -> None:
+        self.torch_compile_status = status
+        flags = getattr(self, "_memory_settings_flags", None)
+        if isinstance(flags, dict):
+            flags["torch_compile_status"] = status
+
+    @staticmethod
+    def _is_compile_backend_failure(exc: Exception) -> bool:
+        """Classify compiler failures without swallowing resource/model errors."""
+        pending: list[BaseException] = [exc]
+        seen: set[int] = set()
+        compiler_failure = False
+        while pending:
+            current = pending.pop()
+            identity = id(current)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            module = type(current).__module__
+            name = type(current).__name__
+            message = str(current).lower()
+            if (
+                "out of memory" in message
+                or "outofmemory" in message
+                or re.search(r"\boom\b", message) is not None
+                or name.lower() in {"outofmemoryerror", "cudaoutofmemoryerror"}
+                or name.lower() == "oom"
+            ):
+                return False
+            if (
+                module.startswith("torch._dynamo")
+                or module.startswith("torch._inductor")
+                or module.startswith("triton.compiler")
+            ) and name not in {"OutOfMemoryError", "CudaOutOfMemoryError"}:
+                compiler_failure = True
+            if current.__cause__ is not None:
+                pending.append(current.__cause__)
+            if current.__context__ is not None:
+                pending.append(current.__context__)
+        return compiler_failure
+
+
+class SDMemoryManagementMixin(TorchCompileMixin):
     """Mixin providing memory optimization for Stable Diffusion models."""
 
     def _make_memory_efficient(self):
@@ -143,195 +384,6 @@ class SDMemoryManagementMixin:
             apply_func(attr_val)
             self._memory_settings_flags[setting_name] = attr_val
 
-    def _apply_torch_compile(self, enabled: bool) -> bool:
-        """Configure lazy UNet compilation only after the opt-in preflight.
-
-        ``torch.compile`` creates a lazy wrapper; model compilation itself
-        occurs on the first forward pass and is intentionally not triggered
-        while loading a model.
-        """
-        if not enabled:
-            owner_pipe = getattr(self, "_torch_compile_owner_pipe", None)
-            original = getattr(self, "_torch_compile_original_unet", None)
-            compiled = getattr(self, "_torch_compile_compiled_unet", None)
-            if (
-                owner_pipe is not None
-                and owner_pipe is self._pipe
-                and original is not None
-                and compiled is not None
-                and getattr(owner_pipe, "unet", None) is compiled
-            ):
-                owner_pipe.unet = original
-            self._torch_compile_original_unet = None
-            self._torch_compile_owner_pipe = None
-            self._torch_compile_compiled_unet = None
-            self.torch_compile_applied = False
-            self._set_torch_compile_status("disabled")
-            return True
-
-        owner_pipe = getattr(self, "_torch_compile_owner_pipe", None)
-        compiled_unet = getattr(self, "_torch_compile_compiled_unet", None)
-        if owner_pipe is not None and (
-            owner_pipe is not self._pipe
-            or getattr(owner_pipe, "unet", None) is not compiled_unet
-        ):
-            # Release stale pipeline/module references before preflight can
-            # return early on an unavailable toolchain.
-            self._torch_compile_original_unet = None
-            self._torch_compile_owner_pipe = None
-            self._torch_compile_compiled_unet = None
-            self.torch_compile_applied = False
-
-        if not torch.cuda.is_available():
-            self.torch_compile_applied = False
-            self._set_torch_compile_status(
-                "unavailable: CUDA is not available"
-            )
-            return False
-
-        from airunner_services.art.triton_runtime import ensure_available
-
-        available, reason = ensure_available()
-        if not available:
-            self.torch_compile_applied = False
-            self._set_torch_compile_status(f"unavailable: {reason}")
-            self.logger.warning(
-                "torch.compile remains disabled; "
-                "install the reviewed Triton candidate and configure its NVIDIA "
-                "toolchain paths. "
-                f"{reason}"
-            )
-            return False
-
-        compile_pipe = self._pipe
-        current_unet = compile_pipe.unet
-        owner_pipe = getattr(self, "_torch_compile_owner_pipe", None)
-        original = getattr(self, "_torch_compile_original_unet", None)
-        compiled_unet = getattr(self, "_torch_compile_compiled_unet", None)
-        if owner_pipe is not compile_pipe or current_unet is not compiled_unet:
-            # A new pipeline (or a replacement UNet on the same pipeline) owns
-            # its own eager module. Never restore a previous pipeline's UNet
-            # over the component currently installed here.
-            original = current_unet
-            self._torch_compile_original_unet = original
-            self._torch_compile_owner_pipe = compile_pipe
-            self._torch_compile_compiled_unet = None
-            compiled_unet = None
-
-        if current_unet is original:
-            try:
-                compiled_unet = torch.compile(current_unet)
-                compiled_forward = compiled_unet.forward
-
-                def _forward_with_eager_fallback(*args, **kwargs):
-                    try:
-                        return compiled_forward(*args, **kwargs)
-                    except Exception as exc:
-                        if not self._is_compile_backend_failure(exc):
-                            raise
-                        if (
-                            self._pipe is compile_pipe
-                            and compile_pipe.unet is compiled_unet
-                        ):
-                            compile_pipe.unet = original
-                        if (
-                            self._pipe is compile_pipe
-                            and self._torch_compile_owner_pipe is compile_pipe
-                            and compile_pipe.unet is original
-                        ):
-                            self._torch_compile_original_unet = None
-                            self._torch_compile_owner_pipe = None
-                            self._torch_compile_compiled_unet = None
-                            self.torch_compile_applied = False
-                            self._memory_settings_flags[
-                                "torch_compile_applied"
-                            ] = None
-                            self._set_torch_compile_status(
-                                "compile failed on forward; eager UNet fallback is active"
-                            )
-                            self.logger.warning(
-                                "torch.compile failed during UNet execution; "
-                                "using the eager UNet for this and later calls: "
-                                f"{type(exc).__name__}"
-                            )
-                        return original(*args, **kwargs)
-
-                compiled_unet.forward = _forward_with_eager_fallback
-                compile_pipe.unet = compiled_unet
-                self._torch_compile_compiled_unet = compiled_unet
-            except Exception as exc:
-                if not self._is_compile_backend_failure(exc):
-                    self._torch_compile_original_unet = None
-                    self._torch_compile_owner_pipe = None
-                    self._torch_compile_compiled_unet = None
-                    self.torch_compile_applied = False
-                    self._set_torch_compile_status(
-                        "setup interrupted; eager UNet remains active"
-                    )
-                    raise
-                if (
-                    self._pipe is compile_pipe
-                    and compile_pipe.unet is compiled_unet
-                ):
-                    compile_pipe.unet = original
-                self._torch_compile_original_unet = None
-                self._torch_compile_owner_pipe = None
-                self._torch_compile_compiled_unet = None
-                self.torch_compile_applied = False
-                self._set_torch_compile_status(
-                    "unavailable: compiler setup failed"
-                )
-                self.logger.warning(
-                    "torch.compile compiler setup failed; the eager UNet remains active: "
-                    f"{type(exc).__name__}"
-                )
-                return False
-        self.torch_compile_applied = True
-        self._set_torch_compile_status(
-            "configured; compilation starts on the first UNet forward pass"
-        )
-        return True
-
-    def _set_torch_compile_status(self, status: str) -> None:
-        self.torch_compile_status = status
-        flags = getattr(self, "_memory_settings_flags", None)
-        if isinstance(flags, dict):
-            flags["torch_compile_status"] = status
-
-    @staticmethod
-    def _is_compile_backend_failure(exc: Exception) -> bool:
-        """Classify compiler failures without swallowing resource/model errors."""
-        pending: list[BaseException] = [exc]
-        seen: set[int] = set()
-        compiler_failure = False
-        while pending:
-            current = pending.pop()
-            identity = id(current)
-            if identity in seen:
-                continue
-            seen.add(identity)
-            module = type(current).__module__
-            name = type(current).__name__
-            message = str(current).lower()
-            if (
-                "out of memory" in message
-                or "outofmemory" in message
-                or re.search(r"\boom\b", message) is not None
-                or name.lower() in {"outofmemoryerror", "cudaoutofmemoryerror"}
-                or name.lower() == "oom"
-            ):
-                return False
-            if (
-                module.startswith("torch._dynamo")
-                or module.startswith("torch._inductor")
-                or module.startswith("triton.compiler")
-            ) and name not in {"OutOfMemoryError", "CudaOutOfMemoryError"}:
-                compiler_failure = True
-            if current.__cause__ is not None:
-                pending.append(current.__cause__)
-            if current.__context__ is not None:
-                pending.append(current.__context__)
-        return compiler_failure
 
     def _apply_last_channels(self, attr_val):
         """
