@@ -247,29 +247,10 @@ def _run(code: str, namespace: dict[str, Any], stdout: Any) -> None:
 
 def worker_main() -> int:
     """Read one JSON request, write one framed JSON response."""
-    try:
-        raw = sys.stdin.buffer.read()
-    except Exception as error:  # noqa: BLE001 - fail closed on bad stdin
-        sys.stdout.write(json.dumps({"ok": False, "error": str(error)}))
+    parsed = _parse_math_request()
+    if parsed is None:
         return 0
-    try:
-        if len(raw) > MAX_REQUEST_BYTES:
-            raise ValueError("request exceeds the byte cap")
-        request = json.loads(raw.decode("utf-8"))
-        history = request.get("history", [])
-        code = request.get("code", "")
-        timeout_ms = request.get("timeout_ms", 10000)
-        if not isinstance(history, list) or not all(
-            isinstance(item, str) for item in history
-        ):
-            raise ValueError("history must be a list of strings")
-        if not isinstance(code, str) or not code.strip():
-            raise ValueError("missing code")
-    except Exception as error:  # noqa: BLE001 - malformed request
-        sys.stdout.write(
-            json.dumps({"ok": False, "error": f"bad request: {error}"})
-        )
-        return 0
+    history, code, timeout_ms = parsed
     limits = _isolate(timeout_ms)
     confine = _load_confine()
     namespace = _create_base_namespace()
@@ -325,6 +306,34 @@ def worker_main() -> int:
         )
     )
     return 0
+
+
+def _parse_math_request() -> tuple | None:
+    """Read and validate one request, returning None on failure."""
+    try:
+        raw = sys.stdin.buffer.read()
+    except Exception as error:  # noqa: BLE001 - fail closed on bad stdin
+        sys.stdout.write(json.dumps({"ok": False, "error": str(error)}))
+        return None
+    try:
+        if len(raw) > MAX_REQUEST_BYTES:
+            raise ValueError("request exceeds the byte cap")
+        request = json.loads(raw.decode("utf-8"))
+        history = request.get("history", [])
+        code = request.get("code", "")
+        timeout_ms = request.get("timeout_ms", 10000)
+        if not isinstance(history, list) or not all(
+            isinstance(item, str) for item in history
+        ):
+            raise ValueError("history must be a list of strings")
+        if not isinstance(code, str) or not code.strip():
+            raise ValueError("missing code")
+    except Exception as error:  # noqa: BLE001 - malformed request
+        sys.stdout.write(
+            json.dumps({"ok": False, "error": f"bad request: {error}"})
+        )
+        return None
+    return history, code, timeout_ms
 
 
 if __name__ == "__main__":
