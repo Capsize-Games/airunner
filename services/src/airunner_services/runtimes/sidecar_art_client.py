@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import threading
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Optional, Protocol
 
 import requests
@@ -38,6 +38,16 @@ from airunner_services.runtimes.sidecar_art_launcher import (
 
 DEFAULT_PROVIDER = "local"
 ProgressCallback = Callable[[dict[str, Any]], None]
+
+
+@dataclass
+class _WaitJobState:
+    """Mutable per-wait bookkeeping for one sidecar job poll."""
+
+    cancellation_started: bool = False
+    terminal_unconfirmed_logged: bool = False
+    last_status: Optional[str] = None
+    last_progress: Optional[float] = None
 
 
 class ArtLauncherLike(Protocol):
@@ -602,110 +612,217 @@ class SidecarArtClient(RuntimeClient):
 		"""Poll the remote art job until it completes or fails."""
 		messages = load_message_types()
 		deadline = self._deadline()
-		cancellation_started = False
-		terminal_unconfirmed_logged = False
-		last_status: Optional[str] = None
-		last_progress: Optional[float] = None
+		state = _WaitJobState()
 		while True:
-			if self._closing.is_set():
-				logger.warning(
-					"Sidecar client is closing before physical job completion "
-					"was confirmed (job_id=%s)",
-					job_id,
-				)
-				return (
-					messages.EnvelopeStatus.FAILED,
-					{},
-					"Sidecar client closed before job termination was confirmed",
-				)
-			if not cancellation_started and time.monotonic() >= deadline:
-				logger.error(
-					"Art job exceeded its response deadline; waiting for the "
-					"sidecar to confirm physical termination (job_id=%s)",
-					job_id,
-				)
+			result = self._poll_wait_job(
+				job_id, messages, deadline, state, progress_callback
+			)
+			if result is not None:
+				return result
+
+	def _poll_wait_job(
+		self,
+		job_id: str,
+		messages: Any,
+		deadline: float,
+		state: _WaitJobState,
+		progress_callback: Optional[ProgressCallback],
+	) -> Optional[tuple[Any, dict[str, Any], Optional[str]]]:
+		"""Run one poll iteration; None continues polling, a tuple ends."""
+		begin = self._begin_wait_poll(job_id, messages, deadline, state)
+		if begin is not None:
+			return begin
+		response, outcome = self._fetch_wait_status(job_id, messages, state)
+		if outcome is not None:
+			return outcome
+		if response is None:
+			return None
+		parsed = self._parse_wait_status(response, job_id, state)
+		if parsed is None:
+			return None
+		status, progress = parsed
+		terminal, finished = self._observe_wait_progress(
+			response, status, progress, state, progress_callback
+		)
+		outcome = self._terminal_wait_result(
+			job_id, messages, response, terminal, finished, status, state
+		)
+		if outcome is not None:
+			return outcome
+		time.sleep(self._settings.status_poll_interval_seconds)
+		return None
+
+	def _begin_wait_poll(
+		self,
+		job_id: str,
+		messages: Any,
+		deadline: float,
+		state: _WaitJobState,
+	) -> Optional[tuple[Any, dict[str, Any], Optional[str]]]:
+		"""Check closing/deadline; a tuple ends the wait immediately."""
+		if self._closing.is_set():
+			logger.warning(
+				"Sidecar client is closing before physical job completion "
+				"was confirmed (job_id=%s)",
+				job_id,
+			)
+			return (
+				messages.EnvelopeStatus.FAILED,
+				{},
+				"Sidecar client closed before job termination was confirmed",
+			)
+		if not state.cancellation_started and time.monotonic() >= deadline:
+			logger.error(
+				"Art job exceeded its response deadline; waiting for the "
+				"sidecar to confirm physical termination (job_id=%s)",
+				job_id,
+			)
+			self._best_effort_cancel(job_id)
+			state.cancellation_started = True
+		return None
+
+	def _fetch_wait_status(
+		self, job_id: str, messages: Any, state: _WaitJobState
+	) -> tuple[Any, Optional[tuple[Any, dict[str, Any], Optional[str]]]]:
+		"""Fetch one status; return (response, terminal) — one non-None."""
+		try:
+			response = self._request("GET", f"/status/{job_id}")
+		except Exception as exc:
+			outcome = self._handle_wait_request_error(
+				job_id, messages, state, exc
+			)
+			if outcome is not None:
+				return None, outcome
+			time.sleep(self._settings.status_poll_interval_seconds)
+			return None, None
+		return response, None
+
+	def _parse_wait_status(
+		self, response: Any, job_id: str, state: _WaitJobState
+	) -> Optional[tuple[str, float]]:
+		"""Return (status, progress) or None after a malformed payload."""
+		try:
+			status = str(response.get("status", "")).lower()
+			progress = float(response.get("progress") or 0.0)
+		except (AttributeError, TypeError, ValueError) as exc:
+			if not state.cancellation_started:
 				self._best_effort_cancel(job_id)
-				cancellation_started = True
+				state.cancellation_started = True
+			logger.warning(
+				"Malformed sidecar execution status; retaining capacity "
+				"until physical completion is confirmed (type=%s)",
+				type(exc).__name__,
+			)
+			time.sleep(self._settings.status_poll_interval_seconds)
+			return None
+		return status, progress
+
+	def _observe_wait_progress(
+		self,
+		response: Any,
+		status: str,
+		progress: float,
+		state: _WaitJobState,
+		progress_callback: Optional[ProgressCallback],
+	) -> tuple[bool, bool]:
+		"""Observe one status and return its (terminal, finished) pair."""
+		terminal = status in {"completed", "failed", "cancelled", "canceled"}
+		finished = response.get("execution_finished") is True
+		if not terminal or finished:
+			self._observe_job_status(status, progress)
+		self._forward_wait_progress(
+			response, status, progress, state, progress_callback
+		)
+		return terminal, finished
+
+	def _handle_wait_request_error(
+		self,
+		job_id: str,
+		messages: Any,
+		state: _WaitJobState,
+		exc: Exception,
+	) -> Optional[tuple[Any, dict[str, Any], Optional[str]]]:
+		"""Handle one status-request failure; a tuple ends the wait."""
+		if self._closing.is_set():
+			return (
+				messages.EnvelopeStatus.FAILED,
+				{},
+				"Sidecar client closed before job termination was confirmed",
+			)
+		if not state.cancellation_started:
+			logger.error(
+				"Unable to observe sidecar job; requesting cancellation "
+				"and retaining parent capacity (job_id=%s)",
+				job_id,
+			)
+			self._best_effort_cancel(job_id)
+			state.cancellation_started = True
+		else:
+			logger.warning(
+				"Sidecar execution status remains unavailable "
+				"(error_type=%s)",
+				type(exc).__name__,
+			)
+		return None
+
+	def _forward_wait_progress(
+		self,
+		response: Any,
+		status: str,
+		progress: float,
+		state: _WaitJobState,
+		progress_callback: Optional[ProgressCallback],
+	) -> None:
+		"""Forward one changed status/progress pair to the callback."""
+		if progress_callback is not None and (
+			status != state.last_status or progress != state.last_progress
+		):
 			try:
-				response = self._request("GET", f"/status/{job_id}")
+				progress_callback(response)
 			except Exception as exc:
-				if self._closing.is_set():
-					return (
-						messages.EnvelopeStatus.FAILED,
-						{},
-						"Sidecar client closed before job termination was confirmed",
-					)
-				if not cancellation_started:
-					logger.error(
-						"Unable to observe sidecar job; requesting cancellation "
-						"and retaining parent capacity (job_id=%s)",
-						job_id,
-					)
-					self._best_effort_cancel(job_id)
-					cancellation_started = True
-				else:
-					logger.warning(
-						"Sidecar execution status remains unavailable "
-						"(error_type=%s)",
-						type(exc).__name__,
-					)
-				time.sleep(self._settings.status_poll_interval_seconds)
-				continue
-			try:
-				status = str(response.get("status", "")).lower()
-				progress = float(response.get("progress") or 0.0)
-			except (AttributeError, TypeError, ValueError) as exc:
-				if not cancellation_started:
-					self._best_effort_cancel(job_id)
-					cancellation_started = True
 				logger.warning(
-					"Malformed sidecar execution status; retaining capacity "
-					"until physical completion is confirmed (type=%s)",
+					"Sidecar art progress callback failed (type=%s)",
 					type(exc).__name__,
 				)
-				time.sleep(self._settings.status_poll_interval_seconds)
-				continue
-			terminal = status in {"completed", "failed", "cancelled", "canceled"}
-			finished = response.get("execution_finished") is True
-			if not terminal or finished:
-				self._observe_job_status(status, progress)
-			if progress_callback is not None and (
-				status != last_status or progress != last_progress
-			):
-				try:
-					progress_callback(response)
-				except Exception as exc:
-					logger.warning(
-						"Sidecar art progress callback failed (type=%s)",
-						type(exc).__name__,
-					)
-				last_status = status
-				last_progress = progress
-			if terminal and finished and cancellation_started:
-				return (
-					messages.EnvelopeStatus.FAILED,
-					{},
-					"Timed out waiting for art response",
-				)
-			if terminal and finished and status == "completed":
-				return (
-					messages.EnvelopeStatus.SUCCEEDED,
-					self._result_payload(job_id),
-					None,
-				)
-			if terminal and finished and status == "failed":
-				message = response.get("error") or "Art generation failed"
-				return messages.EnvelopeStatus.FAILED, {}, str(message)
-			if terminal and finished:
-				return messages.EnvelopeStatus.CANCELLED, {}, None
-			if terminal and not finished and not terminal_unconfirmed_logged:
-				logger.warning(
-					"Sidecar reports terminal status without physical "
-					"completion (job_id=%s)",
-					job_id,
-				)
-				terminal_unconfirmed_logged = True
-			time.sleep(self._settings.status_poll_interval_seconds)
+			state.last_status = status
+			state.last_progress = progress
+
+	def _terminal_wait_result(
+		self,
+		job_id: str,
+		messages: Any,
+		response: Any,
+		terminal: bool,
+		finished: bool,
+		status: str,
+		state: _WaitJobState,
+	) -> Optional[tuple[Any, dict[str, Any], Optional[str]]]:
+		"""Return the terminal result for one poll, or None to continue."""
+		if terminal and finished and state.cancellation_started:
+			return (
+				messages.EnvelopeStatus.FAILED,
+				{},
+				"Timed out waiting for art response",
+			)
+		if terminal and finished and status == "completed":
+			return (
+				messages.EnvelopeStatus.SUCCEEDED,
+				self._result_payload(job_id),
+				None,
+			)
+		if terminal and finished and status == "failed":
+			message = response.get("error") or "Art generation failed"
+			return messages.EnvelopeStatus.FAILED, {}, str(message)
+		if terminal and finished:
+			return messages.EnvelopeStatus.CANCELLED, {}, None
+		if terminal and not finished and not state.terminal_unconfirmed_logged:
+			logger.warning(
+				"Sidecar reports terminal status without physical "
+				"completion (job_id=%s)",
+				job_id,
+			)
+			state.terminal_unconfirmed_logged = True
+		return None
 
 	def _require_execution_finished_status(self) -> None:
 		"""Reject sidecars that cannot confirm physical job termination."""
