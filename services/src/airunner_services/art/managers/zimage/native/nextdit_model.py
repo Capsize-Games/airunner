@@ -268,6 +268,16 @@ class NextDiT(NextDiTTokenMixin, nn.Module):
             dtype,
         )
 
+        self._init_final_norm(dim, norm_eps, z_image_modulation, patch_size, device, dtype)
+
+        self._init_padding_tokens(dim, device, dtype)
+        self._init_rope(axes_dims, axes_lens, rope_theta, dim, n_heads)
+
+    def _init_final_norm(
+        self, dim: int, norm_eps: float, z_image_modulation: bool,
+        patch_size: int, device, dtype,
+    ) -> None:
+        """Build the final normalization and output layer."""
         self.norm_final = RMSNorm(
             dim, eps=norm_eps, elementwise_affine=True, device=device, dtype=dtype
         )
@@ -279,9 +289,6 @@ class NextDiT(NextDiTTokenMixin, nn.Module):
             device=device,
             dtype=dtype,
         )
-
-        self._init_padding_tokens(dim, device, dtype)
-        self._init_rope(axes_dims, axes_lens, rope_theta, dim, n_heads)
 
     def _set_core_hparams(
         self,
