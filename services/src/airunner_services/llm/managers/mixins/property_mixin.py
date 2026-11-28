@@ -188,7 +188,31 @@ class PropertyMixin:
             ValueError: If no model path is configured in settings or if
                        embedding model path is incorrectly used as main LLM
         """
-        model_path = None
+        model_path = self._resolve_requested_model_path()
+        model_path = self._normalize_model_path(model_path)
+        model_path = self._expand_model_artifact_path(model_path)
+        model_path = self._recover_stale_model_path(model_path)
+
+        # Validate that the embedding model path is not used as main LLM
+        if "intfloat/e5-large" in model_path or "/embedding/" in model_path:
+            raise ValueError(
+                f"Invalid model path: '{model_path}' appears to be an embedding model. "
+                "Please configure a proper chat LLM model in LLM settings."
+            )
+
+        # Validate that SD/art model paths are not used as main LLM
+        recovered = self._validate_art_model_path(model_path)
+        if recovered is not None:
+            return recovered
+
+        # Validate that TTS model paths are not used as main LLM
+        recovered = self._validate_tts_model_path(model_path)
+        if recovered is not None:
+            return recovered
+        return model_path
+
+    def _resolve_requested_model_path(self):
+        """Resolve the raw model path from the request or stored settings."""
         if self.llm_request is not None and self.llm_request.model:
             # Request-level override:
             # - If the request provides a bare model name (e.g. "Qwen3.5-9B"),
@@ -203,33 +227,33 @@ class PropertyMixin:
                 requested,
             )
             if resolved_model_id:
-                model_path = LLMProviderConfig.get_expected_local_artifact_path(
+                return LLMProviderConfig.get_expected_local_artifact_path(
                     self.path_settings.base_path,
                     "local",
                     model_id=resolved_model_id,
                 )
-            elif (
+            if (
                 "/" in requested
                 or "\\" in requested
                 or requested.lower().endswith(".gguf")
             ):
-                model_path = requested
-            else:
-                model_path = os.path.join(
-                    self.path_settings.base_path,
-                    "text/models/llm/causallm",
-                    requested,
-                )
-        else:
-            model_path = self.llm_generator_settings.model_path
+                return requested
+            return os.path.join(
+                self.path_settings.base_path,
+                "text/models/llm/causallm",
+                requested,
+            )
+        return self.llm_generator_settings.model_path
 
+    def _normalize_model_path(self, model_path):
+        """Apply the default fallback, expansion, and container rewrite."""
         # Handle empty/None model_path by falling back to default
         # Empty string check is important for existing DB records
         if not model_path or (isinstance(model_path, str) and model_path.strip() == ""):
             from airunner_common.settings import AIRUNNER_DEFAULT_LLM_HF_PATH
             model_path = AIRUNNER_DEFAULT_LLM_HF_PATH
             self.logger.info("No model path configured, using default LLM model")
-            
+
         if not model_path:
             raise ValueError(
                 "No model path configured. Please select a model in LLM settings."
@@ -248,7 +272,10 @@ class PropertyMixin:
                     model_path = os.path.join(self.path_settings.base_path, suffix)
         except Exception:
             pass
+        return model_path
 
+    def _expand_model_artifact_path(self, model_path):
+        """Expand bare model names/ids into their artifact paths."""
         resolved_model_id = LLMProviderConfig.resolve_model_id(
             "local",
             model_path,
@@ -259,7 +286,7 @@ class PropertyMixin:
                 "local",
                 model_id=resolved_model_id,
             )
-        
+
         # If model_path doesn't contain a path separator, it's just a model name
         # Construct the full path
         if "/" not in model_path and "\\" not in model_path:
@@ -275,7 +302,10 @@ class PropertyMixin:
                     "text/models/llm/causallm",
                     model_path,
                 )
+        return model_path
 
+    def _recover_stale_model_path(self, model_path):
+        """Rewrite a stale stored path to its expected GGUF artifact."""
         saved_model_id = getattr(self.llm_generator_settings, "model_id", None)
         if saved_model_id and saved_model_id != "custom":
             expected_artifact_path = LLMProviderConfig.get_expected_local_artifact_path(
@@ -296,22 +326,17 @@ class PropertyMixin:
                     recovered_path,
                 )
                 self.llm_generator_settings.model_path = recovered_path
-                model_path = recovered_path
+                return recovered_path
+        return model_path
 
-        # Validate that the embedding model path is not used as main LLM
-        if "intfloat/e5-large" in model_path or "/embedding/" in model_path:
-            raise ValueError(
-                f"Invalid model path: '{model_path}' appears to be an embedding model. "
-                "Please configure a proper chat LLM model in LLM settings."
-            )
-
-        # Validate that SD/art model paths are not used as main LLM
+    def _validate_art_model_path(self, model_path):
+        """Recover an SD/art path from model_id, or raise; None if valid."""
         if "/art/models/" in model_path or "/txt2img" in model_path or "/inpaint" in model_path:
             self.logger.error(
                 f"Invalid model path detected: '{model_path}' appears to be an SD/art model. "
                 "Attempting to recover from model_id..."
             )
-            
+
             # Try to recover using saved model_id
             saved_model_id = getattr(self.llm_generator_settings, "model_id", None)
             if saved_model_id and saved_model_id != "custom":
@@ -326,21 +351,23 @@ class PropertyMixin:
                     # Save the corrected path
                     self.llm_generator_settings.model_path = recovered_path
                     return recovered_path
-            
+
             # No recovery possible - clear and raise
             self.llm_generator_settings.model_path = ""
             raise ValueError(
                 "LLM model path was corrupted (contained SD/art model path). "
                 "Please select an LLM model from the dropdown."
             )
+        return None
 
-        # Validate that TTS model paths are not used as main LLM
+    def _validate_tts_model_path(self, model_path):
+        """Recover a TTS path from model_id, or raise; None if valid."""
         if "/tts/" in model_path or "/openvoice" in model_path:
             self.logger.error(
                 f"Invalid model path detected: '{model_path}' appears to be a TTS model. "
                 "Attempting to recover from model_id..."
             )
-            
+
             # Try to recover using saved model_id
             saved_model_id = getattr(self.llm_generator_settings, "model_id", None)
             if saved_model_id and saved_model_id != "custom":
@@ -355,12 +382,11 @@ class PropertyMixin:
                     # Save the corrected path
                     self.llm_generator_settings.model_path = recovered_path
                     return recovered_path
-            
+
             # No recovery possible - clear and raise
             self.llm_generator_settings.model_path = ""
             raise ValueError(
                 "LLM model path was corrupted (contained TTS path). "
                 "Please select an LLM model from the dropdown."
             )
-
-        return model_path
+        return None
