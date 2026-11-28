@@ -122,7 +122,371 @@ def retrieve_timesteps(
     return timesteps, num_inference_steps
 
 
-class ZImagePipeline(DiffusionPipeline, FromSingleFileMixin):
+class ZImageCallMixin:
+    """Shared call-phase helpers for Z-Image pipeline variants."""
+
+    def _validate_call_inputs(
+        self, prompt, height, width, callback_on_step_end_tensor_inputs,
+        prompt_embeds, max_sequence_length,
+    ) -> None:
+        """Run the in-pipeline input gate and parameter checks."""
+        # 0. Input gate (in-pipeline choke point): a direct in-process
+        # pipeline call cannot bypass the mandatory hash check. Raises
+        # with only the generic message before any encoding or
+        # inference. Embeddings-only calls carry no text to match;
+        # text-bearing flows are gated with request text above this.
+        enforce_prompt_text(prompt)
+
+        # 1. Check inputs. Raise error if not correct
+        self.check_inputs(
+            prompt,
+            height,
+            width,
+            callback_on_step_end_tensor_inputs=callback_on_step_end_tensor_inputs,
+            prompt_embeds=prompt_embeds,
+            max_sequence_length=max_sequence_length,
+        )
+
+    def _finalize_call_output(
+        self, latents, output_type, return_dict
+    ):
+        """Decode latents and return the pipeline output."""
+        if output_type == "latent":
+            if not return_dict:
+                return (latents,)
+            return ZImagePipelineOutput(images=latents)
+
+        # 8. Decode latents
+        images = self._decode_call_latents(latents, output_type)
+
+        # Offload all models
+        self.maybe_free_model_hooks()
+
+        if not return_dict:
+            return (images,)
+
+        return ZImagePipelineOutput(images=images)
+
+    def _prepare_call_context(
+        self, prompt, prompt_embeds, num_images_per_prompt, height, width,
+        generator, latents, num_inference_steps, sigmas, guidance_scale,
+        max_sequence_length,
+    ):
+        """Build the batch, latents, timesteps, and CFG context."""
+        batch_size, device = self._call_parameters(prompt, prompt_embeds)
+        prompt_embeds = self._encode_call_prompt(
+            prompt, num_images_per_prompt, device, prompt_embeds,
+            max_sequence_length,
+        )
+        latents, actual_batch_size = self._prepare_call_latents(
+            batch_size, num_images_per_prompt, height, width, device,
+            generator, latents,
+        )
+        (
+            timesteps,
+            num_inference_steps,
+            num_warmup_steps,
+        ) = self._prepare_call_timesteps(
+            latents, num_inference_steps, device, sigmas
+        )
+        uncond_prompt_embeds = self._prepare_call_cfg(
+            guidance_scale, batch_size, num_images_per_prompt, device,
+            max_sequence_length,
+        )
+        return (
+            batch_size,
+            device,
+            prompt_embeds,
+            latents,
+            actual_batch_size,
+            timesteps,
+            num_inference_steps,
+            num_warmup_steps,
+            uncond_prompt_embeds,
+        )
+
+    def _call_parameters(self, prompt, prompt_embeds):
+        """Return (batch_size, device) for one call."""
+        if prompt is not None:
+            if isinstance(prompt, str):
+                batch_size = 1
+            else:
+                batch_size = len(prompt)
+        else:
+            batch_size = prompt_embeds.shape[0]
+        return batch_size, self._execution_device
+
+    def _encode_call_prompt(
+        self, prompt, num_images_per_prompt, device, prompt_embeds,
+        max_sequence_length,
+    ):
+        """Encode the call prompt into prompt embeddings."""
+        return self.encode_prompt(
+            prompt=prompt,
+            num_images_per_prompt=num_images_per_prompt,
+            device=device,
+            prompt_embeds=prompt_embeds,
+            max_sequence_length=max_sequence_length,
+        )
+
+    def _prepare_call_latents(
+        self, batch_size, num_images_per_prompt, height, width, device,
+        generator, latents,
+    ):
+        """Prepare the initial latent tensor for one call."""
+        num_channels_latents = self.transformer.config.in_channels
+        latents = self.prepare_latents(
+            batch_size * num_images_per_prompt,
+            num_channels_latents,
+            height,
+            width,
+            torch.float32,  # Latents should be float32 for quality
+            device,
+            generator,
+            latents,
+        )
+        return latents, batch_size * num_images_per_prompt
+
+    def _prepare_call_timesteps(
+        self, latents, num_inference_steps, device, sigmas
+    ):
+        """Compute mu, timesteps, warmup, and the scheduler sigmas."""
+        image_seq_len = (latents.shape[2] // 2) * (latents.shape[3] // 2)
+        mu = calculate_shift(
+            image_seq_len,
+            self.scheduler.config.get("base_image_seq_len", 256),
+            self.scheduler.config.get("max_image_seq_len", 4096),
+            self.scheduler.config.get("base_shift", 0.5),
+            self.scheduler.config.get("max_shift", 1.15),
+        )
+        self.scheduler.sigma_min = 0.0
+        timesteps, num_inference_steps = retrieve_timesteps(
+            self.scheduler,
+            num_inference_steps,
+            device,
+            sigmas=sigmas,
+            mu=mu,
+        )
+        num_warmup_steps = max(len(timesteps) - num_inference_steps * self.scheduler.order, 0)
+        self._num_timesteps = len(timesteps)
+
+        # Debug: capture scheduler timesteps/sigmas to verify sampler behavior
+        try:
+            getattr(self.scheduler, "sigmas", None)
+        except Exception as e:
+            logger.warning("Could not retrieve sigmas from scheduler: %s", e)
+        return timesteps, num_inference_steps, num_warmup_steps
+
+    def _prepare_call_cfg(
+        self, guidance_scale, batch_size, num_images_per_prompt, device,
+        max_sequence_length,
+    ):
+        """Encode unconditional embeddings when CFG is enabled."""
+        if guidance_scale > 1.0:
+            return self.encode_prompt(
+                prompt=[""] * batch_size,
+                num_images_per_prompt=num_images_per_prompt,
+                device=device,
+                max_sequence_length=max_sequence_length,
+            )
+        return None
+
+    def _run_call_denoising(
+        self, latents, prompt_embeds, uncond_prompt_embeds, timesteps,
+        num_inference_steps, guidance_scale, callback_on_step_end,
+        callback_on_step_end_tensor_inputs, num_warmup_steps,
+        actual_batch_size,
+    ):
+        """Run the denoise steps; return (latents, prompt_embeds, uncond)."""
+        with self.progress_bar(total=num_inference_steps) as progress_bar:
+            for i, t in enumerate(timesteps):
+                if self.interrupt:
+                    continue
+                (
+                    latents,
+                    prompt_embeds,
+                    uncond_prompt_embeds,
+                ) = self._advance_call_step(
+                    latents,
+                    prompt_embeds,
+                    uncond_prompt_embeds,
+                    t,
+                    i,
+                    guidance_scale,
+                    actual_batch_size,
+                )
+                (
+                    latents,
+                    prompt_embeds,
+                    uncond_prompt_embeds,
+                ) = self._advance_call_callback(
+                    callback_on_step_end,
+                    callback_on_step_end_tensor_inputs,
+                    i,
+                    t,
+                    latents,
+                    prompt_embeds,
+                    uncond_prompt_embeds,
+                    timesteps,
+                    num_warmup_steps,
+                    progress_bar,
+                )
+        return latents, prompt_embeds, uncond_prompt_embeds
+
+    def _advance_call_step(
+        self, latents, prompt_embeds, uncond_prompt_embeds, t,
+        i, guidance_scale, actual_batch_size,
+    ):
+        """Run one denoise step; return updated (latents, embeds, uncond)."""
+        # Broadcast to batch dimension in a way that's compatible with ONNX/Core ML
+        timestep = t.expand(latents.shape[0])
+        timestep = (1000 - timestep) / 1000
+
+        # Run CFG if guidance_scale > 1.0
+        apply_cfg = guidance_scale > 1.0
+        if apply_cfg:
+            latents_typed = latents.to(self.transformer.dtype)
+            latent_model_input = latents_typed.repeat(2, 1, 1, 1)
+            prompt_embeds_model_input = prompt_embeds + uncond_prompt_embeds
+            timestep_model_input = timestep.repeat(2)
+        else:
+            latent_model_input = latents.to(self.transformer.dtype)
+            prompt_embeds_model_input = prompt_embeds
+            timestep_model_input = timestep
+
+        # Add temporal dimension for transformer (5D input)
+        latent_model_input = latent_model_input.unsqueeze(2)
+        latent_model_input_list = list(latent_model_input.unbind(dim=0))
+
+        # Transformer forward pass
+        model_out_list = self.transformer(
+            latent_model_input_list,
+            timestep_model_input,
+            prompt_embeds_model_input,
+        )[0]
+
+        noise_pred = self._combine_call_noise(
+            model_out_list, apply_cfg, guidance_scale, actual_batch_size
+        )
+        return self._step_call_scheduler(
+            latents, prompt_embeds, uncond_prompt_embeds, noise_pred, t
+        )
+
+    def _combine_call_noise(
+        self, model_out_list, apply_cfg, guidance_scale, actual_batch_size
+    ):
+        """Combine model outputs with or without classifier-free guidance."""
+        if apply_cfg:
+            # Perform CFG
+            pos_out = model_out_list[:actual_batch_size]
+            neg_out = model_out_list[actual_batch_size:]
+            noise_pred = []
+            for j in range(actual_batch_size):
+                pos = pos_out[j].float()
+                neg = neg_out[j].float()
+                pred = pos + guidance_scale * (pos - neg)
+                noise_pred.append(pred)
+            noise_pred = torch.stack(noise_pred, dim=0)
+        else:
+            noise_pred = torch.stack([out.float() for out in model_out_list], dim=0)
+
+        # Remove temporal dimension from output
+        noise_pred = noise_pred.squeeze(2)
+        noise_pred = -noise_pred
+        return noise_pred
+
+    def _step_call_scheduler(
+        self, latents, prompt_embeds, uncond_prompt_embeds, noise_pred, t
+    ):
+        """Advance the scheduler; embeds pass through unchanged."""
+        # Compute the previous noisy sample x_t -> x_t-1
+        latents = self.scheduler.step(noise_pred.to(torch.float32), t, latents, return_dict=False)[0]
+        assert latents.dtype == torch.float32
+        return latents, prompt_embeds, uncond_prompt_embeds
+
+    def _advance_call_callback(
+        self, callback_on_step_end, callback_on_step_end_tensor_inputs,
+        i, t, latents, prompt_embeds, uncond_prompt_embeds, timesteps,
+        num_warmup_steps, progress_bar,
+    ):
+        """Invoke the step callback and progress bar for one step.
+
+        Returns (latents, prompt_embeds, uncond_prompt_embeds) with any
+        callback replacements applied.
+        """
+        apply_cfg = self._guidance_scale > 1.0
+        if callback_on_step_end is not None:
+            callback_kwargs = {}
+            for k in callback_on_step_end_tensor_inputs:
+                if k == "latents":
+                    callback_kwargs[k] = latents
+                elif k == "prompt_embeds":
+                    callback_kwargs[k] = prompt_embeds
+                elif k == "negative_prompt_embeds":
+                    callback_kwargs[k] = uncond_prompt_embeds
+                elif k == "t":
+                    callback_kwargs[k] = t
+                else:
+                    raise KeyError(k)
+            callback_outputs = callback_on_step_end(self, i, t, callback_kwargs)
+            latents = callback_outputs.pop("latents", latents)
+            prompt_embeds = callback_outputs.pop("prompt_embeds", prompt_embeds)
+            if apply_cfg:
+                uncond_prompt_embeds = callback_outputs.pop("negative_prompt_embeds", uncond_prompt_embeds)
+
+        # Call the progress update, if provided
+        if i == len(timesteps) - 1 or ((i + 1) > num_warmup_steps and (i + 1) % self.scheduler.order == 0):
+            progress_bar.update()
+        return latents, prompt_embeds, uncond_prompt_embeds
+
+
+class ZImageDecodeMixin:
+    """Decode latents to images with VRAM-aware transformer offload."""
+
+    def _decode_call_latents(self, latents, output_type):
+        """Decode latents to images with VRAM-aware transformer offload."""
+        # For VRAM-constrained systems, we need to make room for VAE decode
+        # which can require ~1-2GB depending on image size.
+        # Strategy: offload transformer to CPU to free GPU memory for VAE
+        import gc
+
+        # Check available VRAM before decode
+        _vram_tight = False
+        if torch.cuda.is_available():
+            free_memory = torch.cuda.get_device_properties(0).total_memory - torch.cuda.memory_allocated(0)
+            _vram_tight = free_memory < 2 * 1024**3  # Less than 2GB free
+
+        # If VRAM is tight, offload transformer to CPU temporarily
+        _transformer_was_on_gpu = False
+        if _vram_tight and hasattr(self, 'transformer') and self.transformer is not None:
+            try:
+                # Check if transformer is on GPU
+                if hasattr(self.transformer, 'device') and str(self.transformer.device).startswith('cuda'):
+                    _transformer_was_on_gpu = True
+                    self.transformer.to('cpu')
+                    gc.collect()
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass  # If offload fails, continue anyway
+
+        # Clear GPU memory caches
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            torch.cuda.synchronize()
+
+        latents = latents.to(self.vae.dtype)
+        latents = (latents / self.vae.config.scaling_factor) + self.vae.config.shift_factor
+        image = self.vae.decode(latents, return_dict=False)[0]
+        return self.image_processor.postprocess(image, output_type=output_type)
+
+
+class ZImagePipeline(
+    ZImageCallMixin,
+    ZImageDecodeMixin,
+    DiffusionPipeline,
+    FromSingleFileMixin,
+):
     r"""
     The Z-Image pipeline for text-to-image generation.
 
@@ -421,211 +785,50 @@ class ZImagePipeline(DiffusionPipeline, FromSingleFileMixin):
             tuple, the first element is a list with the generated images.
         """
 
-        # 0. Input gate (in-pipeline choke point): a direct in-process
-        # pipeline call cannot bypass the mandatory hash check. Raises
-        # with only the generic message before any encoding or
-        # inference. Embeddings-only calls carry no text to match;
-        # text-bearing flows are gated with request text above this.
-        enforce_prompt_text(prompt)
-
-        # 1. Check inputs. Raise error if not correct
-        self.check_inputs(
+        # 0-1. Input gate and parameter checks.
+        self._validate_call_inputs(
             prompt,
             height,
             width,
-            callback_on_step_end_tensor_inputs=callback_on_step_end_tensor_inputs,
-            prompt_embeds=prompt_embeds,
-            max_sequence_length=max_sequence_length,
+            callback_on_step_end_tensor_inputs,
+            prompt_embeds,
+            max_sequence_length,
         )
-
         self._guidance_scale = guidance_scale
         self._interrupt = False
 
-        # 2. Define call parameters
-        if prompt is not None:
-            if isinstance(prompt, str):
-                batch_size = 1
-            else:
-                batch_size = len(prompt)
-        else:
-            batch_size = prompt_embeds.shape[0]
-
-        device = self._execution_device
-
-        # 3. Encode prompt
-        prompt_embeds = self.encode_prompt(
-            prompt=prompt,
-            num_images_per_prompt=num_images_per_prompt,
-            device=device,
-            prompt_embeds=prompt_embeds,
-            max_sequence_length=max_sequence_length,
-        )
-
-        # 4. Prepare latents
-        num_channels_latents = self.transformer.config.in_channels
-        latents = self.prepare_latents(
-            batch_size * num_images_per_prompt,
-            num_channels_latents,
-            height,
-            width,
-            torch.float32,  # Latents should be float32 for quality
+        # 2-6. Parameters, prompt, latents, timesteps, and CFG context.
+        (
+            batch_size,
             device,
-            generator,
+            prompt_embeds,
             latents,
-        )
-        actual_batch_size = batch_size * num_images_per_prompt
-
-        # 5. Prepare timesteps
-        image_seq_len = (latents.shape[2] // 2) * (latents.shape[3] // 2)
-        mu = calculate_shift(
-            image_seq_len,
-            self.scheduler.config.get("base_image_seq_len", 256),
-            self.scheduler.config.get("max_image_seq_len", 4096),
-            self.scheduler.config.get("base_shift", 0.5),
-            self.scheduler.config.get("max_shift", 1.15),
-        )
-        self.scheduler.sigma_min = 0.0
-        timesteps, num_inference_steps = retrieve_timesteps(
-            self.scheduler,
+            actual_batch_size,
+            timesteps,
             num_inference_steps,
-            device,
-            sigmas=sigmas,
-            mu=mu,
+            num_warmup_steps,
+            uncond_prompt_embeds,
+        ) = self._prepare_call_context(
+            prompt, prompt_embeds, num_images_per_prompt, height, width,
+            generator, latents, num_inference_steps, sigmas,
+            guidance_scale, max_sequence_length,
         )
-        num_warmup_steps = max(len(timesteps) - num_inference_steps * self.scheduler.order, 0)
-        self._num_timesteps = len(timesteps)
-
-        # Debug: capture scheduler timesteps/sigmas to verify sampler behavior
-        try:
-            sigmas_list = getattr(self.scheduler, "sigmas", None)
-        except Exception as e:
-            sigmas_list = None
-            logger.warning("Could not retrieve sigmas from scheduler: %s", e)
-
-        # 6. CFG preparation
-        if guidance_scale > 1.0:
-            uncond_prompt_embeds = self.encode_prompt(
-                prompt=[""] * batch_size,
-                num_images_per_prompt=num_images_per_prompt,
-                device=device,
-                max_sequence_length=max_sequence_length,
-            )
 
         # 7. Denoising loop
-        with self.progress_bar(total=num_inference_steps) as progress_bar:
-            for i, t in enumerate(timesteps):
-                if self.interrupt:
-                    continue
-
-                # Broadcast to batch dimension in a way that's compatible with ONNX/Core ML
-                timestep = t.expand(latents.shape[0])
-                timestep = (1000 - timestep) / 1000
-
-                # Run CFG if guidance_scale > 1.0
-                apply_cfg = guidance_scale > 1.0
-                if apply_cfg:
-                    latents_typed = latents.to(self.transformer.dtype)
-                    latent_model_input = latents_typed.repeat(2, 1, 1, 1)
-                    prompt_embeds_model_input = prompt_embeds + uncond_prompt_embeds
-                    timestep_model_input = timestep.repeat(2)
-                else:
-                    latent_model_input = latents.to(self.transformer.dtype)
-                    prompt_embeds_model_input = prompt_embeds
-                    timestep_model_input = timestep
-
-                # Add temporal dimension for transformer (5D input)
-                latent_model_input = latent_model_input.unsqueeze(2)
-                latent_model_input_list = list(latent_model_input.unbind(dim=0))
-
-                # Transformer forward pass
-                model_out_list = self.transformer(
-                    latent_model_input_list,
-                    timestep_model_input,
-                    prompt_embeds_model_input,
-                )[0]
-
-                if apply_cfg:
-                    # Perform CFG
-                    pos_out = model_out_list[:actual_batch_size]
-                    neg_out = model_out_list[actual_batch_size:]
-                    noise_pred = []
-                    for j in range(actual_batch_size):
-                        pos = pos_out[j].float()
-                        neg = neg_out[j].float()
-                        pred = pos + guidance_scale * (pos - neg)
-                        noise_pred.append(pred)
-                    noise_pred = torch.stack(noise_pred, dim=0)
-                else:
-                    noise_pred = torch.stack([out.float() for out in model_out_list], dim=0)
-
-                # Remove temporal dimension from output
-                noise_pred = noise_pred.squeeze(2)
-                noise_pred = -noise_pred
-
-                # Compute the previous noisy sample x_t -> x_t-1
-                latents = self.scheduler.step(noise_pred.to(torch.float32), t, latents, return_dict=False)[0]
-                assert latents.dtype == torch.float32
-
-                if callback_on_step_end is not None:
-                    callback_kwargs = {}
-                    for k in callback_on_step_end_tensor_inputs:
-                        callback_kwargs[k] = locals()[k]
-                    callback_outputs = callback_on_step_end(self, i, t, callback_kwargs)
-
-                    latents = callback_outputs.pop("latents", latents)
-                    prompt_embeds = callback_outputs.pop("prompt_embeds", prompt_embeds)
-                    if apply_cfg:
-                        uncond_prompt_embeds = callback_outputs.pop("negative_prompt_embeds", uncond_prompt_embeds)
-
-                # Call the callback, if provided
-                if i == len(timesteps) - 1 or ((i + 1) > num_warmup_steps and (i + 1) % self.scheduler.order == 0):
-                    progress_bar.update()
-
-        if output_type == "latent":
-            if not return_dict:
-                return (latents,)
-            return ZImagePipelineOutput(images=latents)
+        latents, prompt_embeds, uncond_prompt_embeds = (
+            self._run_call_denoising(
+                latents,
+                prompt_embeds,
+                uncond_prompt_embeds,
+                timesteps,
+                num_inference_steps,
+                guidance_scale,
+                callback_on_step_end,
+                callback_on_step_end_tensor_inputs,
+                num_warmup_steps,
+                actual_batch_size,
+            )
+        )
 
         # 8. Decode latents
-        # For VRAM-constrained systems, we need to make room for VAE decode
-        # which can require ~1-2GB depending on image size.
-        # Strategy: offload transformer to CPU to free GPU memory for VAE
-        import gc
-        
-        # Check available VRAM before decode
-        _vram_tight = False
-        if torch.cuda.is_available():
-            free_memory = torch.cuda.get_device_properties(0).total_memory - torch.cuda.memory_allocated(0)
-            _vram_tight = free_memory < 2 * 1024**3  # Less than 2GB free
-        
-        # If VRAM is tight, offload transformer to CPU temporarily
-        _transformer_was_on_gpu = False
-        if _vram_tight and hasattr(self, 'transformer') and self.transformer is not None:
-            try:
-                # Check if transformer is on GPU
-                if hasattr(self.transformer, 'device') and str(self.transformer.device).startswith('cuda'):
-                    _transformer_was_on_gpu = True
-                    self.transformer.to('cpu')
-                    gc.collect()
-                    torch.cuda.empty_cache()
-            except Exception:
-                pass  # If offload fails, continue anyway
-        
-        # Clear GPU memory caches
-        gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-            torch.cuda.synchronize()
-        
-        latents = latents.to(self.vae.dtype)
-        latents = (latents / self.vae.config.scaling_factor) + self.vae.config.shift_factor
-        image = self.vae.decode(latents, return_dict=False)[0]
-        images = self.image_processor.postprocess(image, output_type=output_type)
-
-        # Offload all models
-        self.maybe_free_model_hooks()
-
-        if not return_dict:
-            return (images,)
-
-        return ZImagePipelineOutput(images=images)
+        return self._finalize_call_output(latents, output_type, return_dict)
