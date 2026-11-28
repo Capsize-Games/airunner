@@ -1415,21 +1415,32 @@ class LocalFallbackArtClient(_SignalRuntimeClient):
         progress_callback: Optional[ProgressCallback] = None,
     ) -> ResponseEnvelope:
         """Generate art through the current callback-based worker flow."""
-        from airunner_services.art.managers.stablediffusion.image_request import (
-            ImageRequest,
+        image_queue: Queue[Any] = Queue()
+        image_request, metadata = self._build_owned_image_request(
+            request, image_queue, progress_callback
         )
-        from airunner_common.contract_enums import SignalCode
+        self._cache_art_model_metadata(image_request)
+        signal_payload = self._signal_payload_for_art(
+            request, image_request, metadata
+        )
+        if self._ensure_art_worker(image_request) is None:
+            return self._failure_response(
+                request.request_id,
+                "art_worker_unavailable",
+                "Local art worker is unavailable",
+                retryable=True,
+            )
+        result, timed_out = self._wait_owned_art_result(
+            request, image_queue, signal_payload, progress_callback
+        )
+        return self._owned_art_response(request, result, timed_out)
 
+    def _build_owned_image_request(
+        self, request: RequestEnvelope, image_queue, progress_callback
+    ):
+        """Validate the invocation and build its callback image request."""
         invocation = ArtInvocationRequest.model_validate(request.payload)
         metadata = invocation.metadata
-        image_queue: Queue[Any] = Queue()
-        pipeline_action = _resolve_art_pipeline_action(metadata)
-        generator_section = _resolve_art_generator_section(metadata)
-
-        def on_complete(result: Any) -> None:
-            """Queue one completed art result for this invocation."""
-            image_queue.put(result)
-
         if progress_callback is not None:
             progress_callback(
                 {
@@ -1438,9 +1449,20 @@ class LocalFallbackArtClient(_SignalRuntimeClient):
                     "phase": "dispatch",
                 }
             )
+        return self._construct_image_request(invocation, metadata, image_queue), metadata
 
-        image_request = ImageRequest(
-            pipeline_action=pipeline_action,
+    def _construct_image_request(self, invocation, metadata, image_queue):
+        """Construct one callback-bound ImageRequest from an invocation."""
+        from airunner_services.art.managers.stablediffusion.image_request import (
+            ImageRequest,
+        )
+
+        def on_complete(result: Any) -> None:
+            """Queue one completed art result for this invocation."""
+            image_queue.put(result)
+
+        return ImageRequest(
+            pipeline_action=_resolve_art_pipeline_action(metadata),
             prompt=invocation.prompt,
             negative_prompt=invocation.negative_prompt,
             model_path=invocation.model or "",
@@ -1461,12 +1483,16 @@ class LocalFallbackArtClient(_SignalRuntimeClient):
             callback=on_complete,
             image=_resolve_art_request_image(metadata),
             mask=_resolve_art_request_mask(metadata),
-            generator_section=generator_section,
+            generator_section=_resolve_art_generator_section(metadata),
             outpaint_mask_blur=_resolve_art_request_outpaint_mask_blur(
                 metadata,
             ),
         )
-        self._cache_art_model_metadata(image_request)
+
+    def _signal_payload_for_art(
+        self, request: RequestEnvelope, image_request, metadata
+    ) -> dict:
+        """Assemble the DO_GENERATE payload for one art request."""
         signal_payload = {
             "image_request": image_request,
             "request_id": request.request_id,
@@ -1474,7 +1500,10 @@ class LocalFallbackArtClient(_SignalRuntimeClient):
         active_rect = _resolve_art_active_rect(metadata)
         if active_rect is not None:
             signal_payload["active_rect"] = active_rect
+        return signal_payload
 
+    def _ensure_art_worker(self, image_request):
+        """Create the SD worker; None (with a log) when unavailable."""
         # Ensure the SD worker is created and registered for signals
         # before we emit DO_GENERATE_SIGNAL.  The worker is lazily
         # instantiated by ServiceWorkerManager; accessing it here
@@ -1491,17 +1520,18 @@ class LocalFallbackArtClient(_SignalRuntimeClient):
                 "[LocalFallbackArtClient] ERROR: SD worker could not "
                 "be created (worker_manager not found on signal_source)"
             )
-            return self._failure_response(
-                request.request_id,
-                "art_worker_unavailable",
-                "Local art worker is unavailable",
-                retryable=True,
-            )
-        else:
-            logger.info(
-                "[LocalFallbackArtClient] SD worker created: "
-                f"type={type(sd_worker).__name__}"
-            )
+            return None
+        logger.info(
+            "[LocalFallbackArtClient] SD worker created: "
+            f"type={type(sd_worker).__name__}"
+        )
+        return sd_worker
+
+    def _wait_owned_art_result(
+        self, request: RequestEnvelope, image_queue, signal_payload, progress_callback
+    ):
+        """Emit DO_GENERATE and wait for the callback result."""
+        from airunner_common.contract_enums import SignalCode
 
         progress_handler = None
         if progress_callback is not None:
@@ -1532,6 +1562,12 @@ class LocalFallbackArtClient(_SignalRuntimeClient):
                     SignalCode.SD_PROGRESS_SIGNAL,
                     progress_handler,
                 )
+        return result, timed_out
+
+    def _owned_art_response(
+        self, request: RequestEnvelope, result: Any, timed_out: bool
+    ) -> ResponseEnvelope:
+        """Map one waited result to its terminal response envelope."""
         if timed_out:
             return self._failure_response(
                 request.request_id,
