@@ -412,7 +412,8 @@ class ZImageTransformer2DModel(ModelMixin, ConfigMixin, PeftAdapterMixin, FromOr
             all_patch_size, all_f_patch_size, in_channels, dim
         )
         self._build_refiners(
-            dim, n_heads, n_kv_heads, norm_eps, qk_norm, n_refiner_layers
+            dim, n_heads, n_kv_heads, norm_eps, qk_norm,
+            n_refiner_layers, axes_dims, axes_lens, rope_theta,
         )
         self.t_embedder = TimestepEmbedder(min(dim, ADALN_EMBED_DIM), mid_size=1024)
         self.cap_embedder = nn.Sequential(
@@ -429,12 +430,6 @@ class ZImageTransformer2DModel(ModelMixin, ConfigMixin, PeftAdapterMixin, FromOr
                 for layer_id in range(n_layers)
             ]
         )
-        head_dim = dim // n_heads
-        assert head_dim == sum(axes_dims)
-        self.axes_dims = axes_dims
-        self.axes_lens = axes_lens
-
-        self.rope_embedder = RopeEmbedder(theta=rope_theta, axes_dims=axes_dims, axes_lens=axes_lens)
 
     def _build_embedders(
         self, all_patch_size, all_f_patch_size, in_channels, dim
@@ -453,9 +448,17 @@ class ZImageTransformer2DModel(ModelMixin, ConfigMixin, PeftAdapterMixin, FromOr
         self.all_final_layer = nn.ModuleDict(all_final_layer)
 
     def _build_refiners(
-        self, dim, n_heads, n_kv_heads, norm_eps, qk_norm, n_refiner_layers
+        self, dim, n_heads, n_kv_heads, norm_eps, qk_norm,
+        n_refiner_layers, axes_dims, axes_lens, rope_theta,
     ) -> None:
-        """Build the noise and context refiner transformer blocks."""
+        """Build the noise/context refiners and rope embedder."""
+        head_dim = dim // n_heads
+        assert head_dim == sum(axes_dims)
+        self.axes_dims = axes_dims
+        self.axes_lens = axes_lens
+
+        self.rope_embedder = RopeEmbedder(theta=rope_theta, axes_dims=axes_dims, axes_lens=axes_lens)
+
         self.noise_refiner = nn.ModuleList(
             [
                 ZImageTransformerBlock(
@@ -650,7 +653,6 @@ class ZImageTransformer2DModel(ModelMixin, ConfigMixin, PeftAdapterMixin, FromOr
         assert f_patch_size in self.all_f_patch_size
 
         bsz = len(x)
-        device = x[0].device
         t = t * self.t_scale
         t = self.t_embedder(t)
 
@@ -665,9 +667,47 @@ class ZImageTransformer2DModel(ModelMixin, ConfigMixin, PeftAdapterMixin, FromOr
         ) = self.patchify_and_embed(x, cap_feats, patch_size, f_patch_size)
 
         # x embed & refine
+        x, x_freqs_cis, adaln_input = self._embed_and_refine_noise(
+            x, x_pos_ids, x_inner_pad_mask, t, patch_size, f_patch_size
+        )
+        x_item_seqlens = [len(_) for _ in x]
+        x, x_freqs_cis, x_attn_mask = self._pad_noise_sequences(
+            x, x_freqs_cis, x_item_seqlens, bsz, x[0].device
+        )
+        x = self._run_noise_layers(x, x_attn_mask, x_freqs_cis, adaln_input)
+
+        # cap embed & refine
+        cap_feats, cap_freqs_cis, cap_attn_mask = self._embed_and_refine_context(
+            cap_feats, cap_pos_ids, cap_inner_pad_mask, bsz, x[0].device
+        )
+        cap_item_seqlens = [len(_) for _ in cap_feats]
+        unified, unified_freqs_cis, unified_attn_mask = self._unify_sequences(
+            x, x_freqs_cis, x_item_seqlens,
+            cap_feats, cap_freqs_cis, cap_item_seqlens,
+            bsz, x[0].device,
+        )
+
+        if torch.is_grad_enabled() and self.gradient_checkpointing:
+            for layer in self.layers:
+                unified = self._gradient_checkpointing_func(
+                    layer, unified, unified_attn_mask, unified_freqs_cis, adaln_input
+                )
+        else:
+            for layer in self.layers:
+                unified = layer(unified, unified_attn_mask, unified_freqs_cis, adaln_input)
+
+        unified = self.all_final_layer[f"{patch_size}-{f_patch_size}"](unified, adaln_input)
+        unified = list(unified.unbind(dim=0))
+        x = self.unpatchify(unified, x_size, patch_size, f_patch_size)
+
+        return x, {}
+
+    def _embed_and_refine_noise(
+        self, x, x_pos_ids, x_inner_pad_mask, t, patch_size, f_patch_size
+    ):
+        """Embed x items and return them split with their rope freqs."""
         x_item_seqlens = [len(_) for _ in x]
         assert all(_ % SEQ_MULTI_OF == 0 for _ in x_item_seqlens)
-        x_max_item_seqlen = max(x_item_seqlens)
 
         x = torch.cat(x, dim=0)
         x = self.all_x_embedder[f"{patch_size}-{f_patch_size}"](x)
@@ -677,21 +717,32 @@ class ZImageTransformer2DModel(ModelMixin, ConfigMixin, PeftAdapterMixin, FromOr
         x[torch.cat(x_inner_pad_mask)] = self.x_pad_token
         x = list(x.split(x_item_seqlens, dim=0))
         x_freqs_cis = list(self.rope_embedder(torch.cat(x_pos_ids, dim=0)).split(x_item_seqlens, dim=0))
+        return x, x_freqs_cis, adaln_input
 
+    def _pad_noise_sequences(self, x, x_freqs_cis, x_item_seqlens, bsz, device):
+        """Pad x sequences and build their attention mask."""
+        x_max_item_seqlen = max(x_item_seqlens)
         x = pad_sequence(x, batch_first=True, padding_value=0.0)
         x_freqs_cis = pad_sequence(x_freqs_cis, batch_first=True, padding_value=0.0)
         x_attn_mask = torch.zeros((bsz, x_max_item_seqlen), dtype=torch.bool, device=device)
         for i, seq_len in enumerate(x_item_seqlens):
             x_attn_mask[i, :seq_len] = 1
+        return x, x_freqs_cis, x_attn_mask
 
+    def _run_noise_layers(self, x, x_attn_mask, x_freqs_cis, adaln_input):
+        """Run the noise-refiner transformer blocks."""
         if torch.is_grad_enabled() and self.gradient_checkpointing:
             for layer in self.noise_refiner:
                 x = self._gradient_checkpointing_func(layer, x, x_attn_mask, x_freqs_cis, adaln_input)
         else:
             for layer in self.noise_refiner:
                 x = layer(x, x_attn_mask, x_freqs_cis, adaln_input)
+        return x
 
-        # cap embed & refine
+    def _embed_and_refine_context(
+        self, cap_feats, cap_pos_ids, cap_inner_pad_mask, bsz, device
+    ):
+        """Embed cap items, pad them, and build their attention mask."""
         cap_item_seqlens = [len(_) for _ in cap_feats]
         assert all(_ % SEQ_MULTI_OF == 0 for _ in cap_item_seqlens)
         cap_max_item_seqlen = max(cap_item_seqlens)
@@ -714,8 +765,13 @@ class ZImageTransformer2DModel(ModelMixin, ConfigMixin, PeftAdapterMixin, FromOr
         else:
             for layer in self.context_refiner:
                 cap_feats = layer(cap_feats, cap_attn_mask, cap_freqs_cis)
+        return cap_feats, cap_freqs_cis, cap_attn_mask
 
-        # unified
+    def _unify_sequences(
+        self, x, x_freqs_cis, x_item_seqlens, cap_feats, cap_freqs_cis,
+        cap_item_seqlens, bsz, device,
+    ):
+        """Concatenate x and cap sequences and build the shared mask."""
         unified = []
         unified_freqs_cis = []
         for i in range(bsz):
@@ -732,18 +788,4 @@ class ZImageTransformer2DModel(ModelMixin, ConfigMixin, PeftAdapterMixin, FromOr
         unified_attn_mask = torch.zeros((bsz, unified_max_item_seqlen), dtype=torch.bool, device=device)
         for i, seq_len in enumerate(unified_item_seqlens):
             unified_attn_mask[i, :seq_len] = 1
-
-        if torch.is_grad_enabled() and self.gradient_checkpointing:
-            for layer in self.layers:
-                unified = self._gradient_checkpointing_func(
-                    layer, unified, unified_attn_mask, unified_freqs_cis, adaln_input
-                )
-        else:
-            for layer in self.layers:
-                unified = layer(unified, unified_attn_mask, unified_freqs_cis, adaln_input)
-
-        unified = self.all_final_layer[f"{patch_size}-{f_patch_size}"](unified, adaln_input)
-        unified = list(unified.unbind(dim=0))
-        x = self.unpatchify(unified, x_size, patch_size, f_patch_size)
-
-        return x, {}
+        return unified, unified_freqs_cis, unified_attn_mask
