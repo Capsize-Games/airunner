@@ -118,28 +118,8 @@ def _safe_hf_revision(revision: str) -> str:
     return raw
 
 
-class HuggingFaceDownloadWorker(BaseDownloadWorker):
-    """Worker for downloading HuggingFace models with parallel file downloading."""
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.downloader = HuggingFaceDownloader()
-        self._current_model_type = None  # Set by _download_model for completion signals
-        self._current_pipeline_action = None  # Set by _download_model for completion signals
-
-    @property
-    def _complete_signal(self) -> SignalCode:
-        """Signal to emit on successful download completion."""
-        return SignalCode.HUGGINGFACE_DOWNLOAD_COMPLETE
-
-    @property
-    def _failed_signal(self) -> SignalCode:
-        """Signal to emit on download failure."""
-        return SignalCode.HUGGINGFACE_DOWNLOAD_FAILED
-
-    def _apply_post_download_patches(self, model_path: Path) -> None:
-        """Run any post-download housekeeping required by one model."""
-        del model_path
+class HFDownloadIdentityMixin:
+    """Identity and finalization helpers."""
 
     @staticmethod
     def _resolve_bootstrap_revision(repo_id: str) -> str:
@@ -311,38 +291,10 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
         self._mark_file_complete(filename)
         return True
 
-    @staticmethod
-    def _resolve_art_download_context(
-        repo_id: str,
-        version: str = None,
-        pipeline_action: str = None,
-    ):
-        """Resolve art-model bootstrap lookup keys.
 
-        Art downloads must use the exact version/pipeline pair that matches the
-        bootstrap manifest. Falling back to an unrelated model version causes the
-        downloader to request invalid files.
-        """
-        resolved_version = version
-        resolved_pipeline_action = pipeline_action or "txt2img"
 
-        if resolved_version:
-            return resolved_version, resolved_pipeline_action
-
-        for model in model_bootstrap_data:
-            if model.get("model_type") != "art":
-                continue
-            if model.get("path") != repo_id:
-                continue
-
-            resolved_version = model.get("version")
-            if not pipeline_action:
-                resolved_pipeline_action = (
-                    model.get("pipeline_action") or resolved_pipeline_action
-                )
-            break
-
-        return resolved_version, resolved_pipeline_action
+class HFModelDownloadDispatchMixin:
+    """Model download dispatch and selection."""
 
     def _download_model(
         self,
@@ -484,6 +436,10 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
         return self._collect_api_files_to_download(
             repo_id, model_type, model_path
         )
+
+
+class HFBootstrapSelectionMixin:
+    """Bootstrap file selection and API listing."""
 
     def _resolve_download_versions(
         self, repo_id, model_type, version, pipeline_action
@@ -932,6 +888,10 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
         # File exists and appears complete
         return False
 
+
+class HFDownloadThreadsMixin:
+    """Per-file download thread orchestration."""
+
     def _begin_model_download_threads(
         self, repo_id: str, api_key: str, files_to_download: list, model_path
     ) -> bool:
@@ -1026,6 +986,9 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
         thread.start()
 
 
+class HFZImagePruneMixin:
+    """Z-Image incremental prune helpers."""
+
     def _prune_zimage_bootstrap_files(
         self,
         output_dir: Path,
@@ -1093,6 +1056,10 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
                 dropped,
             )
         return pruned
+
+
+class HFZipDownloadMixin:
+    """OpenVoice ZIP download and extraction."""
 
     def _download_and_extract_zip(self, zip_url: str, output_dir: str):
         """Download and extract a ZIP file with progress tracking.
@@ -1236,6 +1203,10 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
                 self._failed_signal,
                 {"error": str(e)},
             )
+
+
+class HFGGUFDownloadMixin:
+    """GGUF download orchestration."""
 
     def _download_gguf_model(
         self,
@@ -1391,6 +1362,10 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
             self.logger.error(f"Failed to get GGUF file size: {e}")
             # Continue without size - progress will be approximate
             return 0
+
+
+class HFFileDownloadMixin:
+    """Single-file download with resume/identity."""
 
     def _download_file(
         self,
@@ -1817,3 +1792,70 @@ class HuggingFaceDownloadWorker(BaseDownloadWorker):
                             filename, downloaded, total_file_size
                         )
         return downloaded
+
+
+class HuggingFaceDownloadWorker(
+    HFDownloadIdentityMixin,
+    HFModelDownloadDispatchMixin,
+    HFBootstrapSelectionMixin,
+    HFDownloadThreadsMixin,
+    HFZImagePruneMixin,
+    HFZipDownloadMixin,
+    HFGGUFDownloadMixin,
+    HFFileDownloadMixin,
+    BaseDownloadWorker,
+):
+    """Worker for downloading HuggingFace models with parallel file downloading."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.downloader = HuggingFaceDownloader()
+        self._current_model_type = None  # Set by _download_model for completion signals
+        self._current_pipeline_action = None  # Set by _download_model for completion signals
+
+    @property
+    def _complete_signal(self) -> SignalCode:
+        """Signal to emit on successful download completion."""
+        return SignalCode.HUGGINGFACE_DOWNLOAD_COMPLETE
+
+    @property
+    def _failed_signal(self) -> SignalCode:
+        """Signal to emit on download failure."""
+        return SignalCode.HUGGINGFACE_DOWNLOAD_FAILED
+
+    def _apply_post_download_patches(self, model_path: Path) -> None:
+        """Run any post-download housekeeping required by one model."""
+        del model_path
+
+    @staticmethod
+    def _resolve_art_download_context(
+        repo_id: str,
+        version: str = None,
+        pipeline_action: str = None,
+    ):
+        """Resolve art-model bootstrap lookup keys.
+
+        Art downloads must use the exact version/pipeline pair that matches the
+        bootstrap manifest. Falling back to an unrelated model version causes the
+        downloader to request invalid files.
+        """
+        resolved_version = version
+        resolved_pipeline_action = pipeline_action or "txt2img"
+
+        if resolved_version:
+            return resolved_version, resolved_pipeline_action
+
+        for model in model_bootstrap_data:
+            if model.get("model_type") != "art":
+                continue
+            if model.get("path") != repo_id:
+                continue
+
+            resolved_version = model.get("version")
+            if not pipeline_action:
+                resolved_pipeline_action = (
+                    model.get("pipeline_action") or resolved_pipeline_action
+                )
+            break
+
+        return resolved_version, resolved_pipeline_action
