@@ -79,19 +79,7 @@ class ImageExportWorker(Worker):
 		image_request,
 	) -> dict:
 		"""Build the per-export metadata dict from settings flags."""
-		metadata_dict = {}
-		if metadata_settings.image_export_metadata_prompt:
-			metadata_dict["prompt"] = data.get("current_prompt", "")
-			metadata_dict["prompt_2"] = data.get("current_prompt_2", "")
-		if metadata_settings.image_export_metadata_negative_prompt:
-			metadata_dict["negative_prompt"] = data.get(
-				"current_negative_prompt",
-				"",
-			)
-			metadata_dict["negative_prompt_2"] = data.get(
-				"current_negative_prompt_2",
-				"",
-			)
+		metadata_dict = self._prompt_metadata(metadata_settings, data)
 		if metadata_settings.image_export_metadata_scale:
 			metadata_dict["scale"] = data.get("guidance_scale", 0)
 		if metadata_settings.image_export_metadata_seed:
@@ -118,17 +106,39 @@ class ImageExportWorker(Worker):
 			metadata_dict["timestamp"] = datetime.datetime.now(
 				datetime.timezone.utc
 			).isoformat()
-		if data.get("is_txt2img", False):
-			metadata_dict["action"] = "txt2img"
-		elif data.get("is_img2img", False):
-			metadata_dict["action"] = "img2img"
-		elif data.get("is_inpaint", False):
-			metadata_dict.update({"action": "inpaint"})
-		elif data.get("is_outpaint", False):
-			metadata_dict.update(
-				{
-					"action": "outpaint",
-					"mask_blur": data.get("mask_blur", 0),
-				}
+		metadata_dict.update(self._action_metadata(data))
+		return metadata_dict
+
+	@staticmethod
+	def _prompt_metadata(metadata_settings, data: Dict) -> dict:
+		"""Build the prompt-related metadata entries for set flags."""
+		metadata_dict = {}
+		if metadata_settings.image_export_metadata_prompt:
+			metadata_dict["prompt"] = data.get("current_prompt", "")
+			metadata_dict["prompt_2"] = data.get("current_prompt_2", "")
+		if metadata_settings.image_export_metadata_negative_prompt:
+			metadata_dict["negative_prompt"] = data.get(
+				"current_negative_prompt",
+				"",
+			)
+			metadata_dict["negative_prompt_2"] = data.get(
+				"current_negative_prompt_2",
+				"",
 			)
 		return metadata_dict
+
+	@staticmethod
+	def _action_metadata(data: Dict) -> dict:
+		"""Return the action (and outpaint extras) for the export mode."""
+		if data.get("is_txt2img", False):
+			return {"action": "txt2img"}
+		if data.get("is_img2img", False):
+			return {"action": "img2img"}
+		if data.get("is_inpaint", False):
+			return {"action": "inpaint"}
+		if data.get("is_outpaint", False):
+			return {
+				"action": "outpaint",
+				"mask_blur": data.get("mask_blur", 0),
+			}
+		return {}
