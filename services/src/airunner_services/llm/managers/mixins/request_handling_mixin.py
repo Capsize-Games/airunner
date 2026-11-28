@@ -82,20 +82,7 @@ class RequestHandlingMixin:
         self.logger.info("handle_request called on instance %s", id(self))
         self._invalidate_setting_cache(LLMGeneratorSettings)
 
-        request_id = data.get("request_id")
-        if self._current_request_id != request_id:
-            self.begin_request(request_id)
-        if not request_id:
-            self.logger.warning(
-                "[REQUEST] Missing request_id on incoming request; "
-                "streaming responses will not be routed"
-            )
-        else:
-            self.logger.debug(
-                "[REQUEST] Set _current_request_id=%s",
-                self._current_request_id,
-            )
-
+        request_id = self._begin_request_snapshot(data)
         llm_request = data["request_data"].get("llm_request")
         self.llm_request = llm_request
         if llm_request is not None:
@@ -168,6 +155,23 @@ class RequestHandlingMixin:
                     settings_snapshot,
                 )
                 self.unload()
+
+    def _begin_request_snapshot(self, data: Dict) -> Any:
+        """Begin one request's routing context and return its id."""
+        request_id = data.get("request_id")
+        if self._current_request_id != request_id:
+            self.begin_request(request_id)
+        if not request_id:
+            self.logger.warning(
+                "[REQUEST] Missing request_id on incoming request; "
+                "streaming responses will not be routed"
+            )
+        else:
+            self.logger.debug(
+                "[REQUEST] Set _current_request_id=%s",
+                self._current_request_id,
+            )
+        return request_id
 
     def _requested_service(self, llm_request: Any) -> Optional[str]:
         """Return the requested service override, if any."""
