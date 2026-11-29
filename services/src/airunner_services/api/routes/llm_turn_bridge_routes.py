@@ -78,7 +78,9 @@ async def accumulate_turn(
 
     Additive surface so the web per-turn bridge need not
     import the fork turn store. Retrieval is read-only and
-    deterministic over the appended turns.
+    deterministic over the appended turns. ``concern``,
+    ``voice`` and ``events`` are bridge state carried on the
+    turn and echoed back (excluded when not supplied).
     """
     role = (body.role or "").strip()
     content = (body.content or "").strip()
@@ -94,6 +96,9 @@ async def accumulate_turn(
                 "role": role,
                 "content": content,
                 "metadata": body.metadata,
+                "concern": body.concern,
+                "voice": body.voice,
+                "events": body.events,
             }
         )
         total = len(turns)
@@ -103,6 +108,9 @@ async def accumulate_turn(
         thread_key=key,
         total_turns=total,
         accumulated_context=context,
+        concern=body.concern,
+        voice=body.voice,
+        events=body.events,
     )
 
 
@@ -117,6 +125,10 @@ async def retrieve_turns(
     """Retrieve turns ranked by token overlap with the query.
 
     An unknown thread is an empty result (never 500/404).
+    ``mode="semantic"`` uses the same deterministic token-overlap
+    ranking (this service has no embedding model); ``min_score``
+    drops turns scoring below it; ``include_bridge_state``
+    attaches each turn's stored concern/voice/events.
     """
     query = (body.query or "").strip()
     if not query:
@@ -133,19 +145,33 @@ async def retrieve_turns(
         )
         for index, turn in enumerate(turns)
     ]
-    scored = [entry for entry in scored if entry[0] > 0]
+    floor = float(body.min_score or 0.0)
+    scored = [
+        entry for entry in scored if entry[0] > 0 and entry[0] >= floor
+    ]
     scored.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
-    items = [
-        TurnRetrievalItem(
+
+    def _item(entry: tuple) -> TurnRetrievalItem:
+        entry_score, _, turn = entry
+        concern = turn.get("concern") if body.include_bridge_state else None
+        voice = turn.get("voice") if body.include_bridge_state else None
+        events = turn.get("events") if body.include_bridge_state else None
+        return TurnRetrievalItem(
             turn_id=str(turn["turn_id"]),
             role=str(turn["role"]),
             content=str(turn["content"]),
             score=entry_score,
+            concern=concern,
+            voice=voice,
+            events=events,
         )
-        for entry_score, _, turn in scored[: int(body.limit)]
-    ]
+
+    items = [_item(entry) for entry in scored[: int(body.limit)]]
     return TurnRetrieveResponse(
-        results=items, total_turns=len(turns), thread_key=key
+        results=items,
+        total_turns=len(turns),
+        thread_key=key,
+        mode=str(body.mode or "lexical"),
     )
 
 

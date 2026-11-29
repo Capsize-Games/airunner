@@ -5,7 +5,15 @@ from __future__ import annotations
 import hashlib
 import os
 import time
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Union,
+)
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -309,13 +317,25 @@ class MessageDeserializeResponse(BaseModel):
 
 
 class TurnAccumulateRequest(BaseModel):
-    """One per-turn context accumulation write."""
+    """One per-turn context accumulation write.
+
+    ``concern``/``voice``/``events`` are additive bridge state: the
+    per-turn fork reads them from chatbot state
+    (``world_state.active_concern``, latest voice sample, unsurfaced
+    story events) at prompt time. Carrying them on the turn lets an
+    engine retrieval surface them without reaching the fork database.
+    """
 
     thread_id: Optional[str] = Field(default=None, max_length=256)
     conversation_id: Optional[int] = Field(default=None, ge=0)
     role: str = Field(..., min_length=1, max_length=32)
     content: str = Field(..., min_length=1, max_length=8000)
     metadata: Optional[Dict[str, Any]] = None
+    concern: Optional[str] = Field(default=None, max_length=1000)
+    voice: Optional[str] = Field(default=None, max_length=2000)
+    events: Optional[List[Dict[str, Any]]] = Field(
+        default=None, max_length=50
+    )
 
     @model_validator(mode="after")
     def _validate_content(self) -> "TurnAccumulateRequest":
@@ -333,15 +353,30 @@ class TurnAccumulateResponse(BaseModel):
     thread_key: str
     total_turns: int = 0
     accumulated_context: str = ""
+    concern: Optional[str] = None
+    voice: Optional[str] = None
+    events: Optional[List[Dict[str, Any]]] = None
 
 
 class TurnRetrieveRequest(BaseModel):
-    """Per-turn retrieval query over the turn store."""
+    """Per-turn retrieval query over the turn store.
+
+    ``mode="semantic"`` is the contract surface the fork's FHE
+    embedding ranking maps onto. This service has no embedding
+    model, so semantic ranking is the deterministic token-overlap
+    ranking (same ordering as ``lexical``) — the param is the
+    semantic-equivalent *shape*, not embedding similarity.
+    ``min_score`` filters on the returned score; the default keeps
+    every scored turn.
+    """
 
     thread_id: Optional[str] = Field(default=None, max_length=256)
     conversation_id: Optional[int] = Field(default=None, ge=0)
     query: str = Field(..., min_length=1, max_length=4000)
     limit: int = Field(default=3, ge=1, le=20)
+    mode: Literal["lexical", "semantic"] = "lexical"
+    min_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    include_bridge_state: bool = False
 
     @model_validator(mode="after")
     def _validate_query(self) -> "TurnRetrieveRequest":
@@ -351,12 +386,19 @@ class TurnRetrieveRequest(BaseModel):
 
 
 class TurnRetrievalItem(BaseModel):
-    """One retrieved turn with a relevance score."""
+    """One retrieved turn with a relevance score.
+
+    ``concern``/``voice``/``events`` carry the bridge state stored
+    on the turn when the request sets ``include_bridge_state``.
+    """
 
     turn_id: str
     role: str
     content: str
     score: float = 0.0
+    concern: Optional[str] = None
+    voice: Optional[str] = None
+    events: Optional[List[Dict[str, Any]]] = None
 
 
 class TurnRetrieveResponse(BaseModel):
@@ -365,6 +407,7 @@ class TurnRetrieveResponse(BaseModel):
     results: List[TurnRetrievalItem] = Field(default_factory=list)
     total_turns: int = 0
     thread_key: str = "default"
+    mode: str = "lexical"
 
 
 class ToolClassifyRequest(BaseModel):
