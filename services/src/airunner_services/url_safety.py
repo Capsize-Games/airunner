@@ -131,12 +131,20 @@ def _resolve_host_ips(
     hostname: str,
     port: int,
 ) -> set[ipaddress._BaseAddress]:
-    """Resolve one hostname to all candidate IP addresses."""
+    """Resolve one hostname to all candidate IP addresses.
+
+    Fail-closed for offline privacy (issue #2128): unresolvable,
+    malformed, or non-DNS hostnames yield no addresses so the caller
+    denies the fetch instead of connecting somewhere unvalidated.
+    """
+    if not isinstance(hostname, str) or not hostname.strip():
+        return set()
+    try:
+        resolved = socket.getaddrinfo(hostname, port)
+    except (socket.gaierror, UnicodeError):
+        return set()
     ips: set[ipaddress._BaseAddress] = set()
-    for family, _type, _proto, _canonname, sockaddr in socket.getaddrinfo(
-        hostname,
-        port,
-    ):
+    for family, _type, _proto, _canonname, sockaddr in resolved:
         if family not in {socket.AF_INET, socket.AF_INET6}:
             continue
 
@@ -425,21 +433,39 @@ def _request_limits(
     max_redirects: Optional[int],
     max_bytes: Optional[int],
 ) -> tuple[float, int, int]:
-    """Resolve one fetch limit set from optional overrides or env."""
-    if timeout_seconds is None:
-        timeout_seconds = float(
-            os.environ.get("AIRUNNER_SCRAPER_TIMEOUT_SECONDS", "8")
-        )
+    """Resolve one fetch limit set from optional overrides or env.
 
-    if max_redirects is None:
-        max_redirects = int(
-            os.environ.get("AIRUNNER_SCRAPER_MAX_REDIRECTS", "3")
-        )
+    Fail-closed for offline privacy (issue #2128): malformed or
+    out-of-range operator configuration denies the fetch instead of
+    silently disabling the timeout, redirect, or size guardrails.
+    """
+    try:
+        if timeout_seconds is None:
+            timeout_seconds = float(
+                os.environ.get("AIRUNNER_SCRAPER_TIMEOUT_SECONDS", "8")
+            )
 
-    if max_bytes is None:
-        max_bytes = int(
-            os.environ.get("AIRUNNER_SCRAPER_MAX_BYTES", "2000000")
-        )
+        if max_redirects is None:
+            max_redirects = int(
+                os.environ.get("AIRUNNER_SCRAPER_MAX_REDIRECTS", "3")
+            )
+
+        if max_bytes is None:
+            max_bytes = int(
+                os.environ.get("AIRUNNER_SCRAPER_MAX_BYTES", "2000000")
+            )
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise SSRFBlocked("invalid fetch limits") from exc
+
+    try:
+        if not timeout_seconds > 0 or timeout_seconds != timeout_seconds:
+            raise SSRFBlocked("invalid fetch limits")
+        if timeout_seconds == float("inf"):
+            raise SSRFBlocked("invalid fetch limits")
+        if not max_redirects >= 0 or not max_bytes > 0:
+            raise SSRFBlocked("invalid fetch limits")
+    except TypeError as exc:
+        raise SSRFBlocked("invalid fetch limits") from exc
 
     return timeout_seconds, max_redirects, max_bytes
 
