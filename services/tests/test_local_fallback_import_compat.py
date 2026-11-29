@@ -11,7 +11,9 @@ from __future__ import annotations
 
 from airunner_services.runtimes import local_fallback
 from airunner_services.runtimes import local_fallback_art_helpers
+from airunner_services.runtimes import local_fallback_art_unload
 from airunner_services.runtimes import local_fallback_stt_client
+from airunner_services.runtimes import local_fallback_tts_health
 from airunner_services.runtimes import signal_runtime_client
 from airunner_services.runtimes.local_fallback import (
     LocalFallbackArtClient,
@@ -98,6 +100,53 @@ def test_stt_client_lives_in_stt_module() -> None:
     resolve = signal_runtime_client._resolve_model_type
     assert local_fallback._resolve_model_type is resolve
     assert local_fallback_stt_client._resolve_model_type is resolve
+
+
+def test_art_unload_mixin_lives_in_art_unload_module() -> None:
+    """The extracted unload mixin is one shared class object."""
+    moved = local_fallback_art_unload.LocalFallbackArtUnloadMixin
+    assert local_fallback.LocalFallbackArtUnloadMixin is moved
+    assert moved.__module__.endswith("local_fallback_art_unload")
+    for client in (LocalFallbackArtClient,):
+        assert issubclass(client, moved)
+        assert client.__mro__[1] is moved
+
+
+def test_art_unload_mixin_still_provides_client_unload() -> None:
+    """Unload helpers resolve on the client through the mixin MRO."""
+    client = LocalFallbackArtClient.__new__(LocalFallbackArtClient)
+    for name in (
+        "_unload_model",
+        "_unload_known_component",
+        "_unload_art_model_via_signal",
+    ):
+        assert getattr(type(client), name) is getattr(
+            local_fallback_art_unload.LocalFallbackArtUnloadMixin, name
+        )
+
+
+def test_tts_health_mixin_lives_in_tts_health_module() -> None:
+    """The extracted health mixin is one shared class object."""
+    moved = local_fallback_tts_health.LocalFallbackTTSHealthMixin
+    assert local_fallback.LocalFallbackTTSHealthMixin is moved
+    assert moved.__module__.endswith("local_fallback_tts_health")
+    for client in (LocalFallbackTTSClient,):
+        assert issubclass(client, moved)
+        assert client.__mro__[1] is moved
+
+
+def test_tts_health_mixin_still_provides_client_healthcheck() -> None:
+    """Health helpers resolve on the client through the mixin MRO."""
+    client = LocalFallbackTTSClient.__new__(LocalFallbackTTSClient)
+    for name in (
+        "healthcheck",
+        "_espeak_health",
+        "_no_worker_health",
+        "_worker_health",
+    ):
+        assert getattr(type(client), name) is getattr(
+            local_fallback_tts_health.LocalFallbackTTSHealthMixin, name
+        )
 
 
 def test_runtimes_package_lazy_exports_resolve() -> None:

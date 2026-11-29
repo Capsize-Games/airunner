@@ -135,11 +135,63 @@ def _resolve_download_jobs(
     return jobs
 
 
+async def _queue_setup_downloads(download_service, jobs: list, payload: SetupInstallRequest, total_jobs: int):
+    """Queue downloads, yielding progress updates and running counts."""
+    queued = 0
+    for idx, job in enumerate(jobs):
+        try:
+            job_id = await download_service.start_huggingface_download(
+                repo_id=job["repo_id"],
+                model_type=job["model_type"],
+                prefer_pre_quantized=payload.prefer_pre_quantized,
+            )
+            if not job_id:
+                raise RuntimeError("Download was not queued")
+            queued += 1
+            yield {
+                "status": "queued",
+                "message": f"Started: {job['repo_id']}",
+                "progress": 10 + int(85 * idx / max(total_jobs, 1)),
+                "job_id": job_id,
+                "repo_id": job["repo_id"],
+            }, queued
+        except Exception as exc:
+            logger.warning("Failed to queue %s: %s", job["repo_id"], exc)
+            # Generic message only; the exception detail stays in the
+            # server log (CodeQL py/stack-trace-exposure, issue #2079).
+            yield {
+                "status": "failed",
+                "message": f"Failed: {job['repo_id']}",
+                "progress": 10 + int(85 * idx / max(total_jobs, 1)),
+            }, queued
+
+
+async def _install_base_data(resolved_base: str):
+    """Create directories and install NLTK data, yielding updates."""
+    yield {"status": "installing", "message": "Creating directories...", "progress": 0}
+    try:
+        created = _create_directories(resolved_base)
+    except OSError:
+        logger.exception("Setup directory creation failed")
+        yield {"status": "failed", "message": "Directory creation failed"}
+        return
+    yield {"status": "installing", "message": f"Created {len(created)} directories", "progress": 2}
+
+    yield {"status": "installing", "message": "Installing NLTK data...", "progress": 5}
+    try:
+        nltk_installed = await _install_nltk_data(resolved_base)
+    except Exception:
+        logger.exception("Setup data installation failed")
+        yield {"status": "failed", "message": "Data installation failed"}
+        return
+    yield {"status": "installing", "message": f"NLTK installed: {nltk_installed}", "progress": 8}
+
+
 @router.post("/install")
 async def setup_install(
     payload: SetupInstallRequest,
     request: Request,
-):
+) -> StreamingResponse:
     """Install data and queue model downloads with explicit outcomes."""
     require_admin_key(request)
     resolved_base = _resolve_base_path(payload.base_path)
@@ -153,57 +205,21 @@ async def setup_install(
         raise HTTPException(503, "download_service_unavailable")
 
     async def _stream():
-        # Phase 1: Create directories
-        yield _emit({"status": "installing", "message": "Creating directories...", "progress": 0})
-        try:
-            created = _create_directories(resolved_base)
-        except OSError:
-            logger.exception("Setup directory creation failed")
-            yield _emit({"status": "failed", "message": "Directory creation failed"})
-            return
-        yield _emit({"status": "installing", "message": f"Created {len(created)} directories", "progress": 2})
-
-        # Phase 2: Install NLTK data
-        yield _emit({"status": "installing", "message": "Installing NLTK data...", "progress": 5})
-        try:
-            nltk_installed = await _install_nltk_data(resolved_base)
-        except Exception:
-            logger.exception("Setup data installation failed")
-            yield _emit({"status": "failed", "message": "Data installation failed"})
-            return
-        yield _emit({"status": "installing", "message": f"NLTK installed: {nltk_installed}", "progress": 8})
+        async for update in _install_base_data(resolved_base):
+            yield _emit(update)
+            if update["status"] == "failed":
+                return
 
         # Phase 3: Queue downloads
         total_jobs = len(jobs)
         yield _emit({"status": "installing", "message": f"Queuing {total_jobs} model downloads...", "progress": 10})
 
         queued = 0
-        for idx, job in enumerate(jobs):
-            try:
-                job_id = await download_service.start_huggingface_download(
-                    repo_id=job["repo_id"],
-                    model_type=job["model_type"],
-                    prefer_pre_quantized=payload.prefer_pre_quantized,
-                )
-                if not job_id:
-                    raise RuntimeError("Download was not queued")
-                queued += 1
-                yield _emit({
-                    "status": "queued",
-                    "message": f"Started: {job['repo_id']}",
-                    "progress": 10 + int(85 * idx / max(total_jobs, 1)),
-                    "job_id": job_id,
-                    "repo_id": job["repo_id"],
-                })
-            except Exception as exc:
-                logger.warning("Failed to queue %s: %s", job["repo_id"], exc)
-                # Generic message only; the exception detail stays in the
-                # server log (CodeQL py/stack-trace-exposure, issue #2079).
-                yield _emit({
-                    "status": "failed",
-                    "message": f"Failed: {job['repo_id']}",
-                    "progress": 10 + int(85 * idx / max(total_jobs, 1)),
-                })
+        async for update, count in _queue_setup_downloads(
+            download_service, jobs, payload, total_jobs
+        ):
+            queued = count
+            yield _emit(update)
 
         if queued < total_jobs:
             status = "partial" if queued else "failed"

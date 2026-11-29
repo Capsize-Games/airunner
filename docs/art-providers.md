@@ -149,6 +149,21 @@ Selection is therefore exactly the validated `provider`
 value, defaulting to `"local"`. To change provider, the
 caller sends a new request with the other `provider` value.
 
+## Web picker (airunnerweb)
+
+The external picker builds against this contract only. It
+sends `provider` (`"local"` default, `"muse"` opt-in) on
+`POST /api/v1/art/generate` and nothing else provider-related.
+
+- Offer `local` always; offer `muse` only when the service
+  reports the Muse runtime ready (health descriptor with
+  `provider="muse"` on the `ART`/`muse`/`cloud` route).
+- Consent copy: generating with Muse sends the prompt off the
+  host to Meta; local generation keeps it on the host. Get
+  explicit opt-in before sending a `provider="muse"` request.
+- The picker never reads, stores, or sends `MODEL_API_KEY`.
+  The key lives in the service environment only.
+
 ## Pricing and limits
 
 This document does not state Muse pricing, rate limits, or

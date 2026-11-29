@@ -1,10 +1,12 @@
 """Service-owned knowledge base helpers."""
 
+import os
 import re
+import tempfile
 import threading
 from datetime import date
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from airunner_common.settings import AIRUNNER_BASE_PATH, AIRUNNER_LOG_LEVEL
 from airunner_services.data.tenant import get_tenant_key
@@ -89,6 +91,29 @@ def knowledge_source_identity(tenant: str, filename: str) -> str:
     return f"knowledge-file:{scope}:{Path(filename).stem}"
 
 
+def _write_text_atomically(path: Path, content: str) -> None:
+    """Write text via a staging file plus an atomic rename.
+
+    A crash or kill mid-write leaves the previous file intact
+    instead of a truncated one. IO failures propagate to the
+    caller instead of being swallowed.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=str(path.parent),
+        prefix=f".{path.name}.tmp-",
+        delete=False,
+    ) as stream:
+        stream.write(content)
+        stream.flush()
+        os.fsync(stream.fileno())
+        temporary = stream.name
+    os.replace(temporary, path)
+
+
 def _strip_bullet(line: str) -> str:
     """Return one fact line without its bullet marker."""
     stripped = line.strip()
@@ -135,28 +160,43 @@ class KnowledgeBase:
     def _get_file_path(self, date_str: Optional[str] = None) -> Path:
         if date_str is None:
             return self._get_today_path()
-        return self.knowledge_dir / f"{date_str}.md"
+        # Confine every date-addressed access to the knowledge directory.
+        # Without strict validation a crafted date (``../../...``) escapes
+        # the store on read and, worse, on update/delete rewrites.
+        try:
+            parsed = date.fromisoformat(date_str) if isinstance(date_str, str) else None
+        except ValueError:
+            parsed = None
+        if parsed is None or parsed.isoformat() != date_str:
+            raise ValueError(f"invalid knowledge date: {date_str!r}")
+        return self.knowledge_dir / f"{parsed.isoformat()}.md"
 
     def _ensure_today_file(self) -> Path:
         path = self._get_today_path()
         if not path.exists():
             today = date.today().isoformat()
-            path.write_text(get_daily_template(today), encoding="utf-8")
+            _write_text_atomically(path, get_daily_template(today))
             self.logger.info("Created new knowledge file: %s", path)
         return path
 
     def list_files(self) -> List[Path]:
+        """Return knowledge files newest-first by date stem."""
         files = list(self.knowledge_dir.glob("*.md"))
         files.sort(key=lambda path: path.stem, reverse=True)
         return files
 
     def read_file(self, date_str: Optional[str] = None) -> str:
+        """Return one knowledge file, or empty when missing.
+
+        A malformed date string raises ``ValueError``.
+        """
         path = self._get_file_path(date_str)
         if path.exists():
             return path.read_text(encoding="utf-8")
         return ""
 
     def read_all(self, max_files: int = 30) -> str:
+        """Return the newest knowledge files as one labeled document."""
         parts = []
         for path in self.list_files()[:max_files]:
             content = path.read_text(encoding="utf-8")
@@ -225,13 +265,14 @@ class KnowledgeBase:
         section: str = "Notes",
         date_str: Optional[str] = None,
     ) -> bool:
+        """Append one non-duplicate fact to a dated knowledge section."""
         path = (
             self._ensure_today_file()
             if date_str is None
             else self._get_file_path(date_str)
         )
         if date_str is not None and not path.exists():
-            path.write_text(get_daily_template(date_str), encoding="utf-8")
+            _write_text_atomically(path, get_daily_template(date_str))
 
         content = path.read_text(encoding="utf-8")
         section_pattern = rf"^## {re.escape(section)}\s*$"
@@ -267,7 +308,7 @@ class KnowledgeBase:
             + "\n\n"
             + content[section_end:].lstrip()
         )
-        path.write_text(new_content, encoding="utf-8")
+        _write_text_atomically(path, new_content)
         self.logger.info(
             "Added fact to %s (%s)",
             section,
@@ -283,6 +324,7 @@ class KnowledgeBase:
         date_str: Optional[str] = None,
         is_regex: bool = False,
     ) -> Tuple[bool, int]:
+        """Replace every occurrence of one fact; return ``(changed, count)``."""
         files = (
             [self._get_file_path(date_str)] if date_str else self.list_files()
         )
@@ -299,7 +341,7 @@ class KnowledgeBase:
                 new_content = content.replace(old_text, new_text)
 
             if count > 0:
-                path.write_text(new_content, encoding="utf-8")
+                _write_text_atomically(path, new_content)
                 total_count += count
                 self.logger.info("Updated %d in %s", count, path.name)
 
@@ -313,6 +355,7 @@ class KnowledgeBase:
         date_str: Optional[str] = None,
         is_regex: bool = False,
     ) -> Tuple[bool, int]:
+        """Delete every line matching one fact; return ``(changed, count)``."""
         files = (
             [self._get_file_path(date_str)] if date_str else self.list_files()
         )
@@ -333,7 +376,7 @@ class KnowledgeBase:
 
             if deleted > 0:
                 new_content = re.sub(r"\n{3,}", "\n\n", "\n".join(new_lines))
-                path.write_text(new_content, encoding="utf-8")
+                _write_text_atomically(path, new_content)
                 total_count += deleted
                 self.logger.info("Deleted %d in %s", deleted, path.name)
 
@@ -344,6 +387,7 @@ class KnowledgeBase:
     def search(
         self, query: str, max_results: int = 10
     ) -> List[Dict[str, str]]:
+        """Search knowledge lines and return ranked matches with context."""
         query_words = query.lower().split()
         min_score = (
             max(2, len(query_words) // 2) if len(query_words) > 2 else 1
@@ -377,6 +421,7 @@ class KnowledgeBase:
         return results[:max_results]
 
     def get_context(self, max_chars: int = 3000) -> str:
+        """Return bounded, de-duplicated background facts for prompting."""
         facts = []
         for path in self.list_files()[:7]:
             content = path.read_text(encoding="utf-8")
@@ -417,9 +462,16 @@ class KnowledgeBase:
         return context
 
     def get_all_files_for_rag(self) -> List[str]:
+        """Return absolute paths for every knowledge file."""
         return [str(path.absolute()) for path in self.list_files()]
 
-    def ensure_rag_indexed(self, agent=None) -> bool:
+    def ensure_rag_indexed(self, agent: Any = None) -> bool:
+        """Index knowledge files explicitly (never from a model tool call).
+
+        Indexing is request preparation or route/worker intake work. Search
+        paths below must not call this: a model tool call searches already
+        indexed content and never discovers or registers files.
+        """
         if self._rag_indexed:
             return True
 
@@ -480,12 +532,27 @@ class KnowledgeBase:
         self,
         query: str,
         k: int = 5,
-        agent=None,
+        agent: Any = None,
+        doc_ids: Optional[Sequence[str]] = None,
     ) -> List[str]:
+        """Search indexed knowledge, honoring an explicit per-request scope.
+
+        ``None`` keeps the standalone behavior: RAG search without a document
+        filter plus a keyword fallback over the markdown store. An explicit
+        tuple, including an empty tuple, is a request scope: only indexed
+        content for those documents is searched, no keyword fallback widens
+        the result, and nothing is indexed or registered as a side effect.
+        """
+        if doc_ids is not None and len(tuple(doc_ids)) == 0:
+            return []
         try:
             if agent and hasattr(agent, "search"):
-                self.ensure_rag_indexed(agent)
-                results = agent.search(query, k=k * 2)
+                if doc_ids is None:
+                    results = agent.search(query, k=k * 2)
+                else:
+                    results = agent.search(
+                        query, k=k * 2, doc_ids=list(doc_ids)
+                    )
                 knowledge_results = []
                 knowledge_dir_str = str(self.knowledge_dir)
                 for result in results:
@@ -501,10 +568,15 @@ class KnowledgeBase:
                 if knowledge_results:
                     return knowledge_results
 
+            if doc_ids is not None:
+                return []
+
             self.logger.debug("Using keyword search (no RAG agent)")
             return [item["line"] for item in self.search(query, max_results=k)]
         except Exception as exc:
             self.logger.error("RAG search failed: %s", exc)
+            if doc_ids is not None:
+                return []
             return [item["line"] for item in self.search(query, max_results=k)]
 
 

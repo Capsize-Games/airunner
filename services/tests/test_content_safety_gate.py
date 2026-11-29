@@ -503,6 +503,20 @@ class _DirectManagerStub:
         self.image_request = request
         self.logger = logging.getLogger("content-safety-choke-test")
 
+    def _prepare_generation(self) -> object:
+        """Delegate to the real preparation; the gate must deny first.
+
+        The extraction moved the gate call into this helper; the gate
+        is its first statement, so a denial here (before any
+        stub-missing pipeline attribute is touched) still proves the
+        gate runs before pipeline work.
+        """
+        from airunner_services.art.managers.stablediffusion.mixins import (
+            sd_image_generation_mixin as mixin,
+        )
+
+        return mixin.SDImageGenerationMixin._prepare_generation(self)
+
 
 def _blocked_request(
     callback: Callable[[str], None] | None = None,

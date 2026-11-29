@@ -81,42 +81,62 @@ class HuggingFaceDownloader:
             List of file info dicts with 'path', 'size', etc.
         """
         api_key = self._get_huggingface_api_key()
-
-        # Prepare headers with authentication if available
         headers = {}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 
-        def fetch_directory(path: str = "") -> List[Dict[str, any]]:
-            """Fetch files from a directory path."""
-            if path:
-                api_url = f"https://huggingface.co/api/models/{repo_id}/tree/{revision}/{path}"
-            else:
-                api_url = f"https://huggingface.co/api/models/{repo_id}/tree/{revision}"
-
-            try:
-                response = requests.get(api_url, headers=headers, timeout=30)
-                response.raise_for_status()
-                return response.json()
-            except Exception as e:
-                raise RuntimeError(
-                    f"Failed to list files for {repo_id}/{path}: {e}"
-                )
-
-        # Fetch root level
         all_files = []
-        items = fetch_directory()
-
+        items = self._fetch_huggingface_directory(repo_id, revision, headers)
         for item in items:
             if item.get("type") == "directory" and recursive:
-                # Recursively fetch subdirectory contents
-                subdir_path = item.get("path", "")
-                subdir_files = fetch_directory(subdir_path)
+                subdir_files = self._fetch_huggingface_directory(
+                    repo_id, revision, headers, item.get("path", "")
+                )
                 all_files.extend(subdir_files)
             else:
                 all_files.append(item)
-
         return all_files
+
+    def _fetch_huggingface_directory(
+        self, repo_id: str, revision: str, headers: Dict[str, str], path: str = ""
+    ) -> List[Dict[str, any]]:
+        """Fetch one HuggingFace directory listing over a pinned fetch."""
+        from urllib.parse import urljoin
+
+        from airunner_services.url_safety import (
+            SSRFBlocked,
+            pinned_dns,
+            validate_url_for_fetch,
+        )
+
+        if path:
+            api_url = f"https://huggingface.co/api/models/{repo_id}/tree/{revision}/{path}"
+        else:
+            api_url = f"https://huggingface.co/api/models/{repo_id}/tree/{revision}"
+        try:
+            current_url = api_url
+            for _ in range(4):
+                target = validate_url_for_fetch(current_url)
+                with pinned_dns(target):
+                    candidate = requests.get(
+                        current_url,
+                        headers=headers,
+                        timeout=30,
+                        allow_redirects=False,
+                    )
+                if candidate.status_code not in (301, 302, 303, 307, 308):
+                    candidate.raise_for_status()
+                    return candidate.json()
+                location = candidate.headers.get("location")
+                candidate.close()
+                if not location:
+                    raise SSRFBlocked("redirect without location")
+                current_url = urljoin(current_url, location)
+            raise SSRFBlocked("too many redirects")
+        except Exception as e:
+            raise RuntimeError(
+                f"Failed to list files for {repo_id}/{path}: {e}"
+            )
 
     def download_file(
         self,
@@ -140,27 +160,9 @@ class HuggingFaceDownloader:
         Returns:
             Path to downloaded file
         """
-        # Validate untrusted URL parts before any fetch: the revision is
-        # one path segment and the filename must stay inside local_dir.
-        from airunner_services.downloads.huggingface import safe_hf_filename
-        from airunner_services.runtimes.file_policy import PathPolicyError
-
-        if (
-            not revision
-            or "/" in revision
-            or "\\" in revision
-            or ".." in revision
-        ):
-            raise ValueError(f"HuggingFace revision is not allowed: {revision!r}")
-        filename = safe_hf_filename(filename)
-        base_dir = Path(local_dir).resolve()
-        local_path = (base_dir / filename).resolve()
-        try:
-            local_path.relative_to(base_dir)
-        except ValueError:
-            raise PathPolicyError(
-                "HuggingFace file path escapes the model directory"
-            ) from None
+        local_path, filename = self._resolve_hf_local_path(
+            filename, local_dir, revision
+        )
 
         # Construct download URL
         url = f"{self.BASE_URL}/{repo_id}/resolve/{revision}/{filename}"
@@ -186,69 +188,14 @@ class HuggingFaceDownloader:
             # followed manually (with a hard hop cap) so a model URL can
             # never redirect the downloader onto loopback or
             # private-network addresses.
-            from urllib.parse import urljoin
-
-            from airunner_services.url_safety import (
-                SSRFBlocked,
-                validate_url_for_fetch,
+            response = self._fetch_with_redirect_cap(url, headers)
+            return self._stream_response_to_file(
+                response,
+                local_path,
+                filename,
+                progress_callback,
+                cancel_callback,
             )
-
-            current_url = url
-            response = None
-            for _ in range(4):
-                validate_url_for_fetch(current_url)
-                candidate = requests.get(
-                    current_url,
-                    headers=headers,
-                    stream=True,
-                    timeout=60,
-                    allow_redirects=False,
-                )
-                if candidate.status_code not in (301, 302, 303, 307, 308):
-                    response = candidate
-                    break
-                location = candidate.headers.get("location")
-                candidate.close()
-                if not location:
-                    raise SSRFBlocked("redirect without location")
-                current_url = urljoin(current_url, location)
-            else:
-                raise SSRFBlocked("too many redirects")
-            assert response is not None
-            final_url = getattr(response, "url", "") or current_url
-            if isinstance(final_url, str) and final_url != current_url:
-                validate_url_for_fetch(final_url)
-            response.raise_for_status()
-
-            total_size = int(response.headers.get("content-length", 0))
-            downloaded = 0
-            part_path = local_path.with_name(local_path.name + ".part")
-
-            try:
-                with open(part_path, "wb") as f:
-                    for chunk in response.iter_content(chunk_size=8192):
-                        if cancel_callback and cancel_callback():
-                            raise DownloadCancelledError(
-                                f"Cancelled download for {filename}"
-                            )
-                        if chunk:
-                            f.write(chunk)
-                            downloaded += len(chunk)
-
-                            if progress_callback and total_size > 0:
-                                progress_callback(downloaded, total_size)
-                if total_size > 0 and downloaded != total_size:
-                    raise RuntimeError(
-                        f"Truncated download for {filename}: "
-                        f"{downloaded} of {total_size} bytes"
-                    )
-                os.replace(part_path, local_path)
-            except BaseException:
-                part_path.unlink(missing_ok=True)
-                raise
-
-            logger.info("Downloaded: %s", local_path)
-            return local_path
 
         except DownloadCancelledError:
             raise
@@ -256,6 +203,109 @@ class HuggingFaceDownloader:
             raise RuntimeError(
                 f"Failed to download {filename} from {repo_id}: {e}"
             )
+
+    def _resolve_hf_local_path(
+        self, filename: str, local_dir: str, revision: str
+    ) -> tuple[Path, str]:
+        """Validate untrusted URL parts and return the local target path."""
+        from airunner_services.downloads.huggingface import safe_hf_filename
+        from airunner_services.runtimes.file_policy import PathPolicyError
+
+        if (
+            not revision
+            or "/" in revision
+            or "\\" in revision
+            or ".." in revision
+        ):
+            raise ValueError(f"HuggingFace revision is not allowed: {revision!r}")
+        filename = safe_hf_filename(filename)
+        base_dir = Path(local_dir).resolve()
+        local_path = (base_dir / filename).resolve()
+        try:
+            local_path.relative_to(base_dir)
+        except ValueError:
+            raise PathPolicyError(
+                "HuggingFace file path escapes the model directory"
+            ) from None
+        return local_path, filename
+
+    def _fetch_with_redirect_cap(self, url: str, headers: dict):
+        """GET one URL following at most 3 validated redirects."""
+        from urllib.parse import urljoin
+
+        from airunner_services.url_safety import (
+            SSRFBlocked,
+            pinned_dns,
+            validate_url_for_fetch,
+        )
+
+        current_url = url
+        response = None
+        for _ in range(4):
+            target = validate_url_for_fetch(current_url)
+            with pinned_dns(target):
+                candidate = requests.get(
+                    current_url,
+                    headers=headers,
+                    stream=True,
+                    timeout=60,
+                    allow_redirects=False,
+                )
+            if candidate.status_code not in (301, 302, 303, 307, 308):
+                response = candidate
+                break
+            location = candidate.headers.get("location")
+            candidate.close()
+            if not location:
+                raise SSRFBlocked("redirect without location")
+            current_url = urljoin(current_url, location)
+        else:
+            raise SSRFBlocked("too many redirects")
+        assert response is not None
+        final_url = getattr(response, "url", "") or current_url
+        if isinstance(final_url, str) and final_url != current_url:
+            validate_url_for_fetch(final_url)
+        response.raise_for_status()
+        return response
+
+    def _stream_response_to_file(
+        self,
+        response,
+        local_path: Path,
+        filename: str,
+        progress_callback: Optional[Callable[[int, int], None]],
+        cancel_callback: Optional[Callable[[], bool]],
+    ) -> Path:
+        """Stream one response to disk with progress and cancel checks."""
+        total_size = int(response.headers.get("content-length", 0))
+        downloaded = 0
+        part_path = local_path.with_name(local_path.name + ".part")
+
+        try:
+            with open(part_path, "wb") as f:
+                for chunk in response.iter_content(chunk_size=8192):
+                    if cancel_callback and cancel_callback():
+                        raise DownloadCancelledError(
+                            f"Cancelled download for {filename}"
+                        )
+                    if chunk:
+                        f.write(chunk)
+                        downloaded += len(chunk)
+
+                        if progress_callback and total_size > 0:
+                            progress_callback(downloaded, total_size)
+            if total_size > 0 and downloaded != total_size:
+                raise RuntimeError(
+                    f"Truncated download for {filename}: "
+                    f"{downloaded} of {total_size} bytes"
+                )
+            os.replace(part_path, local_path)
+        except BaseException:
+            part_path.unlink(missing_ok=True)
+            raise
+
+        logger.info("Downloaded: %s", local_path)
+        return local_path
 
     def download_model(
         self,
@@ -299,33 +349,9 @@ class HuggingFaceDownloader:
             model_type, self.REQUIRED_FILES["llm"]
         )
 
-        files_to_download = []
-        for file_info in files:
-            filename = file_info.get("path", "")
-
-            # Skip directories
-            if file_info.get("type") == "directory":
-                continue
-
-            # Always download required files
-            if filename in required_files:
-                files_to_download.append(filename)
-                continue
-
-            # Apply include/exclude patterns
-            if include_patterns:
-                if not any(
-                    self._match_pattern(filename, p) for p in include_patterns
-                ):
-                    continue
-
-            if exclude_patterns:
-                if any(
-                    self._match_pattern(filename, p) for p in exclude_patterns
-                ):
-                    continue
-
-            files_to_download.append(filename)
+        files_to_download = self._select_model_files(
+            files, required_files, include_patterns, exclude_patterns
+        )
 
         # Download files
         logger.info(
@@ -333,7 +359,8 @@ class HuggingFaceDownloader:
         )
         for filename in files_to_download:
 
-            def file_progress(downloaded, total):
+            def file_progress(downloaded: int, total: int) -> None:
+                """Report progress for one model file."""
                 if progress_callback:
                     progress_callback(filename, downloaded, total)
 
@@ -348,6 +375,29 @@ class HuggingFaceDownloader:
 
         logger.info("Model downloaded to: %s", local_dir)
         return local_dir
+
+    def _select_model_files(self, files, required_files, include_patterns, exclude_patterns) -> List[str]:
+        """Filter one file listing to the files to download."""
+        files_to_download = []
+        for file_info in files:
+            filename = file_info.get("path", "")
+            if file_info.get("type") == "directory":
+                continue
+            if filename in required_files:
+                files_to_download.append(filename)
+                continue
+            if include_patterns:
+                if not any(
+                    self._match_pattern(filename, p) for p in include_patterns
+                ):
+                    continue
+            if exclude_patterns:
+                if any(
+                    self._match_pattern(filename, p) for p in exclude_patterns
+                ):
+                    continue
+            files_to_download.append(filename)
+        return files_to_download
 
     def download_gguf_model(
         self,
@@ -387,7 +437,8 @@ class HuggingFaceDownloader:
 
         local_dir.mkdir(parents=True, exist_ok=True)
 
-        def file_progress(downloaded, total):
+        def file_progress(downloaded: int, total: int) -> None:
+            """Report progress for the GGUF file."""
             if progress_callback:
                 progress_callback(filename, downloaded, total)
 

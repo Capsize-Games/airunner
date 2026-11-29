@@ -262,6 +262,40 @@ def _batch_jobs(args) -> list[dict]:
 
 
 def main() -> int:
+    """Run the art service runtime probe and return an exit code."""
+    args = _parse_probe_args()
+    model_path = Path(args.model_path)
+    resolved = _resolve_probe_inputs(args, model_path)
+    if resolved is None:
+        return 1
+    image_path, mask_path, active_rect = resolved
+    early = _check_probe_support(args, model_path)
+    if early is not None:
+        return early
+
+    output_root = Path(args.output_root)
+    output_root.mkdir(parents=True, exist_ok=True)
+
+    reset_engine()
+    setup_database()
+    _seed_art_runtime_settings(
+        runtime_root=Path(args.runtime_root),
+        output_root=output_root,
+        version=args.version,
+        scheduler=args.scheduler,
+        pipeline_action=args.pipeline_action,
+        width=args.width,
+        height=args.height,
+        steps=args.steps,
+        dtype=args.dtype,
+    )
+    return _run_probe_service(
+        args, output_root, model_path, image_path, mask_path, active_rect
+    )
+
+
+def _parse_probe_args():
+    """Parse the probe command-line arguments."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--model-path", required=True)
     parser.add_argument("--version", required=True)
@@ -283,22 +317,30 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=1234)
     parser.add_argument("--guidance", type=float, default=5.0)
     parser.add_argument("--dtype", type=str, default="bfloat16")
-    args = parser.parse_args()
+    return parser.parse_args()
 
-    model_path = Path(args.model_path)
+
+def _resolve_probe_inputs(args, model_path: Path):
+    """Resolve source paths; None means validation failed (already emitted)."""
     if not model_path.exists():
         _emit_result("failed", reason=f"Missing model path: {model_path}")
-        return 1
+        return None
     if not args.prompt and not args.batch:
         _emit_result("failed", reason="Need --prompt or --batch")
-        return 1
+        return None
 
     image_path = Path(args.image_path) if args.image_path else None
     mask_path = Path(args.mask_path) if args.mask_path else None
     active_rect = None
     if args.active_rect:
         active_rect = json.loads(args.active_rect)
+    if not _check_probe_source_images(args, image_path, mask_path):
+        return None
+    return image_path, mask_path, active_rect
 
+
+def _check_probe_source_images(args, image_path, mask_path) -> bool:
+    """Validate pipeline source image/mask presence; emit on failure."""
     if args.pipeline_action in {"img2img", "inpaint", "outpaint"}:
         if image_path is None or not image_path.exists():
             _emit_result(
@@ -308,7 +350,7 @@ def main() -> int:
                     f"{image_path}"
                 ),
             )
-            return 1
+            return False
 
     if args.pipeline_action in {"inpaint", "outpaint"}:
         if mask_path is None or not mask_path.exists():
@@ -319,8 +361,12 @@ def main() -> int:
                     f"{mask_path}"
                 ),
             )
-            return 1
+            return False
+    return True
 
+
+def _check_probe_support(args, model_path: Path):
+    """Return an exit code to stop the probe, or None to continue."""
     if args.version == "Z-Image Turbo":
         supported_actions = _zimage_supported_pipeline_actions()
         if args.pipeline_action not in supported_actions:
@@ -335,10 +381,9 @@ def main() -> int:
             )
             return 0
 
-    cuda_ready, reason = _cuda_ready()
-    if not cuda_ready:
-        _emit_result("skipped", reason=reason)
-        return 0
+    gpu_early = _check_probe_gpu_ready()
+    if gpu_early is not None:
+        return gpu_early
 
     if args.version == "Z-Image Turbo":
         load_mode = get_active_zimage_load_mode(model_path)
@@ -352,24 +397,22 @@ def main() -> int:
                 ),
             )
             return 0
+    return None
 
-    output_root = Path(args.output_root)
-    output_root.mkdir(parents=True, exist_ok=True)
 
-    reset_engine()
-    setup_database()
-    _seed_art_runtime_settings(
-        runtime_root=Path(args.runtime_root),
-        output_root=output_root,
-        version=args.version,
-        scheduler=args.scheduler,
-        pipeline_action=args.pipeline_action,
-        width=args.width,
-        height=args.height,
-        steps=args.steps,
-        dtype=args.dtype,
-    )
+def _check_probe_gpu_ready():
+    """Return 0 when no CUDA is usable, else None to continue."""
+    cuda_ready, reason = _cuda_ready()
+    if not cuda_ready:
+        _emit_result("skipped", reason=reason)
+        return 0
+    return None
 
+
+def _run_probe_service(
+    args, output_root: Path, model_path: Path, image_path, mask_path, active_rect
+) -> int:
+    """Run the headless service, jobs, and cleanup lifecycle."""
     app = None
     try:
         app = ServiceApp(
@@ -378,80 +421,107 @@ def main() -> int:
         )
         client = LocalFallbackArtClient(signal_source=app)
         jobs = _batch_jobs(args)
-        failures = 0
-        for job in jobs:
-            progress_updates = []
-            response = client.invoke_with_progress(
-                _build_request(
-                    model_path=model_path,
-                    version=args.version,
-                    scheduler=args.scheduler,
-                    prompt=job["prompt"],
-                    pipeline_action=args.pipeline_action,
-                    image_path=image_path,
-                    mask_path=mask_path,
-                    strength=args.strength,
-                    active_rect=active_rect,
-                    width=job["width"],
-                    height=job["height"],
-                    steps=job["steps"],
-                    seed=job["seed"],
-                    guidance=job["guidance"],
-                ),
-                progress_updates.append,
-            )
-            if response.status is not EnvelopeStatus.SUCCEEDED:
-                _emit_result(
-                    "failed",
-                    reason="Art invocation did not succeed",
-                    response_status=response.status.value,
-                    out=job["out"],
-                )
-                failures += 1
-                continue
-
-            images = response.payload.get("images") or []
-            if not images:
-                _emit_result(
-                    "failed",
-                    reason="Art invocation returned no images",
-                    response_status=response.status.value,
-                    out=job["out"],
-                )
-                failures += 1
-                continue
-
-            raw_image = base64.b64decode(images[0])
-            saved_path = output_root / job["out"]
-            saved_path.write_bytes(raw_image)
-            with Image.open(io.BytesIO(raw_image)) as image:
-                _emit_result(
-                    "succeeded",
-                    response_status=response.status.value,
-                    image_count=len(images),
-                    image_size=list(image.size),
-                    progress_count=len(progress_updates),
-                    image_path=str(saved_path),
-                    out=job["out"],
-                )
-        if failures and args.batch:
-            _emit_result(
-                "failed",
-                reason=(
-                    f"Batch failed: {failures} of {len(jobs)} "
-                    "jobs failed"
-                ),
-                failures=failures,
-                failure_count=failures,
-                failed_count=failures,
-                total_jobs=len(jobs),
-            )
+        failures = _run_probe_jobs(
+            client, jobs, args, output_root, model_path,
+            image_path, mask_path, active_rect,
+        )
         return 1 if failures else 0
     except Exception as exc:
         _emit_result("failed", reason=str(exc))
         return 1
     finally:
         _cleanup_service_app(app)
+
+
+def _run_probe_jobs(
+    client, jobs, args, output_root: Path, model_path: Path,
+    image_path, mask_path, active_rect,
+) -> int:
+    """Run every batch job and return the failure count."""
+    failures = 0
+    for job in jobs:
+        if not _run_probe_job(
+            client, job, args, output_root, model_path,
+            image_path, mask_path, active_rect,
+        ):
+            failures += 1
+    if failures and args.batch:
+        _emit_result(
+            "failed",
+            reason=(
+                f"Batch failed: {failures} of {len(jobs)} "
+                "jobs failed"
+            ),
+            failures=failures,
+            failure_count=failures,
+            failed_count=failures,
+            total_jobs=len(jobs),
+        )
+    return failures
+
+
+def _run_probe_job(
+    client, job, args, output_root: Path, model_path: Path,
+    image_path, mask_path, active_rect,
+) -> bool:
+    """Invoke one job through the art client; True when it succeeded."""
+    progress_updates = []
+    response = client.invoke_with_progress(
+        _build_request(
+            model_path=model_path,
+            version=args.version,
+            scheduler=args.scheduler,
+            prompt=job["prompt"],
+            pipeline_action=args.pipeline_action,
+            image_path=image_path,
+            mask_path=mask_path,
+            strength=args.strength,
+            active_rect=active_rect,
+            width=job["width"],
+            height=job["height"],
+            steps=job["steps"],
+            seed=job["seed"],
+            guidance=job["guidance"],
+        ),
+        progress_updates.append,
+    )
+    if response.status is not EnvelopeStatus.SUCCEEDED:
+        _emit_result(
+            "failed",
+            reason="Art invocation did not succeed",
+            response_status=response.status.value,
+            out=job["out"],
+        )
+        return False
+    return _save_probe_result(response, job, output_root, progress_updates)
+
+
+def _save_probe_result(response, job, output_root: Path, progress_updates) -> bool:
+    """Save one result image; False (with an event) when there are none."""
+    images = response.payload.get("images") or []
+    if not images:
+        _emit_result(
+            "failed",
+            reason="Art invocation returned no images",
+            response_status=response.status.value,
+            out=job["out"],
+        )
+        return False
+
+    raw_image = base64.b64decode(images[0])
+    saved_path = output_root / job["out"]
+    saved_path.write_bytes(raw_image)
+    with Image.open(io.BytesIO(raw_image)) as image:
+        _emit_result(
+            "succeeded",
+            response_status=response.status.value,
+            image_count=len(images),
+            image_size=list(image.size),
+            progress_count=len(progress_updates),
+            image_path=str(saved_path),
+            out=job["out"],
+        )
+    return True
 
 
 if __name__ == "__main__":

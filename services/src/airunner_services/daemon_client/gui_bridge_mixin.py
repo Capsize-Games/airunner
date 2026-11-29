@@ -9,11 +9,14 @@ canonical HTTP client so the GUI and daemon stay in lockstep.
 from __future__ import annotations
 
 import io
+import logging
 import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
 from airunner_common.contract_enums import SignalCode
+
+logger = logging.getLogger(__name__)
 
 
 class APIBridgeError(RuntimeError):
@@ -50,6 +53,14 @@ class GuiBridgeMixin:
         try:
             return self.is_available()
         except Exception:
+            # "Not reachable" is the documented False fallback; log at
+            # debug so a broken client does not look identical to a
+            # missing daemon. The mixin has no guaranteed logger, so
+            # fall back to the module logger.
+            (getattr(self, "logger", None) or logger).debug(
+                "Daemon reachability check failed",
+                exc_info=True,
+            )
             return False
 
     def generate_image(
@@ -444,6 +455,12 @@ class GuiBridgeMixin:
                 image = Image.open(io.BytesIO(png_bytes))
                 images.append(image.copy())
             except Exception:
+                # One corrupt payload must not discard the batch; the
+                # skip is per-image, so debug-log with traceback.
+                logger.debug(
+                    "Skipping image payload that failed to decode",
+                    exc_info=True,
+                )
                 continue
         return images
 

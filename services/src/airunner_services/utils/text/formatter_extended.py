@@ -1,4 +1,6 @@
 import re
+from typing import Any
+
 import markdown
 from markdown.extensions.codehilite import CodeHiliteExtension
 from markdown.extensions.fenced_code import FencedCodeExtension
@@ -102,6 +104,45 @@ class FormatterExtended:
         return False
 
     @staticmethod
+    def _highlight_code_block(match: re.Match[str]) -> str:
+        """Return highlighted HTML for one fenced code block."""
+        language = match.group(1) or "text"
+        code = match.group(2)
+        if language.lower() == "markdown":
+            from pygments.lexers.special import TextLexer
+
+            lexer = TextLexer(stripall=True)
+        else:
+            try:
+                lexer = get_lexer_by_name(language, stripall=True)
+            except pygments.util.ClassNotFound:
+                try:
+                    lexer = guess_lexer(code, stripall=True)
+                except pygments.util.ClassNotFound:
+                    from pygments.lexers.special import TextLexer
+
+                    lexer = TextLexer(stripall=True)
+        formatter = HtmlFormatter(
+            cssclass=f"codehilite lang-{language}",
+            linenos=False,
+            linenostart=1,
+            linenospecial=0,
+            lineseparator="\n",
+            hl_lines=[],
+            nowrap=False,
+            full=False,
+            noclasses=False,
+        )
+        highlighted_code = highlight(code, lexer, formatter)
+        if language.lower() == "markdown":
+            highlighted_code = re.sub(
+                r'(</span>)(<span class="[^\"]+">)',
+                r"\1<br>\2",
+                highlighted_code,
+            )
+        return highlighted_code
+
+    @staticmethod
     def render_markdown_to_html(markdown_string: str) -> str:
         """
         Converts a Markdown string to HTML with syntax highlighting for code blocks.
@@ -111,51 +152,15 @@ class FormatterExtended:
         if num_triple_backticks % 2 == 1:
             markdown_string += "\n```"
 
-        def process_code_blocks(text):
+        def process_code_blocks(text: str) -> str:
+            """Highlight every fenced code block in one document."""
             pattern = r"```\s*(\w+)?\s*\n(.*?)\n\s*```"
-
-            def replace_code_block(match):
-                language = match.group(1) or "text"
-                code = match.group(2)
-                if language.lower() == "markdown":
-                    from pygments.lexers.special import TextLexer
-
-                    lexer = TextLexer(stripall=True)
-                else:
-                    try:
-                        lexer = get_lexer_by_name(language, stripall=True)
-                    except pygments.util.ClassNotFound:
-                        try:
-                            lexer = guess_lexer(code, stripall=True)
-                        except pygments.util.ClassNotFound:
-                            from pygments.lexers.special import TextLexer
-
-                            lexer = TextLexer(stripall=True)
-                formatter = HtmlFormatter(
-                    cssclass=f"codehilite lang-{language}",
-                    linenos=False,  # Disable line numbers to avoid table layout issues
-                    linenostart=1,
-                    linenospecial=0,
-                    lineseparator="\n",  # Force newline between lines
-                    hl_lines=[],
-                    nowrap=False,
-                    full=False,
-                    noclasses=False,
-                )
-                highlighted_code = highlight(code, lexer, formatter)
-                # Patch: If language is 'markdown', forcibly replace <span> line separators with <br> to preserve newlines
-                if language.lower() == "markdown":
-                    import re
-
-                    # Replace any span-based line separators with <br> if present
-                    highlighted_code = re.sub(
-                        r'(</span>)(<span class="[^\"]+">)',
-                        r"\1<br>\2",
-                        highlighted_code,
-                    )
-                return highlighted_code
-
-            return re.sub(pattern, replace_code_block, text, flags=re.DOTALL)
+            return re.sub(
+                pattern,
+                MarkdownFormatter._highlight_code_block,
+                text,
+                flags=re.DOTALL,
+            )
 
         processed_markdown = process_code_blocks(markdown_string)
 
@@ -176,7 +181,7 @@ class FormatterExtended:
         return html_content
 
     @staticmethod
-    def format_content(content_string) -> dict:
+    def format_content(content_string: Any) -> dict:
         """
         Analyzes the input string, determines its format, and returns a detailed content structure.
 
@@ -190,17 +195,9 @@ class FormatterExtended:
                 - 'original_content': The original input string
                 - 'parts': For mixed content, a list of content parts with their types
         """
-        # Normalize non-string inputs (e.g., multimodal message content lists)
-        if not isinstance(content_string, str):
-            if isinstance(content_string, list):
-                # Extract text fields if present; otherwise fallback to repr
-                text_parts = []
-                for part in content_string:
-                    if isinstance(part, dict) and part.get("type") == "text":
-                        text_parts.append(str(part.get("text", "")))
-                content_string = " ".join(text_parts) if text_parts else str(content_string)
-            else:
-                content_string = str(content_string)
+        content_string = FormatterExtended._normalize_content_string(
+            content_string
+        )
 
         # Always treat triple-backtick code blocks as markdown, even if mixed
         if re.search(r"```.*```", content_string, re.DOTALL):
@@ -217,16 +214,7 @@ class FormatterExtended:
         if re.search(
             r"\$\$.*?\$\$", content_string, re.DOTALL
         ) and not FormatterExtended._is_pure_latex(content_string):
-            parts = []
-            # Split by LaTeX delimiters
-            segments = re.split(
-                r"(\$\$.*?\$\$)", content_string, flags=re.DOTALL
-            )
-            for segment in segments:
-                if segment.startswith("$$") and segment.endswith("$$"):
-                    parts.append({"type": "latex", "content": segment})
-                elif segment.strip():  # Skip empty text segments
-                    parts.append({"type": "text", "content": segment})
+            parts = FormatterExtended._split_mixed_latex(content_string)
 
             return {
                 "type": FormatterExtended.FORMAT_MIXED,
@@ -261,6 +249,35 @@ class FormatterExtended:
                 "original_content": content_string,
                 "parts": [{"type": "text", "content": content_string}],
             }
+
+    @staticmethod
+    def _normalize_content_string(content_string) -> str:
+        """Coerce non-string input into a plain string."""
+        if isinstance(content_string, str):
+            return content_string
+        if isinstance(content_string, list):
+            # Extract text fields if present; otherwise fallback to repr
+            text_parts = []
+            for part in content_string:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    text_parts.append(str(part.get("text", "")))
+            return " ".join(text_parts) if text_parts else str(content_string)
+        return str(content_string)
+
+    @staticmethod
+    def _split_mixed_latex(content_string: str) -> list:
+        """Split text into alternating text/latex part dicts."""
+        parts = []
+        # Split by LaTeX delimiters
+        segments = re.split(
+            r"(\$\$.*?\$\$)", content_string, flags=re.DOTALL
+        )
+        for segment in segments:
+            if segment.startswith("$$") and segment.endswith("$$"):
+                parts.append({"type": "latex", "content": segment})
+            elif segment.strip():  # Skip empty text segments
+                parts.append({"type": "text", "content": segment})
+        return parts
 
     @staticmethod
     def strip_nonlinguistic(text: str) -> str:
@@ -298,7 +315,8 @@ class FormatterExtended:
         text = re.sub(r"`[^`]+`", "[inline code omitted]", text)
 
         # Replace LaTeX math environments with a speakable version
-        def latex_to_speakable(match):
+        def latex_to_speakable(match: re.Match[str]) -> str:
+            """Return one LaTeX expression as speakable text."""
             latex = match.group(0)
             # Remove delimiters
             if latex.startswith("$$") and latex.endswith("$$"):

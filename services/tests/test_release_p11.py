@@ -1,6 +1,7 @@
 """P11: dependency/model license inventory and source manifest.
 
-Proves release-planning/linux-v1/licenses.md exists, tracks every
+Proves services/tests/fixtures/linux-v1/licenses.md (verbatim extract of
+release-planning/linux-v1/licenses.md) exists, tracks every
 bootstrap model and bundle sidecar, pins the P02 constraint lock by
 hash, stages the legal files, states the no-blanket-permission
 guardrail, and keeps unresolved provenance as explicit PENDING or
@@ -87,8 +88,8 @@ def test_legal_sources_present_and_staged() -> None:
     for path in LEGAL_FILES:
         assert path.is_file(), path
     license_text = LEGAL_FILES[0].read_text(encoding="utf-8")
-    assert "GNU GENERAL PUBLIC LICENSE" in license_text
-    assert "Version 3" in license_text
+    assert "Apache License" in license_text
+    assert "Version 2.0" in license_text
     staged = staged_legal_sources(load_spec())
     for path in LEGAL_FILES:
         source = path.relative_to(REPO_ROOT).as_posix()

@@ -44,7 +44,7 @@ router = APIRouter()
 
 
 @router.post("/synthesize")
-async def synthesize_speech(request: TTSHTTPRequest, req: Request):
+async def synthesize_speech(request: TTSHTTPRequest, req: Request) -> Response:
     """
     Convert text to speech.
 
@@ -94,7 +94,7 @@ async def synthesize_speech(request: TTSHTTPRequest, req: Request):
 
 
 @router.get("/models", response_model=List[ModelInfo])
-async def list_models(req: Request):
+async def list_models(req: Request) -> List[ModelInfo]:
     """List models with a supported HTTP audio synthesis path."""
     runtime_registry = getattr(req.app.state, "runtime_registry", None)
     if runtime_registry is None:
@@ -141,49 +141,60 @@ async def list_voices(
 ) -> VoiceCatalogResponse:
     """Return explicit eSpeak IDs or metadata from an already-ready runtime."""
     if model_type is not None:
-        normalized_model = normalize_tts_model_type(model_type)
-        if is_deferred_tts_model_type(normalized_model):
-            raise HTTPException(
-                status_code=503,
-                detail=TTS_BACKEND_UNAVAILABLE_CODE,
-            )
-        if normalized_model not in {"espeak", "espeak-ng", "espeak_ng"}:
-            raise HTTPException(
-                status_code=422,
-                detail="tts_model_type_unsupported",
-            )
-        registry = require_runtime_registry(req)
-        try:
-            client = registry.resolve(
-                RuntimeKind.TTS,
-                provider="local",
-                deployment_mode=RuntimeMode.LOCAL_FALLBACK.value,
-            )
-        except Exception as exc:
-            logger.debug("eSpeak voice catalog is unavailable: %s", exc)
-            raise HTTPException(
-                status_code=503,
-                detail="tts_voice_catalog_unavailable",
-            ) from exc
-        list_voice_ids = getattr(client, "list_voice_ids", None)
-        if not callable(list_voice_ids):
-            raise HTTPException(
-                status_code=503,
-                detail="tts_voice_catalog_unavailable",
-            )
-        try:
-            return VoiceCatalogResponse(
-                voices=await asyncio.to_thread(
-                    list_voice_ids, model_type
-                )
-            )
-        except EspeakRenderError as exc:
-            status_code = 504 if exc.code == "tts_timeout" else 503
-            raise HTTPException(
-                status_code=status_code,
-                detail="tts_voice_catalog_unavailable",
-            ) from exc
+        return await _espeak_voice_catalog(req, model_type)
+    return _registry_voice_catalog(req)
 
+
+async def _espeak_voice_catalog(
+    req: Request, model_type: str
+) -> VoiceCatalogResponse:
+    """Return explicit eSpeak voice IDs for one requested model type."""
+    normalized_model = normalize_tts_model_type(model_type)
+    if is_deferred_tts_model_type(normalized_model):
+        raise HTTPException(
+            status_code=503,
+            detail=TTS_BACKEND_UNAVAILABLE_CODE,
+        )
+    if normalized_model not in {"espeak", "espeak-ng", "espeak_ng"}:
+        raise HTTPException(
+            status_code=422,
+            detail="tts_model_type_unsupported",
+        )
+    registry = require_runtime_registry(req)
+    try:
+        client = registry.resolve(
+            RuntimeKind.TTS,
+            provider="local",
+            deployment_mode=RuntimeMode.LOCAL_FALLBACK.value,
+        )
+    except Exception as exc:
+        logger.debug("eSpeak voice catalog is unavailable: %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail="tts_voice_catalog_unavailable",
+        ) from exc
+    list_voice_ids = getattr(client, "list_voice_ids", None)
+    if not callable(list_voice_ids):
+        raise HTTPException(
+            status_code=503,
+            detail="tts_voice_catalog_unavailable",
+        )
+    try:
+        return VoiceCatalogResponse(
+            voices=await asyncio.to_thread(
+                list_voice_ids, model_type
+            )
+        )
+    except EspeakRenderError as exc:
+        status_code = 504 if exc.code == "tts_timeout" else 503
+        raise HTTPException(
+            status_code=status_code,
+            detail="tts_voice_catalog_unavailable",
+        ) from exc
+
+
+def _registry_voice_catalog(req: Request) -> VoiceCatalogResponse:
+    """Return voice metadata from the first ready TTS runtime."""
     registry = require_runtime_registry(req)
     for mode in (RuntimeMode.LOCAL_FALLBACK, RuntimeMode.SIDECAR):
         try:

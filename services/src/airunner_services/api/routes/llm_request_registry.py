@@ -146,27 +146,25 @@ async def receive_json_or_pending(websocket: Any, pending_events: list[dict]) ->
     return json.loads(text)
 
 
-async def stream_owned_request(
-    websocket: Any,
-    client: Any,
-    envelope: Any,
-    request_id: str,
-    owner: RequestOwner,
-    frame_builder: Any,
-    pending_events: list[dict],
+async def _register_owned_request(
+    websocket: Any, registry: Any, request_id: str, owner: RequestOwner, client: Any
 ) -> bool:
-    """Run one correlated stream while observing disconnects during prefill."""
+    """Register one request, sending the unavailable frame when rejected."""
+    if registry.register(request_id, owner, client):
+        return True
+    await websocket.send_json({
+        "type": "error", "code": "request_id_unavailable",
+        "request_id": request_id, "done": True,
+    })
+    return False
+
+
+def _build_send_stream(websocket, client, envelope, request_id, frame_builder):
+    """Build the coroutine sending one stream until its terminal frame."""
     from .llm_runtime import stream_runtime
 
-    registry = registry_for(websocket.app)
-    if not registry.register(request_id, owner, client):
-        await websocket.send_json({
-            "type": "error", "code": "request_id_unavailable",
-            "request_id": request_id, "done": True,
-        })
-        return False
-
     async def send_stream() -> bool:
+        """Send one stream until its terminal frame is sent."""
         terminal = False
         async for delta in stream_runtime(client, envelope):
             frame = frame_builder(delta)
@@ -179,6 +177,12 @@ async def stream_owned_request(
                 break
         return terminal
 
+    return send_stream
+
+
+def _build_watch_connection(websocket, pending_events):
+    """Build the coroutine buffering prefill-window frames until disconnect."""
+
     async def watch_connection() -> bool:
         """Return True when the peer disconnects or the bounded queue closes."""
         while True:
@@ -190,54 +194,111 @@ async def stream_owned_request(
                 return True
             pending_events.append(event)
 
+    return watch_connection
+
+
+async def stream_owned_request(
+    websocket: Any,
+    client: Any,
+    envelope: Any,
+    request_id: str,
+    owner: RequestOwner,
+    frame_builder: Any,
+    pending_events: list[dict],
+) -> bool:
+    """Run one correlated stream while observing disconnects during prefill."""
+    registry = registry_for(websocket.app)
+    if not await _register_owned_request(
+        websocket, registry, request_id, owner, client
+    ):
+        return False
+
+    send_stream = _build_send_stream(
+        websocket, client, envelope, request_id, frame_builder
+    )
+    watch_connection = _build_watch_connection(
+        websocket, pending_events
+    )
+
     stream_task = asyncio.create_task(send_stream())
     receive_task = asyncio.create_task(watch_connection())
     disconnected = False
     terminal = False
     try:
-        while not stream_task.done():
-            done, _ = await asyncio.wait(
-                {stream_task, receive_task},
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            if receive_task in done:
-                # Normal messages are buffered and the observer keeps waiting.
-                # Disconnects and our bounded-overflow close both terminate
-                # observation, even when server-side close leaves client_state
-                # CONNECTED until another ASGI event arrives.
-                try:
-                    observer_closed = bool(receive_task.result())
-                except Exception:
-                    disconnected = True
-                    break
-                if observer_closed or websocket.client_state.name != "CONNECTED":
-                    disconnected = True
-                    break
-                receive_task = asyncio.create_task(watch_connection())
-        if stream_task.done():
-            try:
-                terminal = bool(stream_task.result())
-            except WebSocketDisconnect:
-                disconnected = True
-            except Exception:
-                if websocket.client_state.name != "CONNECTED":
-                    disconnected = True
-                else:
-                    raise
+        disconnected, terminal = await _supervise_owned_stream(
+            websocket, stream_task, receive_task, watch_connection
+        )
     finally:
-        receive_task.cancel()
-        await asyncio.gather(receive_task, return_exceptions=True)
-        if not terminal:
-            try:
-                await asyncio.wait_for(
-                    asyncio.to_thread(client.cancel, request_id), timeout=5.0
-                )
-            except Exception:
-                pass
-        if not stream_task.done():
-            stream_task.cancel()
-            await asyncio.gather(stream_task, return_exceptions=True)
-        registry.release(request_id, owner)
+        await _teardown_owned_stream(
+            registry, client, request_id, owner, receive_task, stream_task, terminal
+        )
     if disconnected:
         raise WebSocketDisconnect(1000)
     return terminal
+
+
+async def _supervise_owned_stream(
+    websocket: Any, stream_task, receive_task, watch_connection
+):
+    """Supervise one stream until terminal, disconnect, or error.
+
+    Returns:
+        The (disconnected, terminal) pair for the caller.
+    """
+    disconnected = False
+    terminal = False
+    while not stream_task.done():
+        done, _ = await asyncio.wait(
+            {stream_task, receive_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if receive_task in done:
+            # Normal messages are buffered and the observer keeps waiting.
+            # Disconnects and our bounded-overflow close both terminate
+            # observation, even when server-side close leaves client_state
+            # CONNECTED until another ASGI event arrives.
+            try:
+                observer_closed = bool(receive_task.result())
+            except Exception:
+                disconnected = True
+                break
+            if observer_closed or websocket.client_state.name != "CONNECTED":
+                disconnected = True
+                break
+            receive_task = asyncio.create_task(watch_connection())
+    if stream_task.done():
+        try:
+            terminal = bool(stream_task.result())
+        except WebSocketDisconnect:
+            disconnected = True
+        except Exception:
+            if websocket.client_state.name != "CONNECTED":
+                disconnected = True
+            else:
+                raise
+    return disconnected, terminal
+
+
+async def _teardown_owned_stream(
+    registry: Any,
+    client: Any,
+    request_id: str,
+    owner: RequestOwner,
+    receive_task,
+    stream_task,
+    terminal: bool,
+) -> None:
+    """Cancel watchers, cancel the upstream request if needed, release."""
+    receive_task.cancel()
+    await asyncio.gather(receive_task, return_exceptions=True)
+    if not terminal:
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(client.cancel, request_id), timeout=5.0
+            )
+        except Exception:
+            pass
+    if not stream_task.done():
+        stream_task.cancel()
+        await asyncio.gather(stream_task, return_exceptions=True)
+    registry.release(request_id, owner)

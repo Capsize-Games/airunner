@@ -7,6 +7,7 @@ directly; the bridge layer wraps calls through HTTP instead.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import threading
@@ -18,6 +19,8 @@ from sqlalchemy.orm import Session, scoped_session, sessionmaker
 
 from airunner_services.database.db.engine import create_configured_engine
 from airunner_common.settings import AIRUNNER_DB_URL as DEFAULT_AIRUNNER_DB_URL
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -70,13 +73,33 @@ def _connection_url_and_args(db_url: str) -> tuple[str, dict]:
 
 
 def _tenant_db_url(base_url: str, tenant_schema: str) -> str:
-    """Build one per-tenant database URL without any embedded secret."""
+    """Build one per-tenant database URL without any embedded secret.
+
+    Existing query parameters (e.g. ``sslmode``) are preserved so the
+    tenant URL keeps the base URL's TLS behavior (issue #2446). A
+    base-URL ``search_path`` never survives: the tenant schema is
+    authoritative for isolation and is appended after any unrelated
+    ``-c`` flags.
+    """
     from sqlalchemy.engine import make_url
     from sqlalchemy.engine.url import URL
 
     url = make_url(base_url)
     query = dict(url.query or {})
-    query["options"] = f"-csearch_path={tenant_schema}"
+    existing_options = (query.get("options") or "").strip()
+    if existing_options:
+        # Both `-csearch_path=x` and `-c search_path=x` spellings count:
+        # either would otherwise shadow the tenant schema.
+        existing_options = re.sub(
+            r"(?:^|\s)-c\s*search_path=[^\s]+", "", existing_options
+        ).strip()
+        existing_options = re.sub(r"\s+", " ", existing_options)
+    search_option = f"-csearch_path={tenant_schema}"
+    query["options"] = (
+        f"{existing_options} {search_option}".strip()
+        if existing_options
+        else search_option
+    )
     new_url = URL.create(
         drivername=url.drivername,
         username=url.username,
@@ -236,15 +259,19 @@ def reset_engine() -> None:
     for session_factory in list(_sessions.values()):
         try:
             session_factory.remove()
-        except Exception:
-            pass
+        except Exception as exc:
+            # Cleanup is best-effort (issue #2485): a broken session
+            # teardown must not abort the reset, but it leaves a trace.
+            logger.debug("Session remove failed during reset_engine: %s", exc)
     _sessions = {}
 
     for engine in list(_engines.values()):
         try:
             engine.dispose()
-        except Exception:
-            pass
+        except Exception as exc:
+            # Cleanup is best-effort (issue #2485): a broken engine
+            # teardown must not abort the reset, but it leaves a trace.
+            logger.debug("Engine dispose failed during reset_engine: %s", exc)
     _engines = {}
     _migrated_tenants = set()
 

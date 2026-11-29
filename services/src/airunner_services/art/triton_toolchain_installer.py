@@ -31,6 +31,34 @@ MANIFEST_SHA256 = "129344f0ae7605070a0460b3dc908419c673a0a94dc33b8f56a26490eb80a
 REDIST_BASE = "https://developer.download.nvidia.com/compute/cuda/redist/"
 
 
+_TOOL_OUTPUTS = {
+    "ptxas": (
+        "12.8.1",
+        "cuda_nvcc",
+        "cuda_nvcc-linux-x86_64-12.8.93-archive/bin/ptxas",
+        "bin/ptxas",
+    ),
+    "ptxas-blackwell": (
+        "13.1.0",
+        "cuda_nvcc",
+        "cuda_nvcc-linux-x86_64-13.1.80-archive/bin/ptxas",
+        "bin/ptxas-blackwell",
+    ),
+    "cuobjdump": (
+        "13.1.0",
+        "cuda_cuobjdump",
+        "cuda_cuobjdump-linux-x86_64-13.1.80-archive/bin/cuobjdump",
+        "bin/cuobjdump",
+    ),
+    "nvdisasm": (
+        "13.1.0",
+        "cuda_nvdisasm",
+        "cuda_nvdisasm-linux-x86_64-13.1.80-archive/bin/nvdisasm",
+        "bin/nvdisasm",
+    ),
+}
+
+
 class StageError(ValueError):
     """Input failed a fixed source or safe-staging check."""
 
@@ -169,7 +197,10 @@ def _validate_download_url(url: str) -> urllib.parse.ParseResult:
 class _PinnedNvidiaRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Validate redirect targets before urllib connects to them."""
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
+    def redirect_request(
+        self, req: Any, fp: Any, code: Any, msg: Any, headers: Any, newurl: str
+    ) -> Any:
+        """Validate one redirect target before following it."""
         _validate_download_url(urllib.parse.urljoin(req.full_url, newurl))
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -409,12 +440,34 @@ def stage_external_toolchain(
     *,
     archive_cache: Path | None = None,
 ) -> dict[str, Any]:
+    """Stage one reviewed external toolchain and return one receipt."""
     from .triton_runtime import load_policy
 
     recipe = load_policy()
     recipe_sha256 = recipe["candidate"]["recipe_sha256"]
+    output, cache = _resolve_toolchain_dirs(output_dir, archive_cache)
+    output.mkdir(parents=True, exist_ok=False, mode=0o700)
+    try:
+        _verify_private_output(output)
+        return _stage_toolchain_contents(
+            recipe, recipe_sha256, output, cache
+        )
+    except Exception:
+        shutil.rmtree(output, ignore_errors=True)
+        raise
+
+
+def _resolve_toolchain_dirs(output_dir: Path, archive_cache: Path | None):
+    """Resolve and validate staging output/cache directories."""
     output = _allowed_private_path(output_dir)
     cache = _allowed_private_path(archive_cache or (output.parent / "nvidia-archive-cache"))
+    _verify_toolchain_dir_policy(output, cache)
+    _ensure_private_directory(cache)
+    return output, cache
+
+
+def _verify_toolchain_dir_policy(output: Path, cache: Path) -> None:
+    """Enforce child-directory and sticky-bit /tmp policies."""
     private_root = (Path.home() / ".cache" / "airunner").resolve()
     tmp_root = Path("/tmp").resolve()
     if output in (private_root, tmp_root) or cache in (private_root, tmp_root):
@@ -429,192 +482,218 @@ def stage_external_toolchain(
             raise StageError("/tmp must be a real sticky-bit directory")
     else:
         _ensure_private_directory(output.parent)
-    _ensure_private_directory(cache)
-    output.mkdir(parents=True, exist_ok=False, mode=0o700)
-    try:
-        output_stat = output.stat(follow_symlinks=False)
-        if (
-            not stat.S_ISDIR(output_stat.st_mode)
-            or output_stat.st_uid != os.getuid()
-            or output_stat.st_mode & 0o077
-        ):
-            raise StageError("staging output directory must be private to the current user")
-        metadata_by_release: dict[str, dict[str, Any]] = {}
-        metadata_receipts: dict[str, dict[str, Any]] = {}
-        for release in REDISTRIBUTIONS:
-            metadata_by_release[release], metadata_receipts[release] = _metadata(release, cache)
 
-        archive_specs: dict[tuple[str, str], tuple[Path, dict[str, Any]]] = {}
-        for pair in ARCHIVES:
-            archive_specs[pair] = _archive(
-                pair[0], pair[1], metadata_by_release[pair[0]], cache
-            )
 
-        tools = recipe["tools"]
-        tool_outputs = {
-            "ptxas": (
-                "12.8.1",
-                "cuda_nvcc",
-                "cuda_nvcc-linux-x86_64-12.8.93-archive/bin/ptxas",
-                "bin/ptxas",
-            ),
-            "ptxas-blackwell": (
-                "13.1.0",
-                "cuda_nvcc",
-                "cuda_nvcc-linux-x86_64-13.1.80-archive/bin/ptxas",
-                "bin/ptxas-blackwell",
-            ),
-            "cuobjdump": (
-                "13.1.0",
-                "cuda_cuobjdump",
-                "cuda_cuobjdump-linux-x86_64-13.1.80-archive/bin/cuobjdump",
-                "bin/cuobjdump",
-            ),
-            "nvdisasm": (
-                "13.1.0",
-                "cuda_nvdisasm",
-                "cuda_nvdisasm-linux-x86_64-13.1.80-archive/bin/nvdisasm",
-                "bin/nvdisasm",
-            ),
-        }
-        outputs: list[dict[str, Any]] = []
-        for tool in tools:
-            name = tool["name"]
-            release, component, member, relative = tool_outputs[name]
-            archive_path, _archive_receipt = archive_specs[(release, component)]
-            staged = _copy_tar_member(
-                archive_path,
-                member,
-                output / relative,
-                {"sha256": tool["sha256"], "size_bytes": tool["size_bytes"]},
-                executable=True,
-            )
-            outputs.append({"env": tool["env"], **staged})
+def _verify_private_output(output: Path) -> None:
+    """Verify the created staging directory is private to this user."""
+    output_stat = output.stat(follow_symlinks=False)
+    if (
+        not stat.S_ISDIR(output_stat.st_mode)
+        or output_stat.st_uid != os.getuid()
+        or output_stat.st_mode & 0o077
+    ):
+        raise StageError("staging output directory must be private to the current user")
 
-        header = recipe["headers"]["required_files"][0]
-        cudart_archive, _ = archive_specs[("13.1.0", "cuda_cudart")]
-        outputs.append({
-            "env": "TRITON_CUDACRT_PATH",
-            **_copy_tar_member(
-                cudart_archive,
-                "cuda_cudart-linux-x86_64-13.1.80-archive/include/cuda.h",
-                output / "include/cuda.h",
-                {"sha256": header["sha256"], "size_bytes": header["size_bytes"]},
-            ),
-        })
 
-        cupti_archive, _ = archive_specs[("12.8.1", "cuda_cupti")]
-        cupti_root = "cuda_cupti-linux-x86_64-12.8.90-archive/lib/"
-        for spec in recipe["cupti"]["required_files"]:
-            basename = Path(spec["path"]).name
-            source_name = "libcupti.so.2025.1.1" if basename in {
-                "libcupti.so", "libcupti.so.12"
-            } else basename
-            staged = _copy_tar_member(
-                cupti_archive,
-                cupti_root + source_name,
-                output / "lib/cupti" / basename,
-                spec,
-            )
-            outputs.append({"env": "TRITON_CUPTI_LIB_PATH", **staged})
+def _stage_toolchain_contents(recipe, recipe_sha256, output: Path, cache: Path):
+    """Stage archives, headers, licenses, and the final receipt."""
+    metadata_by_release: dict[str, dict[str, Any]] = {}
+    metadata_receipts: dict[str, dict[str, Any]] = {}
+    for release in REDISTRIBUTIONS:
+        metadata_by_release[release], metadata_receipts[release] = _metadata(release, cache)
 
-        license_receipts = []
-        source_manifest = _source_manifest()
-        for notice in source_manifest["notices"]:
-            filename = notice["filename"]
-            resource = resources.files("airunner_services.art").joinpath(
-                "data/triton_external_toolchain_notices", filename
-            )
-            license_receipts.append(
-                _copy_notice_bytes(
-                    resource.read_bytes(),
-                    output / "share/licenses/nvidia" / filename,
-                    notice["sha256"],
-                    notice["official_source_url"],
-                )
-            )
-
-        archive_license_receipts = []
-        for (release, component), (archive_path, archive_receipt) in archive_specs.items():
-            archive_name = Path(archive_receipt["relative_path"]).name.removesuffix(
-                ".tar.xz"
-            )
-            source_member = f"{archive_name}/LICENSE"
-            license_name = f"{component}-{archive_receipt['version']}-LICENSE.txt"
-            archive_license_receipts.append(
-                {
-                    **_copy_archive_license(
-                        archive_path,
-                        source_member,
-                        output
-                        / "share/licenses/nvidia/archive-components"
-                        / license_name,
-                    ),
-                    "official_archive_url": archive_receipt["url"],
-                    "archive_sha256": archive_receipt["sha256"],
-                }
-            )
-
-        env = {
-            "TRITON_PTXAS_PATH": str(output / "bin/ptxas"),
-            "TRITON_PTXAS_BLACKWELL_PATH": str(output / "bin/ptxas-blackwell"),
-            "TRITON_CUOBJDUMP_PATH": str(output / "bin/cuobjdump"),
-            "TRITON_NVDISASM_PATH": str(output / "bin/nvdisasm"),
-            "TRITON_CUDACRT_PATH": str(output / "include"),
-            "TRITON_CUDART_PATH": str(output / "include"),
-            "TRITON_CUPTI_LIB_PATH": str(output / "lib/cupti"),
-        }
-        (output / "triton-env.sh").write_text(
-            "\n".join(f"export {key}={shlex.quote(value)}" for key, value in env.items()) + "\n",
-            encoding="utf-8",
+    archive_specs: dict[tuple[str, str], tuple[Path, dict[str, Any]]] = {}
+    for pair in ARCHIVES:
+        archive_specs[pair] = _archive(
+            pair[0], pair[1], metadata_by_release[pair[0]], cache
         )
-        os.chmod(output / "triton-env.sh", 0o600)
-        receipt = {
-            "schema_version": 1,
-            "scope": "private local-use NVIDIA developer inputs; do not redistribute",
-            "recipe_sha256": recipe_sha256,
-            "redistribution_metadata": metadata_receipts,
-            "archives": [
-                archive_receipt
-                for _path, archive_receipt in archive_specs.values()
-            ],
-            "staged_file_count": len(outputs),
-            "staged_files": outputs,
-            "license_and_notice_files": license_receipts,
-            "archive_license_files": archive_license_receipts,
-            "environment": env,
-            "checks": {
-                "publisher_archive_sha256_and_sizes_verified": True,
-                "selected_member_sha256_and_sizes_verified": True,
-                "only_selected_regular_members_extracted": True,
-                "vendor_executables_run": False,
-            },
-            "license_scope": [
-                (
-                    "CUDA EULA 12.8.1/13.1 reviewed; local installation/use only "
-                    "for these nonredistributable developer tools and headers."
-                ),
-                (
-                    "These bytes are not included in a wheel, source bundle, CI "
-                    "artifact, or release asset."
-                ),
-                (
-                    "CUPTI 12.8.1 notices are retained; no claim is made about "
-                    "the applicable limited-purpose CUPTI grant."
-                ),
-            ],
-        }
-        receipt_path = output / "local-toolchain-receipt.json"
-        receipt["receipt_path"] = str(receipt_path)
-        receipt_path.write_text(
-            json.dumps(receipt, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
+
+    outputs = _stage_toolchain_bins(recipe, archive_specs, output)
+    outputs += _stage_cudart_header(recipe, archive_specs, output)
+    outputs += _stage_cupti_libs(recipe, archive_specs, output)
+    license_receipts = _stage_toolchain_notices(output)
+    archive_license_receipts = _stage_archive_licenses(archive_specs, output)
+    env = _toolchain_env(output)
+    receipt = _build_toolchain_receipt(
+        recipe_sha256,
+        metadata_receipts,
+        archive_specs,
+        outputs,
+        license_receipts,
+        archive_license_receipts,
+        env,
+    )
+    return _write_toolchain_receipt(output, env, receipt)
+
+
+def _stage_toolchain_bins(recipe, archive_specs, output: Path):
+    """Copy the reviewed executable tool members from the archives."""
+    outputs: list[dict[str, Any]] = []
+    for tool in recipe["tools"]:
+        name = tool["name"]
+        release, component, member, relative = _TOOL_OUTPUTS[name]
+        archive_path, _archive_receipt = archive_specs[(release, component)]
+        staged = _copy_tar_member(
+            archive_path,
+            member,
+            output / relative,
+            {"sha256": tool["sha256"], "size_bytes": tool["size_bytes"]},
+            executable=True,
         )
-        os.chmod(receipt_path, 0o600)
-        return receipt
-    except Exception:
-        shutil.rmtree(output, ignore_errors=True)
-        raise
+        outputs.append({"env": tool["env"], **staged})
+    return outputs
+
+
+def _stage_cudart_header(recipe, archive_specs, output: Path):
+    """Copy the reviewed CUDA header from the cudart archive."""
+    header = recipe["headers"]["required_files"][0]
+    cudart_archive, _ = archive_specs[("13.1.0", "cuda_cudart")]
+    return [{
+        "env": "TRITON_CUDACRT_PATH",
+        **_copy_tar_member(
+            cudart_archive,
+            "cuda_cudart-linux-x86_64-13.1.80-archive/include/cuda.h",
+            output / "include/cuda.h",
+            {"sha256": header["sha256"], "size_bytes": header["size_bytes"]},
+        ),
+    }]
+
+
+def _stage_cupti_libs(recipe, archive_specs, output: Path):
+    """Copy the reviewed CUPTI libraries from their archives."""
+    cupti_archive, _ = archive_specs[("12.8.1", "cuda_cupti")]
+    cupti_root = "cuda_cupti-linux-x86_64-12.8.90-archive/lib/"
+    outputs: list[dict[str, Any]] = []
+    for spec in recipe["cupti"]["required_files"]:
+        basename = Path(spec["path"]).name
+        source_name = "libcupti.so.2025.1.1" if basename in {
+            "libcupti.so", "libcupti.so.12"
+        } else basename
+        staged = _copy_tar_member(
+            cupti_archive,
+            cupti_root + source_name,
+            output / "lib/cupti" / basename,
+            spec,
+        )
+        outputs.append({"env": "TRITON_CUPTI_LIB_PATH", **staged})
+    return outputs
+
+
+def _stage_toolchain_notices(output: Path):
+    """Copy the license notice files for the staged components."""
+    license_receipts = []
+    source_manifest = _source_manifest()
+    for notice in source_manifest["notices"]:
+        filename = notice["filename"]
+        resource = resources.files("airunner_services.art").joinpath(
+            "data/triton_external_toolchain_notices", filename
+        )
+        license_receipts.append(
+            _copy_notice_bytes(
+                resource.read_bytes(),
+                output / "share/licenses/nvidia" / filename,
+                notice["sha256"],
+                notice["official_source_url"],
+            )
+        )
+    return license_receipts
+
+
+def _stage_archive_licenses(archive_specs, output: Path):
+    """Copy the per-archive LICENSE files with their receipts."""
+    archive_license_receipts = []
+    for (release, component), (archive_path, archive_receipt) in archive_specs.items():
+        archive_name = Path(archive_receipt["relative_path"]).name.removesuffix(
+            ".tar.xz"
+        )
+        source_member = f"{archive_name}/LICENSE"
+        license_name = f"{component}-{archive_receipt['version']}-LICENSE.txt"
+        archive_license_receipts.append(
+            {
+                **_copy_archive_license(
+                    archive_path,
+                    source_member,
+                    output
+                    / "share/licenses/nvidia/archive-components"
+                    / license_name,
+                ),
+                "official_archive_url": archive_receipt["url"],
+                "archive_sha256": archive_receipt["sha256"],
+            }
+        )
+    return archive_license_receipts
+
+
+def _toolchain_env(output: Path) -> dict[str, str]:
+    """Return the environment exports for the staged toolchain."""
+    return {
+        "TRITON_PTXAS_PATH": str(output / "bin/ptxas"),
+        "TRITON_PTXAS_BLACKWELL_PATH": str(output / "bin/ptxas-blackwell"),
+        "TRITON_CUOBJDUMP_PATH": str(output / "bin/cuobjdump"),
+        "TRITON_NVDISASM_PATH": str(output / "bin/nvdisasm"),
+        "TRITON_CUDACRT_PATH": str(output / "include"),
+        "TRITON_CUDART_PATH": str(output / "include"),
+        "TRITON_CUPTI_LIB_PATH": str(output / "lib/cupti"),
+    }
+
+
+def _build_toolchain_receipt(
+    recipe_sha256, metadata_receipts, archive_specs, outputs,
+    license_receipts, archive_license_receipts, env,
+):
+    """Assemble the staging receipt dictionary."""
+    return {
+        "schema_version": 1,
+        "scope": "private local-use NVIDIA developer inputs; do not redistribute",
+        "recipe_sha256": recipe_sha256,
+        "redistribution_metadata": metadata_receipts,
+        "archives": [
+            archive_receipt
+            for _path, archive_receipt in archive_specs.values()
+        ],
+        "staged_file_count": len(outputs),
+        "staged_files": outputs,
+        "license_and_notice_files": license_receipts,
+        "archive_license_files": archive_license_receipts,
+        "environment": env,
+        "checks": {
+            "publisher_archive_sha256_and_sizes_verified": True,
+            "selected_member_sha256_and_sizes_verified": True,
+            "only_selected_regular_members_extracted": True,
+            "vendor_executables_run": False,
+        },
+        "license_scope": [
+            (
+                "CUDA EULA 12.8.1/13.1 reviewed; local installation/use only "
+                "for these nonredistributable developer tools and headers."
+            ),
+            (
+                "These bytes are not included in a wheel, source bundle, CI "
+                "artifact, or release asset."
+            ),
+            (
+                "CUPTI 12.8.1 notices are retained; no claim is made about "
+                "the applicable limited-purpose CUPTI grant."
+            ),
+        ],
+    }
+
+
+def _write_toolchain_receipt(output: Path, env, receipt):
+    """Write the env script and receipt, locking both to 0600."""
+    (output / "triton-env.sh").write_text(
+        "\n".join(f"export {key}={shlex.quote(value)}" for key, value in env.items()) + "\n",
+        encoding="utf-8",
+    )
+    os.chmod(output / "triton-env.sh", 0o600)
+    receipt_path = output / "local-toolchain-receipt.json"
+    receipt["receipt_path"] = str(receipt_path)
+    receipt_path.write_text(
+        json.dumps(receipt, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    os.chmod(receipt_path, 0o600)
+    return receipt
 
 
 def cached_toolchain_environment() -> dict[str, str]:
@@ -681,6 +760,7 @@ def install_private_toolchain(destination: Path | None = None) -> dict[str, Any]
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run the toolchain staging command-line interface."""
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument(
@@ -712,12 +792,12 @@ def main(argv: list[str] | None = None) -> int:
         tarfile.TarError,
         urllib.error.URLError,
     ) as exc:
-        print(f"Private Triton toolchain staging failed: {exc}", file=sys.stderr)
+        print(f"Private Triton toolchain staging failed: {exc}", file=sys.stderr)  # intentional CLI output
         return 1
-    print("Private local-use Triton toolchain staged. Not redistributable.")
+    print("Private local-use Triton toolchain staged. Not redistributable.")  # intentional CLI output
     for name, value in receipt["environment"].items():
-        print(f"{name}={value}")
-    print(f"Receipt: {receipt['receipt_path']}")
+        print(f"{name}={value}")  # intentional CLI output
+    print(f"Receipt: {receipt['receipt_path']}")  # intentional CLI output
     return 0
 
 

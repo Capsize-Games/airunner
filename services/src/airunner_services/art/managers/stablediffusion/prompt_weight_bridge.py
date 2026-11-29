@@ -7,7 +7,7 @@ class PromptWeightBridge:
     """
 
     @classmethod
-    def get_weight(cls, total, subtract=False):
+    def get_weight(cls, total: int, subtract: bool = False) -> float:
         """
         Get the weight of the prompt.
         :param subtract:
@@ -28,7 +28,8 @@ class PromptWeightBridge:
         return weight
 
     @classmethod
-    def convert_blend(cls, prompt):
+    def convert_blend(cls, prompt: str) -> str:
+        """Convert blend expressions to Compel blend syntax."""
         # find the pattern: ["word:word:0.1"]
         pattern = r"\[[^:\[0-9\]]+:[^:\[0-9\]]+:\d+\.\d+\]"
         compiled = re.compile(pattern)
@@ -65,7 +66,7 @@ class PromptWeightBridge:
         return prompt
 
     @classmethod
-    def convert_basic_brackets(cls, prompt):
+    def convert_basic_brackets(cls, prompt: str) -> str:
         """
         Basic conversion of prompt syntax.
         Text surrounded with brackets decreases the weight of the prompt by 0.1
@@ -93,7 +94,7 @@ class PromptWeightBridge:
         return prompt
 
     @classmethod
-    def convert_basic_parentheses(cls, prompt):
+    def convert_basic_parentheses(cls, prompt: str) -> str:
         """
         Basic conversion of prompt syntax.
         Text surrounded with parentheses increases the weight of the prompt by 0.1
@@ -121,7 +122,7 @@ class PromptWeightBridge:
         return prompt
 
     @classmethod
-    def convert_prompt_with_weight_value(cls, prompt):
+    def convert_prompt_with_weight_value(cls, prompt: str) -> str:
         """
         Similar to convert_basic_parentheses but this time we are looking for
         values surrounded by parentheses followed by :<float>
@@ -137,7 +138,9 @@ class PromptWeightBridge:
             prompt = prompt.replace(match[0], f"({match[1]}){match[2]}")
 
         # find all values surrounded by parentheses followed by :<float>
-        pattern = r"([^:() ]+):([0-9.]+)"
+        # The left side must not itself be numeric: "3:30" is a time and
+        # "16:9" is an aspect ratio, not weight syntax.
+        pattern = r"((?!\d)[^:() ]+):([0-9.]+)"
         matches = re.findall(pattern, prompt)
 
         # replace all matches with (match[0])<float>
@@ -167,29 +170,27 @@ class PromptWeightBridge:
         return prompt
 
     @classmethod
-    def reduce_weights(cls, prompt):
+    def reduce_weights(cls, prompt: str) -> str:
         """
         Reduce all weights over 1.4 to 1.4
+
+        Only a number directly following a closing parenthesis is a Compel
+        weight annotation. Decimals elsewhere are ordinary prompt text
+        ("version 2.55 released") and must not be rewritten.
+
         :param prompt:
         :return:
         """
-        pattern = r"\d\.\d{2,}"
-        matches = re.findall(pattern, prompt)
+        pattern = r"(?<=\))(\d\.\d+)"
 
-        for match in matches:
-            if float(match) > 1.4:
-                prompt = prompt.replace(match, "1.4")
+        def clamp(match: "re.Match[str]") -> str:
+            value = match.group(1)
+            return "1.4" if float(value) > 1.4 else value
 
-        # also for single decimal weights
-        pattern = r"\d\.\d"
-        matches = re.findall(pattern, prompt)
-        for match in matches:
-            if float(match) > 1.4:
-                prompt = prompt.replace(match, "1.4")
-        return prompt
+        return re.sub(pattern, clamp, prompt)
 
     @classmethod
-    def convert_prompt_weights(cls, prompt):
+    def convert_prompt_weights(cls, prompt: str) -> str:
         """
         Basic conversion of prompt syntax.
         Text surrounded with parentheses increases the weight of the prompt by 0.1
@@ -209,7 +210,7 @@ class PromptWeightBridge:
         return prompt
 
     @classmethod
-    def convert(cls, prompt):
+    def convert(cls, prompt: str) -> str:
         """
         Run all syntax conversions on a given prompt.
         :param prompt:str

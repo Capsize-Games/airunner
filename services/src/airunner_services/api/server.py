@@ -17,7 +17,8 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from starlette.middleware.base import RequestResponseEndpoint
 from starlette.requests import HTTPConnection
 import uvicorn
 
@@ -106,6 +107,7 @@ def _resolve_lifecycle_service(app_instance: Any) -> Optional[Any]:
 
 
 def is_loopback_host(host: str) -> bool:
+    """Return whether one host value denotes a loopback address."""
     if not host:
         return False
 
@@ -265,148 +267,18 @@ async def lifespan(app: FastAPI):
     )
 
 
-def create_app(
-    allowed_origins: Optional[list] = None,
-    enable_cors: bool = True,
-    app_instance: Optional[Any] = None,
-) -> FastAPI:
-    """
-    Create and configure FastAPI application.
+def _configure_cors(
+    app: FastAPI,
+    allowed_origins: Optional[list],
+    enable_cors: bool,
+    *,
+    api_key: str,
+    require_api_key: bool,
+    insecure_no_auth: bool,
+    allowed_tenants: set[str],
+) -> list:
+    """Configure CORS and stash the shared auth/tenant snapshot on state."""
 
-    Args:
-        allowed_origins: List of allowed CORS origins
-        enable_cors: Whether to enable CORS
-        app_instance: Optional AI Runner app instance for dependency injection
-
-    Returns:
-        Configured FastAPI application
-    """
-    # Store app_instance in app state if provided
-    app = FastAPI(
-        title="AI Runner API",
-        description="REST and WebSocket API for AI Runner",
-        version="1.0.0",
-        docs_url="/docs",
-        redoc_url="/redoc",
-        lifespan=lifespan,
-    )
-
-    app.state.runtime_registry = None
-    app.state.lifecycle_service = None
-    from airunner_services.api.routes.llm_request_registry import (
-        ActiveLLMRequestRegistry,
-    )
-    app.state.active_llm_requests = ActiveLLMRequestRegistry()
-
-    try:
-        app.state.runtime_registry = build_runtime_registry(
-            app_instance=app_instance,
-        )
-    except Exception:
-        logger.exception("Failed to build runtime registry")
-
-    if app_instance:
-        app.state.airunner_app = app_instance
-        if app.state.runtime_registry is not None:
-            try:
-                setattr(
-                    app_instance,
-                    "runtime_registry",
-                    app.state.runtime_registry,
-                )
-            except Exception:
-                logger.debug("Unable to attach runtime registry to app instance")
-        else:
-            app.state.runtime_registry = _resolve_runtime_registry(app_instance)
-        app.state.lifecycle_service = _resolve_lifecycle_service(app_instance)
-
-    # Optional API key auth for production.
-    # If AIRUNNER_API_KEY is set, requests must provide it via:
-    # - X-API-Key: <key>
-    # - Authorization: Bearer <key>
-    api_key = (os.environ.get("AIRUNNER_API_KEY") or "").strip()
-    require_api_key = bool(api_key)
-    insecure_no_auth = os.environ.get("AIRUNNER_INSECURE_NO_AUTH", "0") == "1"
-    if insecure_no_auth:
-        logger.warning(
-            "AIRUNNER_INSECURE_NO_AUTH is enabled: API authentication is "
-            "DISABLED. Do not expose this server to untrusted networks."
-        )
-
-    allowed_env = (os.environ.get("AIRUNNER_ALLOWED_TENANT_KEYS") or "").strip()
-    allowed_tenants = {t.strip() for t in allowed_env.split(",") if t.strip()}
-
-    # Registered before auth so rejected credentials never consume capacity.
-    app.add_middleware(AdmissionMiddleware)
-
-    @app.middleware("http")
-    async def tenant_middleware(request: Request, call_next):
-        """Scope DB operations to the request's tenant/namespace.
-
-        Airunner supports Postgres schema tenancy. We select the schema via a
-        per-request ContextVar set here.
-
-        Accepted headers (first one wins):
-        - X-Tenant-Key
-        - X-Namespace
-        """
-
-        header_value = (
-            (request.headers.get("x-tenant-key") or "").strip()
-            or (request.headers.get("x-namespace") or "").strip()
-        )
-
-        # Only allow tenant selection from headers:
-        # - Without API key auth: loopback requests only.
-        # - With API key auth: allowlist-only.
-        tenant_key: Optional[str] = None
-        if header_value:
-            if require_api_key:
-                if allowed_tenants and header_value in allowed_tenants:
-                    tenant_key = header_value
-            else:
-                if is_loopback_request(request):
-                    tenant_key = header_value
-
-        token = set_tenant_key(tenant_key)
-        try:
-            return await call_next(request)
-        finally:
-            reset_tenant_key(token)
-
-    @app.middleware("http")
-    async def api_key_auth_middleware(request: Request, call_next):
-        path = request.url.path
-
-        # Always allow health checks without auth.
-        if path in {"/health", "/api/v1/health"}:
-            return await call_next(request)
-
-        # When API key auth is disabled, non-loopback requests to /admin/
-        # get a distinct 403 (vs. the generic 401 below); everything else
-        # follows the shared policy.
-        if not require_api_key and not insecure_no_auth:
-            if not is_loopback_request(request) and path.startswith(
-                "/admin/"
-            ):
-                return JSONResponse(
-                    status_code=403, content={"error": "Forbidden"}
-                )
-
-        allowed, status_code = authenticate_connection(
-            request,
-            api_key=api_key,
-            require_api_key=require_api_key,
-            insecure_no_auth=insecure_no_auth,
-            allow_query_token=not _is_api_claimed_path(request),
-        )
-        if not allowed:
-            return JSONResponse(
-                status_code=status_code, content={"error": "Unauthorized"}
-            )
-        return await call_next(request)
-
-    # Configure CORS
     if allowed_origins is None:
         allowed_origins = [
             "http://localhost",
@@ -443,79 +315,287 @@ def create_app(
             allow_headers=["*"],
         )
         logger.info(f"CORS enabled with origins: {allowed_origins}")
+    return allowed_origins
 
-    # Register routers
-    app.include_router(health.router, prefix="/api/v1", tags=["health"])
-    app.include_router(daemon.router, prefix="/api/v1/daemon", tags=["daemon"])
-    app.include_router(llm.router, prefix="/api/v1/llm", tags=["llm"])
-    app.include_router(
-        conversations.router,
-        prefix="/api/v1/llm",
-        tags=["llm", "conversations"],
-    )
-    app.include_router(
-        persistence.router,
-        prefix="/api/v1/state",
-        tags=["state"],
-    )
-    app.include_router(
-        persistence.router,
-        prefix="/api/v1/persistence",
-        tags=["persistence"],
-    )
-    app.include_router(
-        domain_resources.settings_router,
-        prefix="/api/v1/settings",
-        tags=["settings"],
-    )
-    # Bootstrap owns GET /bootstrap; the domain catalog router
-    # owns /resources/* under the same prefix. No path overlap.
-    app.include_router(
-        catalog_bootstrap.router,
-        prefix="/api/v1/catalog",
-        tags=["catalog"],
-    )
-    app.include_router(
-        domain_resources.catalog_router,
-        prefix="/api/v1/catalog",
-        tags=["catalog"],
-    )
-    app.include_router(
-        domain_resources.library_router,
-        prefix="/api/v1/library",
-        tags=["library"],
-    )
-    app.include_router(
-        domain_resources.workspace_router,
-        prefix="/api/v1/workspace",
-        tags=["workspace"],
-    )
-    app.include_router(art.router, prefix="/api/v1/art", tags=["art"])
-    app.include_router(
-        video.router, prefix="/api/v1/video", tags=["video"]
-    )
-    app.include_router(
-        downloads.router,
-        prefix="/api/v1/downloads",
-        tags=["downloads"],
-    )
-    app.include_router(
-        setup.router,
-        prefix="/api/v1",
-        tags=["setup"],
-    )
-    app.include_router(tts.router, prefix="/api/v1/tts", tags=["tts"])
-    app.include_router(tts_ws.router, prefix="/api/v1/tts", tags=["tts"])
-    app.include_router(stt.router, prefix="/api/v1/stt", tags=["stt"])
-    app.include_router(
-        events.router, prefix="/api/v1", tags=["events"]
-    )
+
+def _register_routers(app: FastAPI) -> None:
+    """Include every API router on the app in registration order."""
+    for router, prefix, tags in _ROUTER_REGISTRATIONS:
+        app.include_router(router, prefix=prefix, tags=tags)
 
     # Legacy compatibility endpoints for existing clients.
     app.include_router(legacy_routes.router, tags=["legacy"])
 
+
+_ROUTER_REGISTRATIONS = (
+    (health.router, "/api/v1", ["health"]),
+    (daemon.router, "/api/v1/daemon", ["daemon"]),
+    (llm.router, "/api/v1/llm", ["llm"]),
+    (conversations.router, "/api/v1/llm", ["llm", "conversations"]),
+    (persistence.router, "/api/v1/state", ["state"]),
+    (persistence.router, "/api/v1/persistence", ["persistence"]),
+    (domain_resources.settings_router, "/api/v1/settings", ["settings"]),
+    # Bootstrap owns GET /bootstrap; the domain catalog router
+    # owns /resources/* under the same prefix. No path overlap.
+    (catalog_bootstrap.router, "/api/v1/catalog", ["catalog"]),
+    (domain_resources.catalog_router, "/api/v1/catalog", ["catalog"]),
+    (domain_resources.library_router, "/api/v1/library", ["library"]),
+    (domain_resources.workspace_router, "/api/v1/workspace", ["workspace"]),
+    (art.router, "/api/v1/art", ["art"]),
+    (video.router, "/api/v1/video", ["video"]),
+    (downloads.router, "/api/v1/downloads", ["downloads"]),
+    (setup.router, "/api/v1", ["setup"]),
+    (tts.router, "/api/v1/tts", ["tts"]),
+    (tts_ws.router, "/api/v1/tts", ["tts"]),
+    (stt.router, "/api/v1/stt", ["stt"]),
+    (events.router, "/api/v1", ["events"]),
+)
+
+
+def _tenant_middleware_factory(
+    *,
+    require_api_key: bool,
+    allowed_tenants: set[str],
+):
+    """Return the tenant-scoping HTTP middleware for one app instance."""
+
+    async def tenant_middleware(request: Request, call_next: RequestResponseEndpoint) -> Response:
+        """Scope DB operations to the request's tenant/namespace.
+
+        Airunner supports Postgres schema tenancy. We select the schema via a
+        per-request ContextVar set here.
+
+        Accepted headers (first one wins):
+        - X-Tenant-Key
+        - X-Namespace
+        """
+
+        header_value = (
+            (request.headers.get("x-tenant-key") or "").strip()
+            or (request.headers.get("x-namespace") or "").strip()
+        )
+
+        # Only allow tenant selection from headers:
+        # - Without API key auth: loopback requests only.
+        # - With API key auth: allowlist-only.
+        tenant_key: Optional[str] = None
+        if header_value:
+            if require_api_key:
+                if allowed_tenants and header_value in allowed_tenants:
+                    tenant_key = header_value
+            else:
+                if is_loopback_request(request):
+                    tenant_key = header_value
+
+        token = set_tenant_key(tenant_key)
+        try:
+            return await call_next(request)
+        finally:
+            reset_tenant_key(token)
+
+    return tenant_middleware
+
+
+def _api_key_auth_middleware_factory(
+    *,
+    api_key: str,
+    require_api_key: bool,
+    insecure_no_auth: bool,
+):
+    """Return the API-key/loopback HTTP middleware for one app instance."""
+
+    async def api_key_auth_middleware(request: Request, call_next: RequestResponseEndpoint) -> Response:
+        """Enforce API-key or loopback auth for one HTTP request."""
+        path = request.url.path
+
+        # Always allow health checks without auth.
+        if path in {"/health", "/api/v1/health"}:
+            return await call_next(request)
+
+        # When API key auth is disabled, non-loopback requests to /admin/
+        # get a distinct 403 (vs. the generic 401 below); everything else
+        # follows the shared policy.
+        if not require_api_key and not insecure_no_auth:
+            if not is_loopback_request(request) and path.startswith(
+                "/admin/"
+            ):
+                return JSONResponse(
+                    status_code=403, content={"error": "Forbidden"}
+                )
+
+        allowed, status_code = authenticate_connection(
+            request,
+            api_key=api_key,
+            require_api_key=require_api_key,
+            insecure_no_auth=insecure_no_auth,
+            allow_query_token=not _is_api_claimed_path(request),
+        )
+        if not allowed:
+            return JSONResponse(
+                status_code=status_code, content={"error": "Unauthorized"}
+            )
+        return await call_next(request)
+
+    return api_key_auth_middleware
+
+
+async def docs_visibility_middleware(request: Request, call_next: RequestResponseEndpoint) -> Response:
+    """Hide API docs outside debug mode and loopback clients.
+
+    ``/docs``, ``/redoc``, and ``/openapi.json`` expand the attack
+    surface in production, so they answer 404 unless debug mode is
+    on or the caller arrived over loopback.
+    """
+    if request.url.path in {"/docs", "/redoc", "/openapi.json"}:
+        debug = os.environ.get("AIRUNNER_DEBUG", "0") == "1"
+        if not debug and not is_loopback_request(request):
+            return JSONResponse(status_code=404, content={"detail": "Not Found"})
+    return await call_next(request)
+
+
+def create_app(
+    allowed_origins: Optional[list] = None,
+    enable_cors: bool = True,
+    app_instance: Optional[Any] = None,
+) -> FastAPI:
+    """
+    Create and configure FastAPI application.
+
+    Args:
+        allowed_origins: List of allowed CORS origins
+        enable_cors: Whether to enable CORS
+        app_instance: Optional AI Runner app instance for dependency injection
+
+    Returns:
+        Configured FastAPI application
+    """
+    # Store app_instance in app state if provided
+    app = _build_app_instance(app_instance)
+    _attach_app_instance(app, app_instance)
+    api_key, require_api_key, insecure_no_auth, allowed_tenants = (
+        _resolve_auth_config()
+    )
+    _configure_app_middleware(
+        app,
+        allowed_origins,
+        enable_cors,
+        api_key=api_key,
+        require_api_key=require_api_key,
+        insecure_no_auth=insecure_no_auth,
+        allowed_tenants=allowed_tenants,
+    )
+    _register_routers(app)
+    _register_root_and_handlers(app)
+    return app
+
+
+def _build_app_instance(app_instance) -> FastAPI:
+    """Construct the FastAPI application and its runtime registry state."""
+    app = FastAPI(
+        title="AI Runner API",
+        description="REST and WebSocket API for AI Runner",
+        version="1.0.0",
+        docs_url="/docs",
+        redoc_url="/redoc",
+        lifespan=lifespan,
+    )
+
+    app.state.runtime_registry = None
+    app.state.lifecycle_service = None
+    from airunner_services.api.routes.llm_request_registry import (
+        ActiveLLMRequestRegistry,
+    )
+    app.state.active_llm_requests = ActiveLLMRequestRegistry()
+
+    try:
+        app.state.runtime_registry = build_runtime_registry(
+            app_instance=app_instance,
+        )
+    except Exception:
+        logger.exception("Failed to build runtime registry")
+    return app
+
+
+def _attach_app_instance(app: FastAPI, app_instance) -> None:
+    """Bind one app instance and its runtime/lifecycle services to state."""
+    if app_instance:
+        app.state.airunner_app = app_instance
+        if app.state.runtime_registry is not None:
+            try:
+                setattr(
+                    app_instance,
+                    "runtime_registry",
+                    app.state.runtime_registry,
+                )
+            except Exception:
+                logger.debug("Unable to attach runtime registry to app instance")
+        else:
+            app.state.runtime_registry = _resolve_runtime_registry(app_instance)
+        app.state.lifecycle_service = _resolve_lifecycle_service(app_instance)
+
+
+def _resolve_auth_config():
+    """Resolve API-key/insecure-auth/tenant policy from the environment."""
+    # Optional API key auth for production.
+    # If AIRUNNER_API_KEY is set, requests must provide it via:
+    # - X-API-Key: <key>
+    # - Authorization: Bearer <key>
+    api_key = (os.environ.get("AIRUNNER_API_KEY") or "").strip()
+    require_api_key = bool(api_key)
+    insecure_no_auth = os.environ.get("AIRUNNER_INSECURE_NO_AUTH", "0") == "1"
+    if insecure_no_auth:
+        logger.warning(
+            "AIRUNNER_INSECURE_NO_AUTH is enabled: API authentication is "
+            "DISABLED. Do not expose this server to untrusted networks."
+        )
+
+    allowed_env = (os.environ.get("AIRUNNER_ALLOWED_TENANT_KEYS") or "").strip()
+    allowed_tenants = {t.strip() for t in allowed_env.split(",") if t.strip()}
+    return api_key, require_api_key, insecure_no_auth, allowed_tenants
+
+
+def _configure_app_middleware(
+    app: FastAPI,
+    allowed_origins,
+    enable_cors: bool,
+    api_key: str,
+    require_api_key: bool,
+    insecure_no_auth: bool,
+    allowed_tenants,
+) -> None:
+    """Register admission, tenant/auth middleware, and CORS policy."""
+    # Registered before auth so rejected credentials never consume capacity.
+    app.add_middleware(AdmissionMiddleware)
+    app.middleware("http")(
+        _tenant_middleware_factory(
+            require_api_key=require_api_key,
+            allowed_tenants=allowed_tenants,
+        )
+    )
+    app.middleware("http")(
+        _api_key_auth_middleware_factory(
+            api_key=api_key,
+            require_api_key=require_api_key,
+            insecure_no_auth=insecure_no_auth,
+        )
+    )
+
+    _configure_cors(
+        app,
+        allowed_origins,
+        enable_cors,
+        api_key=api_key,
+        require_api_key=require_api_key,
+        insecure_no_auth=insecure_no_auth,
+        allowed_tenants=allowed_tenants,
+    )
+
+
+def _register_root_and_handlers(app: FastAPI) -> None:
+    """Register the root route, client bundle, and global error handler."""
+
     @app.get("/")
-    async def root():
+    async def root() -> dict[str, str]:
         """Root endpoint."""
         return {"status": "ready", "service": "airunner"}
 
@@ -524,25 +604,12 @@ def create_app(
     if mount_client_bundle(app):
         logger.info("Serving the desktop chat client bundle from the daemon")
 
-    @app.middleware("http")
-    async def docs_visibility_middleware(request: Request, call_next):
-        """Hide API docs outside debug mode and loopback clients.
-
-        ``/docs``, ``/redoc``, and ``/openapi.json`` expand the attack
-        surface in production, so they answer 404 unless debug mode is
-        on or the caller arrived over loopback.
-        """
-        if request.url.path in {"/docs", "/redoc", "/openapi.json"}:
-            debug = os.environ.get("AIRUNNER_DEBUG", "0") == "1"
-            if not debug and not is_loopback_request(request):
-                return JSONResponse(
-                    status_code=404, content={"detail": "Not Found"}
-                )
-        return await call_next(request)
+    app.middleware("http")(docs_visibility_middleware)
 
     # Global exception handler
     @app.exception_handler(Exception)
-    async def global_exception_handler(request, exc):
+    async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        """Return a 500 with a correlation id for one unhandled exception."""
         correlation_id = uuid.uuid4().hex[:12]
         logger.error(
             "Unhandled exception %s: %s",
@@ -557,8 +624,6 @@ def create_app(
                 "correlation_id": correlation_id,
             },
         )
-
-    return app
 
 
 class APIServer:
@@ -634,7 +699,7 @@ class APIServer:
             time.sleep(0.05)
         return False
 
-    def stop(self, timeout: float = 10.0):
+    def stop(self, timeout: float = 10.0) -> None:
         """Stop the API server and join the serving thread.
 
         A server that never finished binding is a silent no-op.

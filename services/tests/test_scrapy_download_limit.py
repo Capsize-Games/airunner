@@ -8,14 +8,24 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+_has_real_scrapy = False
 if importlib.util.find_spec("scrapy") is not None:
-    from scrapy import Request
-    from scrapy.core.downloader.handlers.http11 import _ResponseReader
-    from scrapy.downloadermiddlewares.httpcompression import HttpCompressionMiddleware
-    from scrapy.exceptions import IgnoreRequest
-    from scrapy.http import Response
-    from twisted.internet.defer import Deferred
-else:
+    try:
+        from scrapy import Request
+        from scrapy.core.downloader.handlers.http11 import _ResponseReader
+        from scrapy.downloadermiddlewares.httpcompression import (
+            HttpCompressionMiddleware,
+        )
+        from scrapy.exceptions import IgnoreRequest
+        from scrapy.http import Response
+        from twisted.internet.defer import Deferred
+
+        _has_real_scrapy = True
+    except ImportError:
+        # A test stub pretends scrapy is installed but lacks the real
+        # submodule surface; treat it as unavailable.
+        _ResponseReader = None
+if not _has_real_scrapy:
     _ResponseReader = None
 
 

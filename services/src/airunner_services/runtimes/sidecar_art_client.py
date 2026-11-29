@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import threading
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Optional, Protocol
 
 import requests
@@ -40,21 +40,445 @@ DEFAULT_PROVIDER = "local"
 ProgressCallback = Callable[[dict[str, Any]], None]
 
 
+@dataclass
+class _WaitJobState:
+    """Mutable per-wait bookkeeping for one sidecar job poll."""
+
+    cancellation_started: bool = False
+    terminal_unconfirmed_logged: bool = False
+    last_status: Optional[str] = None
+    last_progress: Optional[float] = None
+
+
 class ArtLauncherLike(Protocol):
 	"""Launcher contract required by the art sidecar client."""
 
 	endpoint: str
 	api_base_url: str
 
-	def start(self) -> None: ...
-	def stop(self) -> None: ...
-	def health_status(self) -> tuple[RuntimeHealthStatus, str]: ...
+	def start(self) -> None:
+		"""Start the launcher."""
+
+	def stop(self) -> None:
+		"""Stop the launcher."""
+
+	def health_status(self) -> tuple[RuntimeHealthStatus, str]:
+		"""Return launcher health status and a detail message."""
 
 
 ArtLauncherFactory = Callable[[ArtDaemonRuntimeSettings], ArtLauncherLike]
 
 
-class SidecarArtClient(RuntimeClient):
+class SidecarArtStatusMixin:
+    """Model-status bookkeeping for the sidecar art client."""
+
+    def _has_active_jobs(self) -> bool:
+        """Return whether the sidecar currently has one tracked art job."""
+        with self._active_jobs_lock:
+            return bool(self._active_jobs)
+
+    def _fallback_model_status(self) -> Optional[str]:
+        """Return the best local model status when `/health` is unavailable.
+
+        An idle sidecar (no tracked jobs) must never report the stale
+        ``loading`` value cached from a previous job: the sidecar is healthy
+        and doing nothing, so ``loaded`` (when previously confirmed) or
+        ``unloaded`` is the truthful status.
+        """
+        if self._has_active_jobs():
+            if self._last_known_model_status in {"loaded", "ready"}:
+                return "loaded"
+            return "loading"
+        if self._last_known_model_status in {"loaded", "ready"}:
+            return "loaded"
+        return "unloaded"
+
+    def _remember_model_status(self, model_status: str) -> str:
+        """Store one normalized model status observed from the sidecar."""
+        normalized = str(model_status or "").strip().lower()
+        if normalized:
+            self._last_known_model_status = normalized
+        return normalized
+
+    def _observe_job_status(self, status: str, progress: float) -> None:
+        """Update the cached model status based on one job poll result."""
+        normalized_status = str(status or "").strip().lower()
+        if normalized_status in {"completed"}:
+            self._remember_model_status("loaded")
+            return
+        if normalized_status in {"failed", "cancelled", "canceled"}:
+            self._remember_model_status("unloaded")
+            return
+        if normalized_status == "running":
+            if progress > 1.0:
+                self._remember_model_status("loaded")
+                return
+            if self._last_known_model_status not in {"loaded", "ready"}:
+                self._remember_model_status("loading")
+            return
+        if normalized_status == "pending":
+            if self._last_known_model_status not in {"loaded", "ready"}:
+                self._remember_model_status("loading")
+
+    def _remote_model_status(self) -> Optional[str]:
+        """Return the current model status reported by the art sidecar."""
+        if self._launcher is None:
+            return None
+        url = f"{self._launcher.endpoint}/health"
+        try:
+            response = self._session.request(
+                "GET",
+                url,
+                headers=self._loopback_headers(),
+                timeout=self._settings.request_timeout_seconds,
+            )
+            response.raise_for_status()
+        except requests.RequestException:
+            return None
+        payload = response.json()
+        model_status = str(payload.get("art_model_status", "")).strip().lower()
+        return model_status or None
+
+    @staticmethod
+    def _status_from_model_status(
+        model_status: str,
+        default_details: str,
+    ) -> tuple[RuntimeHealthStatus, str]:
+        """Map one art model status string to runtime health semantics."""
+        if model_status in {"loaded", "ready"}:
+            return RuntimeHealthStatus.READY, model_status
+        if model_status == "loading":
+            return RuntimeHealthStatus.STARTING, model_status
+        if model_status in {"failed", "error"}:
+            return RuntimeHealthStatus.FAILED, model_status
+        if model_status in {"unloaded", "disabled"}:
+            return RuntimeHealthStatus.STOPPED, model_status
+        return RuntimeHealthStatus.READY, default_details
+
+    def _status_response(self, request_id: str) -> Any:
+        """Return a neutral status envelope for runtime control callers."""
+        messages = load_message_types()
+        health = self.healthcheck()
+        return messages.ResponseEnvelope(
+            request_id=request_id,
+            status=messages.EnvelopeStatus.SUCCEEDED,
+            payload={"status": health.status.value},
+            metadata=health.metadata,
+        )
+
+    def _load_runtime(self, request: Any) -> Any:
+        """Start the managed art daemon."""
+        messages = load_message_types()
+        request_id = request.request_id
+        try:
+            with self._invoke_lock:
+                self._ensure_launcher(self._settings)
+                self._last_known_model_status = None
+                self._require_launcher().start()
+        except RuntimeError as exc:
+            return self._failure_response(
+                request_id,
+                "art_load_failed",
+                str(exc),
+            )
+        return messages.ResponseEnvelope(
+            request_id=request_id,
+            status=messages.EnvelopeStatus.SUCCEEDED,
+            payload={"model_status": "loaded"},
+            metadata=self._metadata(),
+        )
+
+    def _unload_runtime(self, request: Any) -> Any:
+        """Unload the active art model without killing the sidecar."""
+        messages = load_message_types()
+        request_id = request.request_id
+        metadata = getattr(request, "metadata", None) or {}
+        release_process = bool(metadata.get("release_process", False))
+        with self._invoke_lock:
+            launcher = self._launcher
+            if launcher is not None:
+                if release_process:
+                    launcher.stop()
+                    self._remember_model_status("unloaded")
+                    return messages.ResponseEnvelope(
+                        request_id=request_id,
+                        status=messages.EnvelopeStatus.SUCCEEDED,
+                        payload={
+                            "model_status": "unloaded",
+                            "process_stopped": True,
+                        },
+                        metadata=self._metadata(),
+                    )
+                status, _details = launcher.health_status()
+                if status is RuntimeHealthStatus.READY:
+                    try:
+                        self._request("DELETE", "/unload")
+                        self._remember_model_status("unloaded")
+                    except RuntimeError:
+                        launcher.stop()
+                        self._remember_model_status("unloaded")
+                elif status in (
+                    RuntimeHealthStatus.STARTING,
+                    RuntimeHealthStatus.FAILED,
+                ):
+                    launcher.stop()
+                    self._remember_model_status("unloaded")
+        return messages.ResponseEnvelope(
+            request_id=request_id,
+            status=messages.EnvelopeStatus.SUCCEEDED,
+            payload={
+                "model_status": "unloaded",
+                "process_stopped": release_process,
+            },
+            metadata=self._metadata(),
+        )
+
+
+class SidecarArtGenerationMixin:
+    """Image generation orchestration for the sidecar art client."""
+
+    def _generate_image(
+        self,
+        request: Any,
+        progress_callback: Optional[ProgressCallback] = None,
+    ) -> Any:
+        """Execute an art request through the supervised sidecar daemon."""
+        messages = load_message_types()
+        invocation = ArtInvocationRequest.model_validate(request.payload)
+        with self._invoke_lock:
+            try:
+                job_id, status, payload, error = (
+                    self._run_sidecar_art_job(
+                        request, invocation, progress_callback
+                    )
+                )
+            except Exception as exc:
+                return self._runtime_error_response(request.request_id, str(exc))
+            finally:
+                self._untrack_job(request.request_id)
+
+        return self._terminal_art_response(
+            request, messages, status, payload, error, job_id
+        )
+
+    def _run_sidecar_art_job(self, request: Any, invocation: Any, progress_callback: Optional[ProgressCallback]) -> tuple[str, Any, Any, Any]:
+        """Start the sidecar, submit, track, and wait for one art job."""
+        self._start_sidecar_for_job(invocation)
+        job_id = self._submit_tracked_job(invocation)
+        self._notify_job_submitted(request, job_id, progress_callback)
+        status, payload, error = self._wait_and_reconcile_job(
+            job_id, progress_callback
+        )
+        return job_id, status, payload, error
+
+    def _start_sidecar_for_job(self, invocation: Any) -> None:
+        """Ensure the sidecar launcher is ready for one art job."""
+        settings = self._settings_for_invocation(invocation)
+        self._ensure_launcher(settings)
+        launcher = self._require_launcher()
+        logger.info(
+            "[SidecarArtClient] Starting sidecar launcher "
+            f"(endpoint={launcher.endpoint})"
+        )
+        launcher.start()
+        self._require_execution_finished_status()
+        logger.info(
+            "[SidecarArtClient] Sidecar launcher ready, "
+            "submitting art job"
+        )
+        if self._last_known_model_status not in {"loaded", "ready"}:
+            self._remember_model_status("loading")
+
+    def _submit_tracked_job(self, invocation: Any) -> str:
+        """Submit one art job, settling ambiguous outcomes first."""
+        try:
+            job_id = self._submit_job(invocation)
+        except Exception as exc:
+            self._settle_ambiguous_submission()
+            raise RuntimeError(
+                "Art job submission outcome was uncertain; the client "
+                "closed or stopped the owned sidecar before releasing "
+                "its reservation"
+            ) from exc
+        logger.info(
+            "[SidecarArtClient] Art job submitted to sidecar: "
+            f"job_id={job_id}"
+        )
+        return job_id
+
+    def _notify_job_submitted(self, request: Any, job_id: str, progress_callback: Optional[ProgressCallback]) -> None:
+        """Track one submitted job and emit its submitted progress event."""
+        cancel_on_track = self._track_job(
+            request.request_id, job_id
+        )
+        if cancel_on_track:
+            self._best_effort_cancel(job_id)
+        if progress_callback is not None:
+            try:
+                progress_callback(
+                    {
+                        "job_id": job_id,
+                        "status": "running",
+                        "progress": 2.0,
+                        "phase": "submitted",
+                    }
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Sidecar art progress callback failed "
+                    "(type=%s)",
+                    type(exc).__name__,
+                )
+
+    def _wait_and_reconcile_job(self, job_id: str, progress_callback: Optional[ProgressCallback]) -> tuple[Any, Any, Any]:
+        """Wait for one job and reconcile the cached model status."""
+        messages = load_message_types()
+        status, payload, error = self._wait_for_job(
+            job_id,
+            progress_callback,
+        )
+        # Reconcile the cached model status at the completion boundary
+        # so a failed/timed-out job can never leave the daemon stuck
+        # reporting "loading" for an idle sidecar.
+        if status is messages.EnvelopeStatus.SUCCEEDED:
+            self._remember_model_status("loaded")
+        else:
+            self._remember_model_status("unloaded")
+        return status, payload, error
+
+    def _terminal_art_response(self, request: Any, messages: Any, status: Any, payload: Any, error: Any, job_id: str) -> Any:
+        """Build the terminal envelope for one finished art job."""
+        if status is messages.EnvelopeStatus.CANCELLED:
+            return messages.ResponseEnvelope(
+                request_id=request.request_id,
+                status=messages.EnvelopeStatus.CANCELLED,
+                metadata={"job_id": job_id, **self._metadata()},
+            )
+        if status is messages.EnvelopeStatus.FAILED:
+            return self._runtime_error_response(
+                request.request_id,
+                error or "Art generation failed",
+            )
+        return messages.ResponseEnvelope(
+            request_id=request.request_id,
+            status=messages.EnvelopeStatus.SUCCEEDED,
+            payload=payload,
+            metadata={"job_id": job_id, **self._metadata()},
+        )
+
+
+class SidecarArtLauncherMixin:
+    """Launcher and submission management for the sidecar art client."""
+
+    def _settings_for_invocation(
+        self,
+        invocation: ArtInvocationRequest,
+    ) -> ArtDaemonRuntimeSettings:
+        """Return sidecar settings adjusted for one art invocation."""
+        metadata = invocation.metadata
+        return replace(
+            self._base_settings,
+            art_model_path=invocation.model or self._base_settings.art_model_path,
+            art_model_version=(
+                metadata.get("version")
+                or self._base_settings.art_model_version
+            ),
+            art_scheduler=(
+                metadata.get("scheduler")
+                or self._base_settings.art_scheduler
+            ),
+        )
+
+    def _launcher_settings(
+        self,
+        settings: ArtDaemonRuntimeSettings,
+    ) -> ArtDaemonRuntimeSettings:
+        """Return launcher settings that should require a process restart."""
+        return replace(
+            settings,
+            art_model_path=self._base_settings.art_model_path,
+            art_model_version=self._base_settings.art_model_version,
+            art_scheduler=self._base_settings.art_scheduler,
+        )
+
+    def _ensure_launcher(self, settings: ArtDaemonRuntimeSettings) -> None:
+        """Refresh the managed launcher when request settings change."""
+        if not self._managed_launcher:
+            self._settings = settings
+            return
+        if self._launcher_factory is None:
+            self._settings = settings
+            return
+        launcher_settings = self._launcher_settings(settings)
+        current_launcher_settings = self._launcher_settings(self._settings)
+        if launcher_settings == current_launcher_settings:
+            self._settings = settings
+            return
+        self._remember_model_status("unloaded")
+        if self._launcher is not None:
+            self._launcher.stop()
+        self._settings = settings
+        self._launcher = self._launcher_factory(launcher_settings)
+
+    def _require_launcher(self) -> ArtLauncherLike:
+        """Return the configured launcher or raise a runtime error."""
+        launcher = self._launcher
+        if launcher is None:
+            raise RuntimeError("Art launcher is not configured")
+        return launcher
+
+    def _submit_job(self, invocation: ArtInvocationRequest) -> str:
+        """Start one remote art job and return its job identifier."""
+        metadata = invocation.metadata or {}
+        payload = {
+            "prompt": invocation.prompt,
+            "negative_prompt": invocation.negative_prompt,
+            "model": self._settings.art_model_path or invocation.model,
+            "width": invocation.width,
+            "height": invocation.height,
+            "steps": invocation.steps,
+            "cfg_scale": invocation.cfg_scale,
+            "seed": invocation.seed,
+            "num_images": invocation.num_images,
+            "version": self._settings.art_model_version,
+            "scheduler": self._settings.art_scheduler,
+        }
+        if metadata.get("skip_auto_export", False):
+            payload["skip_auto_export"] = True
+        response = self._request("POST", "/generate", json_payload=payload)
+        job_id = str(response.get("job_id", "") or "")
+        if not job_id:
+            raise RuntimeError("Art runtime did not return a job id")
+        return job_id
+
+    def _settle_ambiguous_submission(self) -> None:
+        """Keep the caller reserved until uncertain child work is stopped."""
+        launcher = self._launcher
+        if self._managed_launcher and launcher is not None:
+            try:
+                launcher.stop()
+                is_running = getattr(launcher, "is_running", None)
+                if callable(is_running) and not is_running():
+                    return
+            except Exception as exc:
+                logger.error(
+                    "Failed to confirm managed art sidecar termination "
+                    "after ambiguous submission (type=%s)",
+                    type(exc).__name__,
+                )
+        logger.error(
+            "Art submission outcome is unknown; retaining capacity until "
+            "the sidecar client is explicitly closed"
+        )
+        self._closing.wait()
+
+
+class SidecarArtClient(
+    SidecarArtStatusMixin,
+    SidecarArtGenerationMixin,
+    SidecarArtLauncherMixin,
+    RuntimeClient,
+):
 	"""Route art envelopes through one supervised sidecar daemon."""
 
 	def __init__(
@@ -197,362 +621,6 @@ class SidecarArtClient(RuntimeClient):
 		with self._active_jobs_lock:
 			self._owned_requests.add(request_id)
 
-	def _has_active_jobs(self) -> bool:
-		"""Return whether the sidecar currently has one tracked art job."""
-		with self._active_jobs_lock:
-			return bool(self._active_jobs)
-
-	def _fallback_model_status(self) -> Optional[str]:
-		"""Return the best local model status when `/health` is unavailable.
-
-		An idle sidecar (no tracked jobs) must never report the stale
-		``loading`` value cached from a previous job: the sidecar is healthy
-		and doing nothing, so ``loaded`` (when previously confirmed) or
-		``unloaded`` is the truthful status.
-		"""
-		if self._has_active_jobs():
-			if self._last_known_model_status in {"loaded", "ready"}:
-				return "loaded"
-			return "loading"
-		if self._last_known_model_status in {"loaded", "ready"}:
-			return "loaded"
-		return "unloaded"
-
-	def _remember_model_status(self, model_status: str) -> str:
-		"""Store one normalized model status observed from the sidecar."""
-		normalized = str(model_status or "").strip().lower()
-		if normalized:
-			self._last_known_model_status = normalized
-		return normalized
-
-	def _observe_job_status(self, status: str, progress: float) -> None:
-		"""Update the cached model status based on one job poll result."""
-		normalized_status = str(status or "").strip().lower()
-		if normalized_status in {"completed"}:
-			self._remember_model_status("loaded")
-			return
-		if normalized_status in {"failed", "cancelled", "canceled"}:
-			self._remember_model_status("unloaded")
-			return
-		if normalized_status == "running":
-			if progress > 1.0:
-				self._remember_model_status("loaded")
-				return
-			if self._last_known_model_status not in {"loaded", "ready"}:
-				self._remember_model_status("loading")
-			return
-		if normalized_status == "pending":
-			if self._last_known_model_status not in {"loaded", "ready"}:
-				self._remember_model_status("loading")
-
-	def _remote_model_status(self) -> Optional[str]:
-		"""Return the current model status reported by the art sidecar."""
-		if self._launcher is None:
-			return None
-		url = f"{self._launcher.endpoint}/health"
-		try:
-			response = self._session.request(
-				"GET",
-				url,
-				headers=self._loopback_headers(),
-				timeout=self._settings.request_timeout_seconds,
-			)
-			response.raise_for_status()
-		except requests.RequestException:
-			return None
-		payload = response.json()
-		model_status = str(payload.get("art_model_status", "")).strip().lower()
-		return model_status or None
-
-	@staticmethod
-	def _status_from_model_status(
-		model_status: str,
-		default_details: str,
-	) -> tuple[RuntimeHealthStatus, str]:
-		"""Map one art model status string to runtime health semantics."""
-		if model_status in {"loaded", "ready"}:
-			return RuntimeHealthStatus.READY, model_status
-		if model_status == "loading":
-			return RuntimeHealthStatus.STARTING, model_status
-		if model_status in {"failed", "error"}:
-			return RuntimeHealthStatus.FAILED, model_status
-		if model_status in {"unloaded", "disabled"}:
-			return RuntimeHealthStatus.STOPPED, model_status
-		return RuntimeHealthStatus.READY, default_details
-
-	def _status_response(self, request_id: str) -> Any:
-		"""Return a neutral status envelope for runtime control callers."""
-		messages = load_message_types()
-		health = self.healthcheck()
-		return messages.ResponseEnvelope(
-			request_id=request_id,
-			status=messages.EnvelopeStatus.SUCCEEDED,
-			payload={"status": health.status.value},
-			metadata=health.metadata,
-		)
-
-	def _load_runtime(self, request: Any) -> Any:
-		"""Start the managed art daemon."""
-		messages = load_message_types()
-		request_id = request.request_id
-		try:
-			with self._invoke_lock:
-				self._ensure_launcher(self._settings)
-				self._last_known_model_status = None
-				self._require_launcher().start()
-		except RuntimeError as exc:
-			return self._failure_response(
-				request_id,
-				"art_load_failed",
-				str(exc),
-			)
-		return messages.ResponseEnvelope(
-			request_id=request_id,
-			status=messages.EnvelopeStatus.SUCCEEDED,
-			payload={"model_status": "loaded"},
-			metadata=self._metadata(),
-		)
-
-	def _unload_runtime(self, request: Any) -> Any:
-		"""Unload the active art model without killing the sidecar."""
-		messages = load_message_types()
-		request_id = request.request_id
-		metadata = getattr(request, "metadata", None) or {}
-		release_process = bool(metadata.get("release_process", False))
-		with self._invoke_lock:
-			launcher = self._launcher
-			if launcher is not None:
-				if release_process:
-					launcher.stop()
-					self._remember_model_status("unloaded")
-					return messages.ResponseEnvelope(
-						request_id=request_id,
-						status=messages.EnvelopeStatus.SUCCEEDED,
-						payload={
-							"model_status": "unloaded",
-							"process_stopped": True,
-						},
-						metadata=self._metadata(),
-					)
-				status, _details = launcher.health_status()
-				if status is RuntimeHealthStatus.READY:
-					try:
-						self._request("DELETE", "/unload")
-						self._remember_model_status("unloaded")
-					except RuntimeError:
-						launcher.stop()
-						self._remember_model_status("unloaded")
-				elif status in (
-					RuntimeHealthStatus.STARTING,
-					RuntimeHealthStatus.FAILED,
-				):
-					launcher.stop()
-					self._remember_model_status("unloaded")
-		return messages.ResponseEnvelope(
-			request_id=request_id,
-			status=messages.EnvelopeStatus.SUCCEEDED,
-			payload={
-				"model_status": "unloaded",
-				"process_stopped": release_process,
-			},
-			metadata=self._metadata(),
-		)
-
-	def _generate_image(
-		self,
-		request: Any,
-		progress_callback: Optional[ProgressCallback] = None,
-	) -> Any:
-		"""Execute an art request through the supervised sidecar daemon."""
-		messages = load_message_types()
-		invocation = ArtInvocationRequest.model_validate(request.payload)
-		with self._invoke_lock:
-			try:
-				settings = self._settings_for_invocation(invocation)
-				self._ensure_launcher(settings)
-				launcher = self._require_launcher()
-				logger.info(
-					"[SidecarArtClient] Starting sidecar launcher "
-					f"(endpoint={launcher.endpoint})"
-				)
-				launcher.start()
-				self._require_execution_finished_status()
-				logger.info(
-					"[SidecarArtClient] Sidecar launcher ready, "
-					"submitting art job"
-				)
-				if self._last_known_model_status not in {"loaded", "ready"}:
-					self._remember_model_status("loading")
-				try:
-					job_id = self._submit_job(invocation)
-				except Exception as exc:
-					self._settle_ambiguous_submission()
-					raise RuntimeError(
-						"Art job submission outcome was uncertain; the client "
-						"closed or stopped the owned sidecar before releasing "
-						"its reservation"
-					) from exc
-				logger.info(
-					"[SidecarArtClient] Art job submitted to sidecar: "
-					f"job_id={job_id}"
-				)
-				cancel_on_track = self._track_job(
-					request.request_id, job_id
-				)
-				if cancel_on_track:
-					self._best_effort_cancel(job_id)
-				if progress_callback is not None:
-					try:
-						progress_callback(
-							{
-								"job_id": job_id,
-								"status": "running",
-								"progress": 2.0,
-								"phase": "submitted",
-							}
-						)
-					except Exception as exc:
-						logger.warning(
-							"Sidecar art progress callback failed "
-							"(type=%s)",
-							type(exc).__name__,
-						)
-				status, payload, error = self._wait_for_job(
-					job_id,
-					progress_callback,
-				)
-				# Reconcile the cached model status at the completion boundary
-				# so a failed/timed-out job can never leave the daemon stuck
-				# reporting "loading" for an idle sidecar.
-				if status is messages.EnvelopeStatus.SUCCEEDED:
-					self._remember_model_status("loaded")
-				else:
-					self._remember_model_status("unloaded")
-			except Exception as exc:
-				return self._runtime_error_response(request.request_id, str(exc))
-			finally:
-				self._untrack_job(request.request_id)
-
-		if status is messages.EnvelopeStatus.CANCELLED:
-			return messages.ResponseEnvelope(
-				request_id=request.request_id,
-				status=messages.EnvelopeStatus.CANCELLED,
-				metadata={"job_id": job_id, **self._metadata()},
-			)
-		if status is messages.EnvelopeStatus.FAILED:
-			return self._runtime_error_response(
-				request.request_id,
-				error or "Art generation failed",
-			)
-		return messages.ResponseEnvelope(
-			request_id=request.request_id,
-			status=messages.EnvelopeStatus.SUCCEEDED,
-			payload=payload,
-			metadata={"job_id": job_id, **self._metadata()},
-		)
-
-	def _settings_for_invocation(
-		self,
-		invocation: ArtInvocationRequest,
-	) -> ArtDaemonRuntimeSettings:
-		"""Return sidecar settings adjusted for one art invocation."""
-		metadata = invocation.metadata
-		return replace(
-			self._base_settings,
-			art_model_path=invocation.model or self._base_settings.art_model_path,
-			art_model_version=(
-				metadata.get("version")
-				or self._base_settings.art_model_version
-			),
-			art_scheduler=(
-				metadata.get("scheduler")
-				or self._base_settings.art_scheduler
-			),
-		)
-
-	def _launcher_settings(
-		self,
-		settings: ArtDaemonRuntimeSettings,
-	) -> ArtDaemonRuntimeSettings:
-		"""Return launcher settings that should require a process restart."""
-		return replace(
-			settings,
-			art_model_path=self._base_settings.art_model_path,
-			art_model_version=self._base_settings.art_model_version,
-			art_scheduler=self._base_settings.art_scheduler,
-		)
-
-	def _ensure_launcher(self, settings: ArtDaemonRuntimeSettings) -> None:
-		"""Refresh the managed launcher when request settings change."""
-		if not self._managed_launcher:
-			self._settings = settings
-			return
-		if self._launcher_factory is None:
-			self._settings = settings
-			return
-		launcher_settings = self._launcher_settings(settings)
-		current_launcher_settings = self._launcher_settings(self._settings)
-		if launcher_settings == current_launcher_settings:
-			self._settings = settings
-			return
-		self._remember_model_status("unloaded")
-		if self._launcher is not None:
-			self._launcher.stop()
-		self._settings = settings
-		self._launcher = self._launcher_factory(launcher_settings)
-
-	def _require_launcher(self) -> ArtLauncherLike:
-		"""Return the configured launcher or raise a runtime error."""
-		launcher = self._launcher
-		if launcher is None:
-			raise RuntimeError("Art launcher is not configured")
-		return launcher
-
-	def _submit_job(self, invocation: ArtInvocationRequest) -> str:
-		"""Start one remote art job and return its job identifier."""
-		metadata = invocation.metadata or {}
-		payload = {
-			"prompt": invocation.prompt,
-			"negative_prompt": invocation.negative_prompt,
-			"model": self._settings.art_model_path or invocation.model,
-			"width": invocation.width,
-			"height": invocation.height,
-			"steps": invocation.steps,
-			"cfg_scale": invocation.cfg_scale,
-			"seed": invocation.seed,
-			"num_images": invocation.num_images,
-			"version": self._settings.art_model_version,
-			"scheduler": self._settings.art_scheduler,
-		}
-		if metadata.get("skip_auto_export", False):
-			payload["skip_auto_export"] = True
-		response = self._request("POST", "/generate", json_payload=payload)
-		job_id = str(response.get("job_id", "") or "")
-		if not job_id:
-			raise RuntimeError("Art runtime did not return a job id")
-		return job_id
-
-	def _settle_ambiguous_submission(self) -> None:
-		"""Keep the caller reserved until uncertain child work is stopped."""
-		launcher = self._launcher
-		if self._managed_launcher and launcher is not None:
-			try:
-				launcher.stop()
-				is_running = getattr(launcher, "is_running", None)
-				if callable(is_running) and not is_running():
-					return
-			except Exception as exc:
-				logger.error(
-					"Failed to confirm managed art sidecar termination "
-					"after ambiguous submission (type=%s)",
-					type(exc).__name__,
-				)
-		logger.error(
-			"Art submission outcome is unknown; retaining capacity until "
-			"the sidecar client is explicitly closed"
-		)
-		self._closing.wait()
-
 	def _wait_for_job(
 		self,
 		job_id: str,
@@ -561,110 +629,217 @@ class SidecarArtClient(RuntimeClient):
 		"""Poll the remote art job until it completes or fails."""
 		messages = load_message_types()
 		deadline = self._deadline()
-		cancellation_started = False
-		terminal_unconfirmed_logged = False
-		last_status: Optional[str] = None
-		last_progress: Optional[float] = None
+		state = _WaitJobState()
 		while True:
-			if self._closing.is_set():
-				logger.warning(
-					"Sidecar client is closing before physical job completion "
-					"was confirmed (job_id=%s)",
-					job_id,
-				)
-				return (
-					messages.EnvelopeStatus.FAILED,
-					{},
-					"Sidecar client closed before job termination was confirmed",
-				)
-			if not cancellation_started and time.monotonic() >= deadline:
-				logger.error(
-					"Art job exceeded its response deadline; waiting for the "
-					"sidecar to confirm physical termination (job_id=%s)",
-					job_id,
-				)
+			result = self._poll_wait_job(
+				job_id, messages, deadline, state, progress_callback
+			)
+			if result is not None:
+				return result
+
+	def _poll_wait_job(
+		self,
+		job_id: str,
+		messages: Any,
+		deadline: float,
+		state: _WaitJobState,
+		progress_callback: Optional[ProgressCallback],
+	) -> Optional[tuple[Any, dict[str, Any], Optional[str]]]:
+		"""Run one poll iteration; None continues polling, a tuple ends."""
+		begin = self._begin_wait_poll(job_id, messages, deadline, state)
+		if begin is not None:
+			return begin
+		response, outcome = self._fetch_wait_status(job_id, messages, state)
+		if outcome is not None:
+			return outcome
+		if response is None:
+			return None
+		parsed = self._parse_wait_status(response, job_id, state)
+		if parsed is None:
+			return None
+		status, progress = parsed
+		terminal, finished = self._observe_wait_progress(
+			response, status, progress, state, progress_callback
+		)
+		outcome = self._terminal_wait_result(
+			job_id, messages, response, terminal, finished, status, state
+		)
+		if outcome is not None:
+			return outcome
+		time.sleep(self._settings.status_poll_interval_seconds)
+		return None
+
+	def _begin_wait_poll(
+		self,
+		job_id: str,
+		messages: Any,
+		deadline: float,
+		state: _WaitJobState,
+	) -> Optional[tuple[Any, dict[str, Any], Optional[str]]]:
+		"""Check closing/deadline; a tuple ends the wait immediately."""
+		if self._closing.is_set():
+			logger.warning(
+				"Sidecar client is closing before physical job completion "
+				"was confirmed (job_id=%s)",
+				job_id,
+			)
+			return (
+				messages.EnvelopeStatus.FAILED,
+				{},
+				"Sidecar client closed before job termination was confirmed",
+			)
+		if not state.cancellation_started and time.monotonic() >= deadline:
+			logger.error(
+				"Art job exceeded its response deadline; waiting for the "
+				"sidecar to confirm physical termination (job_id=%s)",
+				job_id,
+			)
+			self._best_effort_cancel(job_id)
+			state.cancellation_started = True
+		return None
+
+	def _fetch_wait_status(
+		self, job_id: str, messages: Any, state: _WaitJobState
+	) -> tuple[Any, Optional[tuple[Any, dict[str, Any], Optional[str]]]]:
+		"""Fetch one status; return (response, terminal) — one non-None."""
+		try:
+			response = self._request("GET", f"/status/{job_id}")
+		except Exception as exc:
+			outcome = self._handle_wait_request_error(
+				job_id, messages, state, exc
+			)
+			if outcome is not None:
+				return None, outcome
+			time.sleep(self._settings.status_poll_interval_seconds)
+			return None, None
+		return response, None
+
+	def _parse_wait_status(
+		self, response: Any, job_id: str, state: _WaitJobState
+	) -> Optional[tuple[str, float]]:
+		"""Return (status, progress) or None after a malformed payload."""
+		try:
+			status = str(response.get("status", "")).lower()
+			progress = float(response.get("progress") or 0.0)
+		except (AttributeError, TypeError, ValueError) as exc:
+			if not state.cancellation_started:
 				self._best_effort_cancel(job_id)
-				cancellation_started = True
+				state.cancellation_started = True
+			logger.warning(
+				"Malformed sidecar execution status; retaining capacity "
+				"until physical completion is confirmed (type=%s)",
+				type(exc).__name__,
+			)
+			time.sleep(self._settings.status_poll_interval_seconds)
+			return None
+		return status, progress
+
+	def _observe_wait_progress(
+		self,
+		response: Any,
+		status: str,
+		progress: float,
+		state: _WaitJobState,
+		progress_callback: Optional[ProgressCallback],
+	) -> tuple[bool, bool]:
+		"""Observe one status and return its (terminal, finished) pair."""
+		terminal = status in {"completed", "failed", "cancelled", "canceled"}
+		finished = response.get("execution_finished") is True
+		if not terminal or finished:
+			self._observe_job_status(status, progress)
+		self._forward_wait_progress(
+			response, status, progress, state, progress_callback
+		)
+		return terminal, finished
+
+	def _handle_wait_request_error(
+		self,
+		job_id: str,
+		messages: Any,
+		state: _WaitJobState,
+		exc: Exception,
+	) -> Optional[tuple[Any, dict[str, Any], Optional[str]]]:
+		"""Handle one status-request failure; a tuple ends the wait."""
+		if self._closing.is_set():
+			return (
+				messages.EnvelopeStatus.FAILED,
+				{},
+				"Sidecar client closed before job termination was confirmed",
+			)
+		if not state.cancellation_started:
+			logger.error(
+				"Unable to observe sidecar job; requesting cancellation "
+				"and retaining parent capacity (job_id=%s)",
+				job_id,
+			)
+			self._best_effort_cancel(job_id)
+			state.cancellation_started = True
+		else:
+			logger.warning(
+				"Sidecar execution status remains unavailable "
+				"(error_type=%s)",
+				type(exc).__name__,
+			)
+		return None
+
+	def _forward_wait_progress(
+		self,
+		response: Any,
+		status: str,
+		progress: float,
+		state: _WaitJobState,
+		progress_callback: Optional[ProgressCallback],
+	) -> None:
+		"""Forward one changed status/progress pair to the callback."""
+		if progress_callback is not None and (
+			status != state.last_status or progress != state.last_progress
+		):
 			try:
-				response = self._request("GET", f"/status/{job_id}")
+				progress_callback(response)
 			except Exception as exc:
-				if self._closing.is_set():
-					return (
-						messages.EnvelopeStatus.FAILED,
-						{},
-						"Sidecar client closed before job termination was confirmed",
-					)
-				if not cancellation_started:
-					logger.error(
-						"Unable to observe sidecar job; requesting cancellation "
-						"and retaining parent capacity (job_id=%s)",
-						job_id,
-					)
-					self._best_effort_cancel(job_id)
-					cancellation_started = True
-				else:
-					logger.warning(
-						"Sidecar execution status remains unavailable "
-						"(error_type=%s)",
-						type(exc).__name__,
-					)
-				time.sleep(self._settings.status_poll_interval_seconds)
-				continue
-			try:
-				status = str(response.get("status", "")).lower()
-				progress = float(response.get("progress") or 0.0)
-			except (AttributeError, TypeError, ValueError) as exc:
-				if not cancellation_started:
-					self._best_effort_cancel(job_id)
-					cancellation_started = True
 				logger.warning(
-					"Malformed sidecar execution status; retaining capacity "
-					"until physical completion is confirmed (type=%s)",
+					"Sidecar art progress callback failed (type=%s)",
 					type(exc).__name__,
 				)
-				time.sleep(self._settings.status_poll_interval_seconds)
-				continue
-			terminal = status in {"completed", "failed", "cancelled", "canceled"}
-			finished = response.get("execution_finished") is True
-			if not terminal or finished:
-				self._observe_job_status(status, progress)
-			if progress_callback is not None and (
-				status != last_status or progress != last_progress
-			):
-				try:
-					progress_callback(response)
-				except Exception as exc:
-					logger.warning(
-						"Sidecar art progress callback failed (type=%s)",
-						type(exc).__name__,
-					)
-				last_status = status
-				last_progress = progress
-			if terminal and finished and cancellation_started:
-				return (
-					messages.EnvelopeStatus.FAILED,
-					{},
-					"Timed out waiting for art response",
-				)
-			if terminal and finished and status == "completed":
-				return (
-					messages.EnvelopeStatus.SUCCEEDED,
-					self._result_payload(job_id),
-					None,
-				)
-			if terminal and finished and status == "failed":
-				message = response.get("error") or "Art generation failed"
-				return messages.EnvelopeStatus.FAILED, {}, str(message)
-			if terminal and finished:
-				return messages.EnvelopeStatus.CANCELLED, {}, None
-			if terminal and not finished and not terminal_unconfirmed_logged:
-				logger.warning(
-					"Sidecar reports terminal status without physical "
-					"completion (job_id=%s)",
-					job_id,
-				)
-				terminal_unconfirmed_logged = True
-			time.sleep(self._settings.status_poll_interval_seconds)
+			state.last_status = status
+			state.last_progress = progress
+
+	def _terminal_wait_result(
+		self,
+		job_id: str,
+		messages: Any,
+		response: Any,
+		terminal: bool,
+		finished: bool,
+		status: str,
+		state: _WaitJobState,
+	) -> Optional[tuple[Any, dict[str, Any], Optional[str]]]:
+		"""Return the terminal result for one poll, or None to continue."""
+		if terminal and finished and state.cancellation_started:
+			return (
+				messages.EnvelopeStatus.FAILED,
+				{},
+				"Timed out waiting for art response",
+			)
+		if terminal and finished and status == "completed":
+			return (
+				messages.EnvelopeStatus.SUCCEEDED,
+				self._result_payload(job_id),
+				None,
+			)
+		if terminal and finished and status == "failed":
+			message = response.get("error") or "Art generation failed"
+			return messages.EnvelopeStatus.FAILED, {}, str(message)
+		if terminal and finished:
+			return messages.EnvelopeStatus.CANCELLED, {}, None
+		if terminal and not finished and not state.terminal_unconfirmed_logged:
+			logger.warning(
+				"Sidecar reports terminal status without physical "
+				"completion (job_id=%s)",
+				job_id,
+			)
+			state.terminal_unconfirmed_logged = True
+		return None
 
 	def _require_execution_finished_status(self) -> None:
 		"""Reject sidecars that cannot confirm physical job termination."""

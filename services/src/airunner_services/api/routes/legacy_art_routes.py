@@ -58,6 +58,17 @@ def _resolve_legacy_art_params(body: LegacyArtRequest) -> dict:
         raise HTTPException(
             status_code=400, detail="cfg_scale_out_of_bounds"
         )
+    sampling = _resolve_legacy_sampling(body)
+    return {
+        "prompt": prompt,
+        "negative_prompt": body.negative_prompt or "",
+        "cfg_scale": float(cfg_scale),
+        **sampling,
+    }
+
+
+def _resolve_legacy_sampling(body: LegacyArtRequest) -> dict[str, Any]:
+    """Resolve bounds-checked sampling parameters from a legacy request."""
     want_random = (
         bool(body.random_seed)
         if body.random_seed is not None
@@ -87,12 +98,9 @@ def _resolve_legacy_art_params(body: LegacyArtRequest) -> dict:
             status_code=400, detail="resolution_out_of_bounds"
         )
     return {
-        "prompt": prompt,
-        "negative_prompt": body.negative_prompt or "",
         "width": width,
         "height": height,
         "steps": steps,
-        "cfg_scale": float(cfg_scale),
         "seed": seed,
         "num_images": int(num_images),
     }
@@ -115,6 +123,7 @@ def _setup_signal_handlers(
     images: list[Any] = []
 
     def on_image_generated(data: dict) -> None:
+        """Collect one generated image and finish when enough arrive."""
         image = data.get("image")
         if image is not None:
             images.append(image)
@@ -122,6 +131,7 @@ def _setup_signal_handlers(
             done.set()
 
     def on_error(data: dict) -> None:
+        """Record one art error and finish the request."""
         error_holder["error"] = str(
             data.get("message") or "Unknown error"
         )
@@ -170,7 +180,7 @@ def _encode_images_as_base64(images: list[Any]) -> list[str]:
 
 
 @router.post("/art")
-def legacy_art_generate(body: LegacyArtRequest, req: Request):
+def legacy_art_generate(body: LegacyArtRequest, req: Request) -> dict[str, Any]:
     """Serve the legacy synchronous art endpoint."""
     # Content-safety input gate: reject policy-matching prompt text before
     # any signal is emitted, so this legacy entry point cannot bypass the

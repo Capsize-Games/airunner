@@ -50,27 +50,8 @@ from airunner_services.runtimes.file_policy import (
 from airunner_services.url_safety import validate_url_for_fetch
 
 
-class DownloadJobService:
-    """Coordinate provider downloads behind one shared job lifecycle."""
-
-    def __init__(
-        self,
-        tracker: JobTracker | None = None,
-        huggingface_downloader: SimpleHuggingFaceDownloader | None = None,
-        huggingface_worker_factory: (
-            Callable[[], ServiceHuggingFaceDownloadWorker] | None
-        ) = None,
-    ) -> None:
-        self._tracker = tracker or JobTracker()
-        self._huggingface_downloader = (
-            huggingface_downloader or SimpleHuggingFaceDownloader()
-        )
-        self._huggingface_worker_factory = (
-            huggingface_worker_factory or ServiceHuggingFaceDownloadWorker
-        )
-        self._cancel_events: dict[str, threading.Event] = {}
-        self._threads: dict[str, threading.Thread] = {}
-        self._lock = threading.Lock()
+class DownloadJobStartsMixin:
+    """Start endpoints for download jobs."""
 
     async def start_huggingface_download(
         self,
@@ -322,156 +303,9 @@ class DownloadJobService:
         thread.start()
         return job_id
 
-    def _run_huggingface_job(
-        self,
-        job_id: str,
-        cancel_event: threading.Event,
-        request: HuggingFaceDownloadRequest,
-    ) -> None:
-        """Run one HuggingFace download inside a background thread."""
-        self._update_job(job_id, 0.0, JobStatus.RUNNING)
-        worker = self._huggingface_worker_factory()
-        completion: dict[str, Any] | None = None
-        failure: str | None = None
-        stop_watch = threading.Event()
 
-        def handle_signal(code: object, data: dict[str, Any] | None = None) -> None:
-            nonlocal completion, failure
-            payload = data or {}
-            if code == WorkerSignalCode.UPDATE_DOWNLOAD_LOG:
-                self._record_log_message(job_id, str(payload.get("message") or ""))
-                return
-            if code == WorkerSignalCode.UPDATE_DOWNLOAD_PROGRESS:
-                progress = float(payload.get("progress") or 0.0)
-                self._update_job(job_id, progress, JobStatus.RUNNING)
-                return
-            if code == WorkerSignalCode.UPDATE_FILE_DOWNLOAD_PROGRESS:
-                self._record_file_progress(
-                    job_id,
-                    str(payload.get("filename") or ""),
-                    int(payload.get("downloaded") or 0),
-                    int(payload.get("total") or 0),
-                )
-                return
-            if code == WorkerSignalCode.HUGGINGFACE_DOWNLOAD_COMPLETE:
-                completion = payload
-                return
-            if code == WorkerSignalCode.HUGGINGFACE_DOWNLOAD_FAILED:
-                failure = str(payload.get("error") or "Download failed")
-
-        def watch_cancel() -> None:
-            while not stop_watch.is_set():
-                if cancel_event.is_set():
-                    worker.is_cancelled = True
-                    return
-                time.sleep(0.05)
-
-        worker.emit_signal = handle_signal  # type: ignore[method-assign]
-        cancel_watcher = threading.Thread(target=watch_cancel, daemon=True)
-        cancel_watcher.start()
-        try:
-            worker.handle_message(request.as_payload())
-            if cancel_event.is_set() or worker.is_cancelled:
-                self._cancel_job(job_id)
-                return
-            if failure is not None:
-                self._fail_job(job_id, failure)
-                return
-            if completion is None:
-                self._fail_job(
-                    job_id,
-                    "Download ended without completion signal",
-                )
-                return
-            model_path = str(completion.get("model_path") or request.output_dir or "")
-            self._complete_job(
-                job_id,
-                {
-                    "provider": "huggingface",
-                    "repo_id": str(
-                        completion.get("repo_id") or request.repo_id
-                    ),
-                    "model_type": str(
-                        completion.get("model_type") or request.model_type
-                    ),
-                    "paths": [model_path] if model_path else [],
-                    "pipeline_action": completion.get("pipeline_action"),
-                },
-            )
-        except Exception as exc:
-            self._fail_job(job_id, str(exc))
-        finally:
-            stop_watch.set()
-            cancel_watcher.join(timeout=0.1)
-            self._forget_job(job_id)
-
-    def _run_huggingface_file_job(
-        self,
-        job_id: str,
-        cancel_event: threading.Event,
-        repo_id: str,
-        filename: str,
-        output_dir: str,
-    ) -> None:
-        """Run one single-file HuggingFace download inside a background thread.
-
-        The filename is re-validated inside the worker thread as defense
-        in depth; a job that fails validation is failed instead of
-        writing any file.
-        """
-        try:
-            filename = _safe_filename(filename)
-        except (ValueError, PathPolicyError) as exc:
-            self._fail_job(job_id, str(exc))
-            self._forget_job(job_id)
-            return
-        self._update_job(job_id, 0.0, JobStatus.RUNNING)
-        self._record_log_message(job_id, f"Starting download: {filename}")
-        last_progress = -1.0
-
-        def progress(downloaded: int, total: int) -> None:
-            nonlocal last_progress
-            current_progress = _coerce_progress(downloaded, total)
-            if current_progress < 100.0 and current_progress - last_progress < 1.0:
-                return
-            last_progress = current_progress
-            asyncio.run(
-                self._tracker.update_progress(
-                    job_id,
-                    current_progress,
-                    JobStatus.RUNNING,
-                )
-            )
-            self._record_file_progress(
-                job_id,
-                filename,
-                downloaded,
-                total,
-            )
-
-        try:
-            path = self._huggingface_downloader.download_file(
-                repo_id,
-                filename,
-                output_dir,
-                progress_callback=progress,
-                cancel_callback=cancel_event.is_set,
-            )
-            self._complete_job(
-                job_id,
-                {
-                    "provider": "huggingface",
-                    "repo_id": repo_id,
-                    "filename": filename,
-                    "paths": [str(path)],
-                },
-            )
-        except DownloadCancelledError:
-            self._cancel_job(job_id)
-        except Exception as exc:
-            self._fail_job(job_id, str(exc))
-        finally:
-            self._forget_job(job_id)
+class DownloadCivitaiMixin:
+    """Civitai download orchestration."""
 
     def _run_civitai_model_job(
         self,
@@ -484,65 +318,102 @@ class DownloadJobService:
         """Run one CivitAI model download inside a background thread."""
         self._update_job(job_id, 0.0, JobStatus.RUNNING)
         try:
-            model_info = fetch_model_info_for_url(url, api_key)
-            version = model_info.get("selectedVersion") or select_version(
-                model_info
+            model_name, model_path, files_to_download = (
+                self._resolve_civitai_model(url, output_dir, api_key)
             )
-            if version is None:
-                raise ValueError("No CivitAI model version available")
-            model_name = sanitize_filename(
-                str(model_info.get("name") or "civitai_model")
-            )
-            model_path = Path(output_dir) / model_name
-            files_to_download = get_files_to_download(version, model_path)
             total_size = sum(
                 max(0, int(file_info.get("size") or 0))
                 for file_info in files_to_download
             )
-            downloaded_size = 0
-            downloaded_paths = []
-            for file_info in files_to_download:
-                file_total = max(0, int(file_info.get("size") or 0))
-                safe_name = _safe_filename(
-                    str(file_info.get("filename") or "")
-                )
-                output_path = _assert_output_path_contained(
-                    model_path / safe_name
-                )
-                progress = _civitai_progress_reporter(
-                    job_id,
-                    self._tracker,
-                    downloaded_size,
-                    total_size,
-                )
-                completed = download_civitai_file(
-                    file_info["url"],
-                    output_path,
-                    file_total,
-                    api_key=api_key,
-                    progress_callback=progress,
-                    cancel_callback=cancel_event.is_set,
-                )
-                if not completed or cancel_event.is_set():
-                    self._cancel_job(job_id)
-                    return
-                downloaded_size += file_total
-                downloaded_paths.append(str(output_path))
+            downloaded_paths = self._download_civitai_files(
+                job_id,
+                cancel_event,
+                files_to_download,
+                model_path,
+                total_size,
+                api_key,
+            )
+            if downloaded_paths is None:
+                return
             if not files_to_download:
                 downloaded_paths.append(str(model_path))
-            self._complete_job(
-                job_id,
-                {
-                    "provider": "civitai",
-                    "url": url,
-                    "model_name": model_name,
-                    "paths": downloaded_paths,
-                },
+            self._complete_civitai_job(
+                job_id, url, model_name, downloaded_paths
             )
         except Exception as exc:
             self._fail_job(job_id, str(exc))
         finally:
             self._forget_job(job_id)
+
+    def _resolve_civitai_model(self, url, output_dir, api_key):
+        """Fetch model info and resolve the file download plan."""
+        model_info = fetch_model_info_for_url(url, api_key)
+        version = model_info.get("selectedVersion") or select_version(
+            model_info
+        )
+        if version is None:
+            raise ValueError("No CivitAI model version available")
+        model_name = sanitize_filename(
+            str(model_info.get("name") or "civitai_model")
+        )
+        model_path = Path(output_dir) / model_name
+        files_to_download = get_files_to_download(version, model_path)
+        return model_name, model_path, files_to_download
+
+    def _download_civitai_files(
+        self,
+        job_id,
+        cancel_event,
+        files_to_download,
+        model_path,
+        total_size,
+        api_key,
+    ):
+        """Download each planned file, or None (with cancel) when aborted."""
+        downloaded_size = 0
+        downloaded_paths = []
+        for file_info in files_to_download:
+            file_total = max(0, int(file_info.get("size") or 0))
+            safe_name = _safe_filename(
+                str(file_info.get("filename") or "")
+            )
+            output_path = _assert_output_path_contained(
+                model_path / safe_name
+            )
+            progress = _civitai_progress_reporter(
+                job_id,
+                self._tracker,
+                downloaded_size,
+                total_size,
+            )
+            completed = download_civitai_file(
+                file_info["url"],
+                output_path,
+                file_total,
+                api_key=api_key,
+                progress_callback=progress,
+                cancel_callback=cancel_event.is_set,
+            )
+            if not completed or cancel_event.is_set():
+                self._cancel_job(job_id)
+                return None
+            downloaded_size += file_total
+            downloaded_paths.append(str(output_path))
+        return downloaded_paths
+
+    def _complete_civitai_job(
+        self, job_id, url, model_name, downloaded_paths
+    ) -> None:
+        """Mark a CivitAI model job complete with its result payload."""
+        self._complete_job(
+            job_id,
+            {
+                "provider": "civitai",
+                "url": url,
+                "model_name": model_name,
+                "paths": downloaded_paths,
+            },
+        )
 
     def _run_civitai_file_job(
         self,
@@ -592,6 +463,210 @@ class DownloadJobService:
         finally:
             self._forget_job(job_id)
 
+
+class DownloadJobService(DownloadJobStartsMixin, DownloadCivitaiMixin):
+    """Coordinate provider downloads behind one shared job lifecycle."""
+
+    def __init__(
+        self,
+        tracker: JobTracker | None = None,
+        huggingface_downloader: SimpleHuggingFaceDownloader | None = None,
+        huggingface_worker_factory: (
+            Callable[[], ServiceHuggingFaceDownloadWorker] | None
+        ) = None,
+    ) -> None:
+        self._tracker = tracker or JobTracker()
+        self._huggingface_downloader = (
+            huggingface_downloader or SimpleHuggingFaceDownloader()
+        )
+        self._huggingface_worker_factory = (
+            huggingface_worker_factory or ServiceHuggingFaceDownloadWorker
+        )
+        self._cancel_events: dict[str, threading.Event] = {}
+        self._threads: dict[str, threading.Thread] = {}
+        self._lock = threading.Lock()
+
+    def _run_huggingface_job(
+        self,
+        job_id: str,
+        cancel_event: threading.Event,
+        request: HuggingFaceDownloadRequest,
+    ) -> None:
+        """Run one HuggingFace download inside a background thread."""
+        self._update_job(job_id, 0.0, JobStatus.RUNNING)
+        worker = self._huggingface_worker_factory()
+
+        handle_signal, outcome = self._make_huggingface_signal_handler(
+            job_id
+        )
+        stop_watch = threading.Event()
+
+        def watch_cancel() -> None:
+            """Propagate job cancellation into the download worker."""
+            while not stop_watch.is_set():
+                if cancel_event.is_set():
+                    worker.is_cancelled = True
+                    return
+                time.sleep(0.05)
+
+        worker.emit_signal = handle_signal  # type: ignore[method-assign]
+        cancel_watcher = threading.Thread(target=watch_cancel, daemon=True)
+        cancel_watcher.start()
+        try:
+            worker.handle_message(request.as_payload())
+            if cancel_event.is_set() or worker.is_cancelled:
+                self._cancel_job(job_id)
+                return
+            if outcome["failure"] is not None:
+                self._fail_job(job_id, outcome["failure"])
+                return
+            self._complete_huggingface_result(
+                job_id, request, outcome["completion"]
+            )
+        except Exception as exc:
+            self._fail_job(job_id, str(exc))
+        finally:
+            stop_watch.set()
+            cancel_watcher.join(timeout=0.1)
+            self._forget_job(job_id)
+
+    def _run_huggingface_file_job(
+        self,
+        job_id: str,
+        cancel_event: threading.Event,
+        repo_id: str,
+        filename: str,
+        output_dir: str,
+    ) -> None:
+        """Run one single-file HuggingFace download inside a background thread.
+
+        The filename is re-validated inside the worker thread as defense
+        in depth; a job that fails validation is failed instead of
+        writing any file.
+        """
+        try:
+            filename = _safe_filename(filename)
+        except (ValueError, PathPolicyError) as exc:
+            self._fail_job(job_id, str(exc))
+            self._forget_job(job_id)
+            return
+        self._update_job(job_id, 0.0, JobStatus.RUNNING)
+        self._record_log_message(job_id, f"Starting download: {filename}")
+        progress = self._make_huggingface_progress_reporter(job_id, filename)
+
+        try:
+            path = self._huggingface_downloader.download_file(
+                repo_id,
+                filename,
+                output_dir,
+                progress_callback=progress,
+                cancel_callback=cancel_event.is_set,
+            )
+            self._complete_huggingface_job(job_id, repo_id, filename, path)
+        except DownloadCancelledError:
+            self._cancel_job(job_id)
+        except Exception as exc:
+            self._fail_job(job_id, str(exc))
+        finally:
+            self._forget_job(job_id)
+
+    def _make_huggingface_progress_reporter(self, job_id: str, filename: str):
+        """Build the throttled progress callback for a Hugging Face file job."""
+        last_progress = -1.0
+
+        def progress(downloaded: int, total: int) -> None:
+            """Report throttled progress for one Hugging Face file job."""
+            nonlocal last_progress
+            current_progress = _coerce_progress(downloaded, total)
+            if current_progress < 100.0 and current_progress - last_progress < 1.0:
+                return
+            last_progress = current_progress
+            asyncio.run(
+                self._tracker.update_progress(
+                    job_id,
+                    current_progress,
+                    JobStatus.RUNNING,
+                )
+            )
+            self._record_file_progress(
+                job_id,
+                filename,
+                downloaded,
+                total,
+            )
+
+        return progress
+
+    def _make_huggingface_signal_handler(self, job_id: str):
+        """Build the signal handler folding worker events into outcomes."""
+        outcome: dict[str, Any] = {"completion": None, "failure": None}
+
+        def handle_signal(code: object, data: dict[str, Any] | None = None) -> None:
+            """Fold one worker signal into job progress or completion."""
+            payload = data or {}
+            if code == WorkerSignalCode.UPDATE_DOWNLOAD_LOG:
+                self._record_log_message(job_id, str(payload.get("message") or ""))
+                return
+            if code == WorkerSignalCode.UPDATE_DOWNLOAD_PROGRESS:
+                progress = float(payload.get("progress") or 0.0)
+                self._update_job(job_id, progress, JobStatus.RUNNING)
+                return
+            if code == WorkerSignalCode.UPDATE_FILE_DOWNLOAD_PROGRESS:
+                self._record_file_progress(
+                    job_id,
+                    str(payload.get("filename") or ""),
+                    int(payload.get("downloaded") or 0),
+                    int(payload.get("total") or 0),
+                )
+                return
+            if code == WorkerSignalCode.HUGGINGFACE_DOWNLOAD_COMPLETE:
+                outcome["completion"] = payload
+                return
+            if code == WorkerSignalCode.HUGGINGFACE_DOWNLOAD_FAILED:
+                outcome["failure"] = str(payload.get("error") or "Download failed")
+
+        return handle_signal, outcome
+
+    def _complete_huggingface_result(
+        self, job_id: str, request, completion
+    ) -> None:
+        """Complete or fail one HuggingFace job from its worker signals."""
+        if completion is None:
+            self._fail_job(
+                job_id,
+                "Download ended without completion signal",
+            )
+            return
+        model_path = str(completion.get("model_path") or request.output_dir or "")
+        self._complete_job(
+            job_id,
+            {
+                "provider": "huggingface",
+                "repo_id": str(
+                    completion.get("repo_id") or request.repo_id
+                ),
+                "model_type": str(
+                    completion.get("model_type") or request.model_type
+                ),
+                "paths": [model_path] if model_path else [],
+                "pipeline_action": completion.get("pipeline_action"),
+            },
+        )
+
+    def _complete_huggingface_job(
+        self, job_id: str, repo_id: str, filename: str, path
+    ) -> None:
+        """Mark a Hugging Face file job complete with its result payload."""
+        self._complete_job(
+            job_id,
+            {
+                "provider": "huggingface",
+                "repo_id": repo_id,
+                "filename": filename,
+                "paths": [str(path)],
+            },
+        )
+
     def _run_url_download_job(
         self,
         job_id: str,
@@ -608,6 +683,54 @@ class DownloadJobService:
         failed instead of writing any file.
         """
         self._update_job(job_id, 0.0, JobStatus.RUNNING)
+        target = self._validate_url_job_target(
+            job_id, url, output_dir, filename
+        )
+        if target is None:
+            return
+        output_root, output_path, filename = target
+        self._record_log_message(job_id, f"Starting download: {filename}")
+        progress = self._make_url_progress_reporter(job_id, filename)
+
+        try:
+            completed = download_civitai_file(
+                url,
+                output_path,
+                0,
+                progress_callback=progress,
+                cancel_callback=cancel_event.is_set,
+            )
+            if not completed or cancel_event.is_set():
+                self._cancel_job(job_id)
+                return
+            paths = self._finalize_download_output(
+                job_id,
+                output_root,
+                output_path,
+                output_dir,
+                filename,
+                extract_zip,
+            )
+            self._complete_job(
+                job_id,
+                {
+                    "provider": "url",
+                    "url": url,
+                    "paths": paths,
+                },
+            )
+        except Exception as exc:
+            self._fail_job(job_id, str(exc))
+        finally:
+            self._forget_job(job_id)
+
+    def _validate_url_job_target(self, job_id, url, output_dir, filename):
+        """Re-validate URL, directory, and filename for one URL job.
+
+        Returns:
+            The (output_root, output_path, filename) triple, or None
+            (after failing the job) when validation rejects the job.
+        """
         try:
             validate_url_for_fetch(url)
             output_root = _resolve_safe_output_dir(output_dir)
@@ -615,7 +738,7 @@ class DownloadJobService:
         except (ValueError, PathPolicyError) as exc:
             self._fail_job(job_id, str(exc))
             self._forget_job(job_id)
-            return
+            return None
         output_root.mkdir(parents=True, exist_ok=True)
         output_path = output_root / safe_filename
         try:
@@ -623,12 +746,15 @@ class DownloadJobService:
         except PathPolicyError as exc:
             self._fail_job(job_id, str(exc))
             self._forget_job(job_id)
-            return
-        filename = safe_filename
-        self._record_log_message(job_id, f"Starting download: {filename}")
+            return None
+        return output_root, output_path, safe_filename
+
+    def _make_url_progress_reporter(self, job_id, filename):
+        """Build the throttled progress callback for one URL download job."""
         last_progress = -1.0
 
         def progress(downloaded: int, total: int) -> None:
+            """Report throttled progress for one URL download job."""
             nonlocal last_progress
             current_progress = _coerce_progress(downloaded, total)
             if current_progress < 100.0 and current_progress - last_progress < 1.0:
@@ -642,37 +768,19 @@ class DownloadJobService:
                 total,
             )
 
-        try:
-            completed = download_civitai_file(
-                url,
-                output_path,
-                0,
-                progress_callback=progress,
-                cancel_callback=cancel_event.is_set,
-            )
-            if not completed or cancel_event.is_set():
-                self._cancel_job(job_id)
-                return
-            if extract_zip:
-                self._record_log_message(job_id, f"Extracting {filename}...")
-                with zipfile.ZipFile(output_path, "r") as archive:
-                    safe_extract_zip(archive, output_root)
-                output_path.unlink(missing_ok=True)
-                paths = [output_dir]
-            else:
-                paths = [str(output_path)]
-            self._complete_job(
-                job_id,
-                {
-                    "provider": "url",
-                    "url": url,
-                    "paths": paths,
-                },
-            )
-        except Exception as exc:
-            self._fail_job(job_id, str(exc))
-        finally:
-            self._forget_job(job_id)
+        return progress
+
+    def _finalize_download_output(
+        self, job_id, output_root, output_path, output_dir, filename, extract_zip
+    ):
+        """Extract the archive when requested and return result paths."""
+        if extract_zip:
+            self._record_log_message(job_id, f"Extracting {filename}...")
+            with zipfile.ZipFile(output_path, "r") as archive:
+                safe_extract_zip(archive, output_root)
+            output_path.unlink(missing_ok=True)
+            return [output_dir]
+        return [str(output_path)]
 
     def _record_log_message(self, job_id: str, message: str) -> None:
         """Persist one user-facing log message into job metadata."""
@@ -923,6 +1031,7 @@ def _progress_reporter(
     last_progress = -1.0
 
     def report(_filename: str, downloaded: int, total: int) -> None:
+        """Report throttled progress for one Hugging Face download."""
         nonlocal last_progress
         progress = _coerce_progress(downloaded, total)
         if progress < 100.0 and progress - last_progress < 1.0:
@@ -943,6 +1052,7 @@ def _civitai_progress_reporter(
     last_progress = -1.0
 
     def report(downloaded: int, total: int) -> None:
+        """Report throttled overall progress for one CivitAI download."""
         nonlocal last_progress
         overall_total = total_bytes or total
         overall_progress = _coerce_progress(completed_bytes + downloaded, overall_total)

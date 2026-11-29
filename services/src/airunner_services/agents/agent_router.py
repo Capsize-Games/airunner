@@ -78,6 +78,43 @@ class AgentRouter:
         self.logger.info(f"Selected {len(selected_agents)} agent(s) for task")
 
         # Execute task with selected agents
+        results, agents_used, scores = await self._execute_selected_agents(
+            selected_agents, task, context, agent_timeout_seconds
+        )
+
+        # Aggregate results
+        if len(results) == 1:
+            # Single agent result
+            final_result = results[0].get("result")
+            success = (
+                final_result.get("success", False) if final_result else False
+            )
+        else:
+            # Multiple agent results - aggregate
+            final_result = self._aggregate_results(results)
+            success = any(
+                r.get("result", {}).get("success", False) for r in results
+            )
+
+        return {
+            "success": success,
+            "result": final_result,
+            "agents_used": agents_used,
+            "scores": scores,
+        }
+
+    async def _execute_selected_agents(
+        self,
+        selected_agents,
+        task: str,
+        context: Optional[Dict],
+        agent_timeout_seconds: float,
+    ):
+        """Execute a task with each selected agent.
+
+        Returns:
+            The (results, agents_used, scores) triple.
+        """
         results = []
         agents_used = []
         scores = {}
@@ -124,26 +161,7 @@ class AgentRouter:
                     {"agent": agent_name, "score": score, "error": str(e)}
                 )
 
-        # Aggregate results
-        if len(results) == 1:
-            # Single agent result
-            final_result = results[0].get("result")
-            success = (
-                final_result.get("success", False) if final_result else False
-            )
-        else:
-            # Multiple agent results - aggregate
-            final_result = self._aggregate_results(results)
-            success = any(
-                r.get("result", {}).get("success", False) for r in results
-            )
-
-        return {
-            "success": success,
-            "result": final_result,
-            "agents_used": agents_used,
-            "scores": scores,
-        }
+        return results, agents_used, scores
 
     def _aggregate_results(
         self, results: List[Dict[str, Any]]

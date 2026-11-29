@@ -67,10 +67,12 @@ def _read_weight_map(component_dir: Path) -> dict[str, str] | None:
     return None
 
 
-def _read_validated_safetensors_header(
-    shard: Path,
-) -> list[tuple[str, str, list[int], int]]:
-    """Parse and validate a bounded safetensors header and payload layout."""
+def _read_safetensors_header_json(shard: Path) -> tuple[dict, int]:
+    """Read and parse the header JSON object from one shard file.
+
+    Returns:
+        The parsed header dict and the payload byte count.
+    """
     shard_size = shard.stat().st_size
     with shard.open("rb") as stream:
         prefix = stream.read(8)
@@ -85,42 +87,47 @@ def _read_validated_safetensors_header(
     header = json.loads(encoded)
     if not isinstance(header, dict):
         raise ValueError(f"Invalid safetensors header object: {shard}")
-    payload_bytes = shard_size - 8 - header_size
-    tensors: list[tuple[str, str, list[int], int, int]] = []
-    for name, spec in header.items():
-        if name == "__metadata__":
-            continue
-        if not isinstance(name, str) or not isinstance(spec, dict):
-            raise ValueError(f"Invalid tensor header entry: {shard}:{name}")
-        dtype = spec.get("dtype")
-        shape = spec.get("shape")
-        offsets = spec.get("data_offsets")
-        if (
-            dtype not in _DTYPE_BYTES
-            or not isinstance(shape, list)
-            or not all(
-                isinstance(dim, int) and not isinstance(dim, bool) and dim >= 0
-                for dim in shape
-            )
-            or not isinstance(offsets, list)
-            or len(offsets) != 2
-            or not all(
-                isinstance(value, int) and not isinstance(value, bool)
-                for value in offsets
-            )
-        ):
-            raise ValueError(f"Invalid tensor header: {shard}:{name}")
-        tensor_bytes = math.prod(shape) * _DTYPE_BYTES[dtype]
-        start, end = offsets
-        if (
-            start < 0
-            or end < start
-            or end > payload_bytes
-            or end - start != tensor_bytes
-        ):
-            raise ValueError(f"Tensor byte-size mismatch: {shard}:{name}")
-        tensors.append((name, dtype, shape, start, end))
+    return header, shard_size - 8 - header_size
 
+
+def _validate_tensor_spec(
+    shard: Path, name: str, spec: object, payload_bytes: int
+) -> tuple[str, str, list[int], int, int]:
+    """Validate one tensor spec and return its normalized tuple."""
+    if not isinstance(name, str) or not isinstance(spec, dict):
+        raise ValueError(f"Invalid tensor header entry: {shard}:{name}")
+    dtype = spec.get("dtype")
+    shape = spec.get("shape")
+    offsets = spec.get("data_offsets")
+    if (
+        dtype not in _DTYPE_BYTES
+        or not isinstance(shape, list)
+        or not all(
+            isinstance(dim, int) and not isinstance(dim, bool) and dim >= 0
+            for dim in shape
+        )
+        or not isinstance(offsets, list)
+        or len(offsets) != 2
+        or not all(
+            isinstance(value, int) and not isinstance(value, bool)
+            for value in offsets
+        )
+    ):
+        raise ValueError(f"Invalid tensor header: {shard}:{name}")
+    tensor_bytes = math.prod(shape) * _DTYPE_BYTES[dtype]
+    start, end = offsets
+    if (
+        start < 0
+        or end < start
+        or end > payload_bytes
+        or end - start != tensor_bytes
+    ):
+        raise ValueError(f"Tensor byte-size mismatch: {shard}:{name}")
+    return (name, dtype, shape, start, end)
+
+
+def _validate_tensor_layout(shard: Path, tensors, payload_bytes: int) -> None:
+    """Verify tensors tile the payload without gaps or overlaps."""
     cursor = 0
     for _, _, _, start, end in sorted(tensors, key=lambda item: item[3]):
         if start != cursor:
@@ -128,7 +135,23 @@ def _read_validated_safetensors_header(
         cursor = end
     if cursor != payload_bytes:
         raise ValueError(f"Invalid safetensors payload size: {shard}")
-    return [(name, dtype, shape, end - start) for name, dtype, shape, start, end in tensors]
+
+
+def _read_validated_safetensors_header(
+    shard: Path,
+) -> list[tuple[str, str, list[int], int]]:
+    """Parse and validate a bounded safetensors header and payload layout."""
+    header, payload_bytes = _read_safetensors_header_json(shard)
+    tensors = [
+        _validate_tensor_spec(shard, name, spec, payload_bytes)
+        for name, spec in header.items()
+        if name != "__metadata__"
+    ]
+    _validate_tensor_layout(shard, tensors, payload_bytes)
+    return [
+        (name, dtype, shape, end - start)
+        for name, dtype, shape, start, end in tensors
+    ]
 
 
 @dataclass(frozen=True)
@@ -142,10 +165,12 @@ class ComponentMemoryEstimate:
 
     @property
     def estimated_resident_gib(self) -> float:
+        """Return estimated resident memory in gibibytes."""
         return self.estimated_resident_bytes / _GIB
 
     @property
     def largest_shard_workspace_gib(self) -> float:
+        """Return largest shard load workspace in gibibytes."""
         return math.ceil(
             self.largest_shard_bytes * _LOAD_WORKSPACE_FACTOR
         ) / _GIB
@@ -178,6 +203,7 @@ class ZImageMemoryPlan:
 
     @property
     def estimated_vram_gib(self) -> float:
+        """Return estimated VRAM use including the activation reserve."""
         # Keep activation memory in the coordinator reservation too. Otherwise
         # another in-flight allocation could consume headroom that the staged
         # component checks assume remains free.
@@ -185,6 +211,7 @@ class ZImageMemoryPlan:
 
     @property
     def estimated_ram_gib(self) -> float:
+        """Return estimated RAM use with a four-gibibyte floor."""
         return max(4.0, self.cpu_weight_budget_gib + self.cpu_workspace_gib)
 
 
@@ -226,35 +253,16 @@ def estimate_quantized_component(
             raise ValueError(f"Invalid or missing safetensors shard: {shard_name}")
         shard_size = shard.stat().st_size
         largest_shard = max(largest_shard, shard_size)
-        tensors = _read_validated_safetensors_header(shard)
-        expected_names = {
-            name
-            for name, mapped_shard in weight_map.items()
-            if mapped_shard == shard_name
-        }
-        if {name for name, _, _, _ in tensors} != expected_names:
-            raise ValueError(f"Safetensors index/header mismatch: {shard}")
-        for name, dtype, shape, tensor_bytes in tensors:
-            source_bytes += tensor_bytes
-            tensor_count += 1
-            lower_name = name.lower()
-            quantizable = (
-                name.endswith(".weight")
-                and len(shape) == 2
-                and not any(
-                    token in lower_name
-                    for token in ("embed", "lm_head", "norm", "shared")
-                )
-            )
-            if quantizable and quantization_factor is not None:
-                estimated_bytes += math.ceil(
-                    math.prod(shape) * quantization_factor
-                )
-            else:
-                target_bytes = _DTYPE_BYTES[dtype]
-                if dtype.startswith(("F", "BF")) and target_dtype_bytes:
-                    target_bytes = target_dtype_bytes
-                estimated_bytes += math.prod(shape) * target_bytes
+        shard_source, shard_estimated, shard_count = _estimate_shard_tensors(
+            shard,
+            shard_name,
+            weight_map,
+            quantization_factor,
+            target_dtype_bytes,
+        )
+        source_bytes += shard_source
+        estimated_bytes += shard_estimated
+        tensor_count += shard_count
 
     return ComponentMemoryEstimate(
         estimated_resident_bytes=estimated_bytes,
@@ -262,6 +270,53 @@ def estimate_quantized_component(
         largest_shard_bytes=largest_shard,
         tensor_count=tensor_count,
     )
+
+
+def _estimate_shard_tensors(
+    shard: Path,
+    shard_name: str,
+    weight_map: dict,
+    quantization_factor,
+    target_dtype_bytes,
+) -> tuple[int, int, int]:
+    """Estimate source and resident bytes for one shard's tensors.
+
+    Returns:
+        The source bytes, estimated resident bytes, and tensor count.
+    """
+    tensors = _read_validated_safetensors_header(shard)
+    expected_names = {
+        name
+        for name, mapped_shard in weight_map.items()
+        if mapped_shard == shard_name
+    }
+    if {name for name, _, _, _ in tensors} != expected_names:
+        raise ValueError(f"Safetensors index/header mismatch: {shard}")
+    source_bytes = 0
+    estimated_bytes = 0
+    tensor_count = 0
+    for name, dtype, shape, tensor_bytes in tensors:
+        source_bytes += tensor_bytes
+        tensor_count += 1
+        lower_name = name.lower()
+        quantizable = (
+            name.endswith(".weight")
+            and len(shape) == 2
+            and not any(
+                token in lower_name
+                for token in ("embed", "lm_head", "norm", "shared")
+            )
+        )
+        if quantizable and quantization_factor is not None:
+            estimated_bytes += math.ceil(
+                math.prod(shape) * quantization_factor
+            )
+        else:
+            target_bytes = _DTYPE_BYTES[dtype]
+            if dtype.startswith(("F", "BF")) and target_dtype_bytes:
+                target_bytes = target_dtype_bytes
+            estimated_bytes += math.prod(shape) * target_bytes
+    return source_bytes, estimated_bytes, tensor_count
 
 
 def estimate_unquantized_component(
@@ -329,6 +384,124 @@ def build_zimage_memory_plan(
     target_dtype_bytes: int | None = None,
 ) -> ZImageMemoryPlan:
     """Build one component budget from fresh available-memory readings."""
+    transformer, text_encoder, vae = _estimate_zimage_components(
+        model_dir, quantization_bits, target_dtype_bytes
+    )
+    uses_device_map, gpu_capacity, cpu_capacity = _resolve_zimage_capacities(
+        available_vram_gib,
+        reserved_vram_gib,
+        activation_reserve_gib,
+        available_ram_gib,
+        reserved_ram_gib,
+        quantization_bits,
+    )
+    gpu_weights, cpu_weights, cpu_workspace = _split_zimage_weights(
+        transformer, text_encoder, vae, uses_device_map, gpu_capacity
+    )
+    _validate_zimage_cpu_capacity(
+        cpu_weights,
+        cpu_workspace,
+        cpu_capacity,
+        quantization_bits,
+        gpu_weights,
+        gpu_capacity,
+    )
+    return _assemble_zimage_plan(
+        transformer,
+        text_encoder,
+        vae,
+        gpu_weights,
+        cpu_weights,
+        cpu_workspace,
+        uses_device_map,
+        quantization_bits,
+        activation_reserve_gib,
+    )
+
+
+def _resolve_zimage_capacities(
+    available_vram_gib: float,
+    reserved_vram_gib: float,
+    activation_reserve_gib: float,
+    available_ram_gib: float,
+    reserved_ram_gib: float,
+    quantization_bits: int | None,
+) -> tuple[bool, float, float]:
+    """Resolve usable GPU/CPU capacity and gate quantized placement."""
+    uses_device_map = quantization_bits is not None
+    gpu_capacity = max(0.0, available_vram_gib - reserved_vram_gib - activation_reserve_gib)
+    cpu_capacity = max(0.0, available_ram_gib - reserved_ram_gib)
+    _validate_zimage_gpu_capacity(uses_device_map, gpu_capacity, quantization_bits)
+    return uses_device_map, gpu_capacity, cpu_capacity
+
+
+def _assemble_zimage_plan(
+    transformer: ComponentMemoryEstimate,
+    text_encoder: ComponentMemoryEstimate,
+    vae: ComponentMemoryEstimate,
+    gpu_weights: float,
+    cpu_weights: float,
+    cpu_workspace: float,
+    uses_device_map: bool,
+    quantization_bits: int | None,
+    activation_reserve_gib: float,
+) -> ZImageMemoryPlan:
+    """Place components and return the final memory plan."""
+    (
+        transformer_gpu,
+        transformer_cpu,
+        text_encoder_gpu,
+        text_encoder_cpu,
+        vae_gpu,
+        vae_cpu,
+    ) = _place_zimage_components(
+        transformer, text_encoder, vae, gpu_weights, uses_device_map
+    )
+    transformer_max, text_encoder_max = _build_max_memory_dicts(
+        transformer_gpu, transformer_cpu, text_encoder_gpu, text_encoder_cpu
+    )
+    return ZImageMemoryPlan(
+        transformer=transformer,
+        text_encoder=text_encoder,
+        vae=vae,
+        gpu_weight_budget_gib=gpu_weights,
+        cpu_weight_budget_gib=cpu_weights,
+        cpu_workspace_gib=cpu_workspace,
+        transformer_gpu_gib=transformer_gpu,
+        transformer_cpu_gib=transformer_cpu,
+        text_encoder_gpu_gib=text_encoder_gpu,
+        text_encoder_cpu_gib=text_encoder_cpu,
+        vae_gpu_gib=vae_gpu,
+        vae_cpu_gib=vae_cpu,
+        gpu_activation_reserve_gib=activation_reserve_gib,
+        quantization_bits=quantization_bits,
+        max_memory_transformer=transformer_max,
+        max_memory_text_encoder=text_encoder_max,
+    )
+
+
+def _build_max_memory_dicts(
+    transformer_gpu: float,
+    transformer_cpu: float,
+    text_encoder_gpu: float,
+    text_encoder_cpu: float,
+) -> tuple[dict[Any, str], dict[Any, str]]:
+    """Build the max-memory maps with CPU entries only when split."""
+    transformer_max = {0: f"{transformer_gpu:.2f}GiB"}
+    text_encoder_max = {0: f"{text_encoder_gpu:.2f}GiB"}
+    if transformer_cpu > 0.0:
+        transformer_max["cpu"] = f"{transformer_cpu:.2f}GiB"
+    if text_encoder_cpu > 0.0:
+        text_encoder_max["cpu"] = f"{text_encoder_cpu:.2f}GiB"
+    return transformer_max, text_encoder_max
+
+
+def _estimate_zimage_components(
+    model_dir: Path,
+    quantization_bits: int | None,
+    target_dtype_bytes: int | None,
+) -> tuple[ComponentMemoryEstimate, ComponentMemoryEstimate, ComponentMemoryEstimate]:
+    """Estimate transformer, text-encoder, and VAE residency."""
     transformer = estimate_quantized_component(
         model_dir / "transformer",
         quantization_bits=quantization_bits,
@@ -343,9 +516,13 @@ def build_zimage_memory_plan(
         model_dir / "vae",
         target_dtype_bytes=target_dtype_bytes,
     )
-    uses_device_map = quantization_bits is not None
-    gpu_capacity = max(0.0, available_vram_gib - reserved_vram_gib - activation_reserve_gib)
-    cpu_capacity = max(0.0, available_ram_gib - reserved_ram_gib)
+    return transformer, text_encoder, vae
+
+
+def _validate_zimage_gpu_capacity(
+    uses_device_map: bool, gpu_capacity: float, quantization_bits: int | None
+) -> None:
+    """Raise when quantized placement would exceed usable GPU memory."""
     if uses_device_map and gpu_capacity < _MIN_SUPPORTED_GPU_GIB:
         raise RuntimeError(
             f"Z-Image {quantization_bits}-bit resource preflight failed: at least "
@@ -353,6 +530,16 @@ def build_zimage_memory_plan(
             f"after GPU and activation reserves; available is "
             f"{gpu_capacity:.2f} GiB"
         )
+
+
+def _split_zimage_weights(
+    transformer: ComponentMemoryEstimate,
+    text_encoder: ComponentMemoryEstimate,
+    vae: ComponentMemoryEstimate,
+    uses_device_map: bool,
+    gpu_capacity: float,
+) -> tuple[float, float, float]:
+    """Split whole-pipeline weights between GPU and CPU residency."""
     total_weights = (
         transformer.estimated_resident_gib
         + text_encoder.estimated_resident_gib
@@ -372,6 +559,18 @@ def build_zimage_memory_plan(
         text_encoder.largest_shard_workspace_gib,
         vae.largest_shard_workspace_gib,
     )
+    return gpu_weights, cpu_weights, cpu_workspace
+
+
+def _validate_zimage_cpu_capacity(
+    cpu_weights: float,
+    cpu_workspace: float,
+    cpu_capacity: float,
+    quantization_bits: int | None,
+    gpu_weights: float,
+    gpu_capacity: float,
+) -> None:
+    """Raise when weights plus workspace exceed usable RAM."""
     cpu_required = max(4.0, cpu_weights + cpu_workspace)
     if cpu_required > cpu_capacity:
         raise RuntimeError(
@@ -382,6 +581,15 @@ def build_zimage_memory_plan(
             f"{gpu_capacity:.2f} GiB GPU and {cpu_capacity:.2f} GiB RAM"
         )
 
+
+def _place_zimage_components(
+    transformer: ComponentMemoryEstimate,
+    text_encoder: ComponentMemoryEstimate,
+    vae: ComponentMemoryEstimate,
+    gpu_weights: float,
+    uses_device_map: bool,
+) -> tuple[float, float, float, float, float, float]:
+    """Split residency across GPU/CPU with VAE-first priority."""
     # Reserve VAE residency first because quantized Z-Image moves it to CUDA.
     vae_gpu = min(vae.estimated_resident_gib, gpu_weights)
     remaining_gpu = max(0.0, gpu_weights - vae_gpu)
@@ -405,27 +613,11 @@ def build_zimage_memory_plan(
         if not uses_device_map
         else max(0.0, vae.estimated_resident_gib - vae_gpu)
     )
-    transformer_max = {0: f"{transformer_gpu:.2f}GiB"}
-    text_encoder_max = {0: f"{text_encoder_gpu:.2f}GiB"}
-    if transformer_cpu > 0.0:
-        transformer_max["cpu"] = f"{transformer_cpu:.2f}GiB"
-    if text_encoder_cpu > 0.0:
-        text_encoder_max["cpu"] = f"{text_encoder_cpu:.2f}GiB"
-    return ZImageMemoryPlan(
-        transformer=transformer,
-        text_encoder=text_encoder,
-        vae=vae,
-        gpu_weight_budget_gib=gpu_weights,
-        cpu_weight_budget_gib=cpu_weights,
-        cpu_workspace_gib=cpu_workspace,
-        transformer_gpu_gib=transformer_gpu,
-        transformer_cpu_gib=transformer_cpu,
-        text_encoder_gpu_gib=text_encoder_gpu,
-        text_encoder_cpu_gib=text_encoder_cpu,
-        vae_gpu_gib=vae_gpu,
-        vae_cpu_gib=vae_cpu,
-        gpu_activation_reserve_gib=activation_reserve_gib,
-        quantization_bits=quantization_bits,
-        max_memory_transformer=transformer_max,
-        max_memory_text_encoder=text_encoder_max,
+    return (
+        transformer_gpu,
+        transformer_cpu,
+        text_encoder_gpu,
+        text_encoder_cpu,
+        vae_gpu,
+        vae_cpu,
     )

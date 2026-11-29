@@ -34,37 +34,148 @@ def pad_to_patch_size(
 ) -> torch.Tensor:
     """
     Pad input to be divisible by patch size.
-    
+
     Args:
         x: Input tensor of shape (B, C, H, W)
         patch_size: (patch_height, patch_width)
-        
+
     Returns:
         Padded tensor
     """
     _, _, h, w = x.shape
     ph, pw = patch_size
-    
+
     pad_h = (ph - h % ph) % ph
     pad_w = (pw - w % pw) % pw
-    
+
     if pad_h > 0 or pad_w > 0:
         x = nn.functional.pad(x, (0, pad_w, 0, pad_h), mode='constant', value=0)
-    
+
     return x
 
 
-class NextDiT(nn.Module):
+class NextDiTTokenMixin:
+    """Shared tokenization and positioning helpers for NextDiT."""
+
+    def _pad_caption_tokens(
+        self, cap_feats: torch.Tensor, cap_mask: Optional[torch.Tensor]
+    ) -> tuple[torch.Tensor, Optional[torch.Tensor]]:
+        if self.pad_tokens_multiple is None:
+            return cap_feats, cap_mask
+        pad_extra = (-cap_feats.shape[1]) % self.pad_tokens_multiple
+        if pad_extra == 0:
+            return cap_feats, cap_mask
+        pad_token = self.cap_pad_token.to(device=cap_feats.device, dtype=cap_feats.dtype)
+        cap_feats = torch.cat(
+            (cap_feats, pad_token.unsqueeze(0).repeat(cap_feats.shape[0], pad_extra, 1)), dim=1
+        )
+        if cap_mask is None:
+            return cap_feats, cap_mask
+        pad_value = False if cap_mask.dtype == torch.bool else 0
+        cap_mask = torch.nn.functional.pad(cap_mask, (0, pad_extra), value=pad_value)
+        return cap_feats, cap_mask
+
+    @staticmethod
+    def _build_caption_pos_ids(cap_feats: torch.Tensor, device: torch.device) -> torch.Tensor:
+        cap_pos_ids = torch.zeros(cap_feats.shape[0], cap_feats.shape[1], 3, dtype=torch.float32, device=device)
+        cap_pos_ids[:, :, 0] = torch.arange(cap_feats.shape[1], dtype=torch.float32, device=device) + 1.0
+        return cap_pos_ids
+
+    @staticmethod
+    def _rope_scaling(rope_options: Optional[dict]) -> tuple[float, float, float, float]:
+        if rope_options is None:
+            return 1.0, 1.0, 0.0, 0.0
+        return (
+            rope_options.get("scale_y", 1.0),
+            rope_options.get("scale_x", 1.0),
+            rope_options.get("shift_y", 0.0),
+            rope_options.get("shift_x", 0.0),
+        )
+
+    def _embed_image_tokens(self, x: torch.Tensor) -> tuple[torch.Tensor, int, int, int, int]:
+        B, C, H, W = x.shape
+        pH = pW = self.patch_size
+        x = self.x_embedder(
+            x.view(B, C, H // pH, pH, W // pW, pW)
+            .permute(0, 2, 4, 3, 5, 1)
+            .flatten(3)
+            .flatten(1, 2)
+        )
+        return x, H // pH, W // pW, H, W
+
+    def _build_image_pos_ids(
+        self,
+        cap_feats: torch.Tensor,
+        x: torch.Tensor,
+        h_tokens: int,
+        w_tokens: int,
+        rope_scales: tuple[float, float, float, float],
+    ) -> torch.Tensor:
+        h_scale, w_scale, h_start, w_start = rope_scales
+        device = x.device
+        x_pos_ids = torch.zeros((x.shape[0], x.shape[1], 3), dtype=torch.float32, device=device)
+        x_pos_ids[:, :, 0] = cap_feats.shape[1] + 1
+        x_pos_ids[:, :, 1] = (
+            torch.arange(h_tokens, dtype=torch.float32, device=device) * h_scale + h_start
+        ).view(-1, 1).repeat(1, w_tokens).flatten()
+        x_pos_ids[:, :, 2] = (
+            torch.arange(w_tokens, dtype=torch.float32, device=device) * w_scale + w_start
+        ).view(1, -1).repeat(h_tokens, 1).flatten()
+        return x_pos_ids
+
+    def _pad_image_tokens(
+        self, x: torch.Tensor, x_pos_ids: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        if self.pad_tokens_multiple is None:
+            return x, x_pos_ids
+        pad_extra = (-x.shape[1]) % self.pad_tokens_multiple
+        if pad_extra == 0:
+            return x, x_pos_ids
+        pad_token = self.x_pad_token.to(device=x.device, dtype=x.dtype)
+        x = torch.cat((x, pad_token.unsqueeze(0).repeat(x.shape[0], pad_extra, 1)), dim=1)
+        x_pos_ids = nn.functional.pad(x_pos_ids, (0, 0, 0, pad_extra))
+        return x, x_pos_ids
+
+    def _refine_embeddings(
+        self,
+        cap_feats: torch.Tensor,
+        cap_mask: Optional[torch.Tensor],
+        x: torch.Tensor,
+        freqs_cis: torch.Tensor,
+        transformer_options: dict,
+        t: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        for layer in self.context_refiner:
+            cap_feats = layer(
+                cap_feats,
+                cap_mask,
+                freqs_cis[:, :cap_feats.shape[1]],
+                transformer_options=transformer_options,
+            )
+
+        padded_img_mask = None
+        for layer in self.noise_refiner:
+            x = layer(
+                x,
+                padded_img_mask,
+                freqs_cis[:, cap_feats.shape[1]:],
+                t,
+                transformer_options=transformer_options,
+            )
+        return cap_feats, x
+
+
+class NextDiT(NextDiTTokenMixin, nn.Module):
     """
     NextDiT: Diffusion Transformer for Z-Image/Lumina2.
-    
+
     This is the main transformer architecture that processes:
     1. Noisy latent patches (image embeddings)
     2. Text conditioning (caption features)
     3. Timestep information
-    
+
     And outputs predicted velocity/noise for denoising.
-    
+
     Args:
         patch_size: Patch size for latent patchification
         in_channels: Input latent channels (16 for SD3 VAE)
@@ -88,7 +199,7 @@ class NextDiT(nn.Module):
         device: Target device
         dtype: Data type
     """
-    
+
     def __init__(
         self,
         patch_size: int = 2,
@@ -119,44 +230,45 @@ class NextDiT(nn.Module):
         axes_lens = axes_lens or [1, 512, 512]
 
         self._set_core_hparams(
-            patch_size,
-            in_channels,
-            dim,
-            n_heads,
-            n_kv_heads,
-            time_scale,
-            pad_tokens_multiple,
-            z_image_modulation,
-            dtype,
+            patch_size, in_channels, dim, n_heads, n_kv_heads, time_scale,
+            pad_tokens_multiple, z_image_modulation, dtype,
         )
         self._init_embeddings(dim, cap_feat_dim, norm_eps, device, dtype)
-        self._init_refiners(
-            n_refiner_layers,
-            dim,
-            n_heads,
-            n_kv_heads,
-            multiple_of,
-            ffn_dim_multiplier,
-            norm_eps,
-            qk_norm,
-            z_image_modulation,
-            device,
-            dtype,
-        )
-        self._init_main_layers(
-            n_layers,
-            dim,
-            n_heads,
-            n_kv_heads,
-            multiple_of,
-            ffn_dim_multiplier,
-            norm_eps,
-            qk_norm,
-            z_image_modulation,
-            device,
-            dtype,
+        self._init_transformer_blocks(
+            n_layers, n_refiner_layers, dim, n_heads, n_kv_heads, multiple_of,
+            ffn_dim_multiplier, norm_eps, qk_norm, z_image_modulation,
+            patch_size, device, dtype,
         )
 
+        self._init_padding_tokens(dim, device, dtype)
+        self._init_rope(axes_dims, axes_lens, rope_theta, dim, n_heads)
+
+    def _init_transformer_blocks(
+        self, n_layers: int, n_refiner_layers: int, dim: int, n_heads: int,
+        n_kv_heads: Optional[int], multiple_of: int,
+        ffn_dim_multiplier: float, norm_eps: float, qk_norm: bool,
+        z_image_modulation: bool, patch_size: int, device, dtype,
+    ) -> None:
+        """Build refiner, main, and final transformer layers."""
+        self._init_refiners(
+            n_refiner_layers, dim, n_heads, n_kv_heads, multiple_of,
+            ffn_dim_multiplier, norm_eps, qk_norm, z_image_modulation,
+            device, dtype,
+        )
+        self._init_main_layers(
+            n_layers, dim, n_heads, n_kv_heads, multiple_of,
+            ffn_dim_multiplier, norm_eps, qk_norm, z_image_modulation,
+            device, dtype,
+        )
+        self._init_final_norm(
+            dim, norm_eps, z_image_modulation, patch_size, device, dtype,
+        )
+
+    def _init_final_norm(
+        self, dim: int, norm_eps: float, z_image_modulation: bool,
+        patch_size: int, device, dtype,
+    ) -> None:
+        """Build the final normalization and output layer."""
         self.norm_final = RMSNorm(
             dim, eps=norm_eps, elementwise_affine=True, device=device, dtype=dtype
         )
@@ -168,9 +280,6 @@ class NextDiT(nn.Module):
             device=device,
             dtype=dtype,
         )
-
-        self._init_padding_tokens(dim, device, dtype)
-        self._init_rope(axes_dims, axes_lens, rope_theta, dim, n_heads)
 
     def _set_core_hparams(
         self,
@@ -400,7 +509,7 @@ class NextDiT(nn.Module):
         self.cap_pad_token = nn.Parameter(
             torch.empty((1, dim), device=device, dtype=dtype)
         )
-    
+
     def unpatchify(
         self,
         x: torch.Tensor,
@@ -410,24 +519,24 @@ class NextDiT(nn.Module):
     ) -> Union[List[torch.Tensor], torch.Tensor]:
         """
         Convert patches back to image tensor.
-        
+
         Args:
             x: Patch tensor of shape (B, S, patch_size^2 * C)
             img_size: List of (H, W) for each batch element
             cap_size: List of caption lengths for each batch element
             return_tensor: Whether to stack results
-            
+
         Returns:
             List of image tensors or stacked tensor
         """
         pH = pW = self.patch_size
         imgs = []
-        
+
         for i in range(x.size(0)):
             H, W = img_size[i]
             begin = cap_size[i]
             end = begin + (H // pH) * (W // pW)
-            
+
             img = (
                 x[i][begin:end]
                 .view(H // pH, W // pW, pH, pW, self.out_channels)
@@ -436,11 +545,11 @@ class NextDiT(nn.Module):
                 .flatten(1, 2)
             )
             imgs.append(img)
-        
+
         if return_tensor:
             imgs = torch.stack(imgs, dim=0)
         return imgs
-    
+
     def patchify_and_embed(
         self,
         x: torch.Tensor,
@@ -452,7 +561,7 @@ class NextDiT(nn.Module):
     ) -> Tuple[torch.Tensor, Optional[torch.Tensor], List[Tuple[int, int]], List[int], torch.Tensor]:
         """
         Patchify image and embed with positional encoding.
-        
+
         Args:
             x: Image latent of shape (B, C, H, W)
             cap_feats: Caption features of shape (B, L, D_cap)
@@ -460,7 +569,7 @@ class NextDiT(nn.Module):
             t: Timestep embedding
             num_tokens: Number of text tokens
             transformer_options: Additional options
-            
+
         Returns:
             Tuple of:
             - padded_full_embed: Combined caption + image embeddings
@@ -486,113 +595,6 @@ class NextDiT(nn.Module):
         l_effective_cap_len = [cap_feats.shape[1]] * x.shape[0]
         return padded_full_embed, None, img_sizes, l_effective_cap_len, freqs_cis
 
-    def _pad_caption_tokens(
-        self, cap_feats: torch.Tensor, cap_mask: Optional[torch.Tensor]
-    ) -> tuple[torch.Tensor, Optional[torch.Tensor]]:
-        if self.pad_tokens_multiple is None:
-            return cap_feats, cap_mask
-        pad_extra = (-cap_feats.shape[1]) % self.pad_tokens_multiple
-        if pad_extra == 0:
-            return cap_feats, cap_mask
-        pad_token = self.cap_pad_token.to(device=cap_feats.device, dtype=cap_feats.dtype)
-        cap_feats = torch.cat(
-            (cap_feats, pad_token.unsqueeze(0).repeat(cap_feats.shape[0], pad_extra, 1)), dim=1
-        )
-        if cap_mask is None:
-            return cap_feats, cap_mask
-        pad_value = False if cap_mask.dtype == torch.bool else 0
-        cap_mask = torch.nn.functional.pad(cap_mask, (0, pad_extra), value=pad_value)
-        return cap_feats, cap_mask
-
-    @staticmethod
-    def _build_caption_pos_ids(cap_feats: torch.Tensor, device: torch.device) -> torch.Tensor:
-        cap_pos_ids = torch.zeros(cap_feats.shape[0], cap_feats.shape[1], 3, dtype=torch.float32, device=device)
-        cap_pos_ids[:, :, 0] = torch.arange(cap_feats.shape[1], dtype=torch.float32, device=device) + 1.0
-        return cap_pos_ids
-
-    @staticmethod
-    def _rope_scaling(rope_options: Optional[dict]) -> tuple[float, float, float, float]:
-        if rope_options is None:
-            return 1.0, 1.0, 0.0, 0.0
-        return (
-            rope_options.get("scale_y", 1.0),
-            rope_options.get("scale_x", 1.0),
-            rope_options.get("shift_y", 0.0),
-            rope_options.get("shift_x", 0.0),
-        )
-
-    def _embed_image_tokens(self, x: torch.Tensor) -> tuple[torch.Tensor, int, int, int, int]:
-        B, C, H, W = x.shape
-        pH = pW = self.patch_size
-        x = self.x_embedder(
-            x.view(B, C, H // pH, pH, W // pW, pW)
-            .permute(0, 2, 4, 3, 5, 1)
-            .flatten(3)
-            .flatten(1, 2)
-        )
-        return x, H // pH, W // pW, H, W
-
-    def _build_image_pos_ids(
-        self,
-        cap_feats: torch.Tensor,
-        x: torch.Tensor,
-        h_tokens: int,
-        w_tokens: int,
-        rope_scales: tuple[float, float, float, float],
-    ) -> torch.Tensor:
-        h_scale, w_scale, h_start, w_start = rope_scales
-        device = x.device
-        x_pos_ids = torch.zeros((x.shape[0], x.shape[1], 3), dtype=torch.float32, device=device)
-        x_pos_ids[:, :, 0] = cap_feats.shape[1] + 1
-        x_pos_ids[:, :, 1] = (
-            torch.arange(h_tokens, dtype=torch.float32, device=device) * h_scale + h_start
-        ).view(-1, 1).repeat(1, w_tokens).flatten()
-        x_pos_ids[:, :, 2] = (
-            torch.arange(w_tokens, dtype=torch.float32, device=device) * w_scale + w_start
-        ).view(1, -1).repeat(h_tokens, 1).flatten()
-        return x_pos_ids
-
-    def _pad_image_tokens(
-        self, x: torch.Tensor, x_pos_ids: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        if self.pad_tokens_multiple is None:
-            return x, x_pos_ids
-        pad_extra = (-x.shape[1]) % self.pad_tokens_multiple
-        if pad_extra == 0:
-            return x, x_pos_ids
-        pad_token = self.x_pad_token.to(device=x.device, dtype=x.dtype)
-        x = torch.cat((x, pad_token.unsqueeze(0).repeat(x.shape[0], pad_extra, 1)), dim=1)
-        x_pos_ids = nn.functional.pad(x_pos_ids, (0, 0, 0, pad_extra))
-        return x, x_pos_ids
-
-    def _refine_embeddings(
-        self,
-        cap_feats: torch.Tensor,
-        cap_mask: Optional[torch.Tensor],
-        x: torch.Tensor,
-        freqs_cis: torch.Tensor,
-        transformer_options: dict,
-        t: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        for layer in self.context_refiner:
-            cap_feats = layer(
-                cap_feats,
-                cap_mask,
-                freqs_cis[:, :cap_feats.shape[1]],
-                transformer_options=transformer_options,
-            )
-
-        padded_img_mask = None
-        for layer in self.noise_refiner:
-            x = layer(
-                x,
-                padded_img_mask,
-                freqs_cis[:, cap_feats.shape[1]:],
-                t,
-                transformer_options=transformer_options,
-            )
-        return cap_feats, x
-    
     def forward(
         self,
         x: torch.Tensor,
@@ -605,7 +607,7 @@ class NextDiT(nn.Module):
     ) -> torch.Tensor:
         """
         Forward pass.
-        
+
         Args:
             x: Noisy latent of shape (B, C, H, W)
             timesteps: Diffusion timesteps of shape (B,)
@@ -613,13 +615,13 @@ class NextDiT(nn.Module):
             num_tokens: Number of text tokens
             attention_mask: Optional attention mask for text
             transformer_options: Additional options
-            
+
         Returns:
             Predicted velocity/noise of shape (B, C, H, W)
         """
         if transformer_options is None:
             transformer_options = {}
-        
+
         # Official Z-Image timestep handling:
         # Pipeline passes: t_normalized = (1000 - t_scheduler) / 1000
         # Transformer does: t_scaled = t_normalized * t_scale (1000.0)
@@ -635,35 +637,35 @@ class NextDiT(nn.Module):
         else:
             # Already normalized to [0, 1] range
             t = timesteps
-        
+
         cap_feats = context
         cap_mask = attention_mask
         bs, c, h, w = x.shape
-        
+
         # Pad to patch size
         x = pad_to_patch_size(x, (self.patch_size, self.patch_size))
-        
+
         # Embed timestep - multiply by time_scale as official implementation does
         t = self.t_embedder(t * self.time_scale, dtype=x.dtype)
         adaln_input = t
-        
+
         # Embed caption
         cap_feats = self.cap_embedder(cap_feats)
-        
+
         # Patchify and embed everything
         patches = transformer_options.get("patches", {})
         img, mask, img_size, cap_size, freqs_cis = self.patchify_and_embed(
             x, cap_feats, cap_mask, t, num_tokens, transformer_options=transformer_options
         )
         freqs_cis = freqs_cis.to(img.device)
-        
+
         # Main transformer layers
         for i, layer in enumerate(self.layers):
             img = layer(
                 img, mask, freqs_cis, adaln_input,
                 transformer_options=transformer_options,
             )
-            
+
             # Handle patches (for conditioning adapters, etc.)
             if "double_block" in patches:
                 for p in patches["double_block"]:
@@ -680,16 +682,16 @@ class NextDiT(nn.Module):
                         img[:, cap_size[0]:] = out["img"]
                     if "txt" in out:
                         img[:, :cap_size[0]] = out["txt"]
-        
+
         # Final layer
         img = self.final_layer(img, adaln_input)
-        
+
         # Unpatchify
         img = self.unpatchify(img, img_size, cap_size, return_tensor=True)[:, :, :h, :w]
-        
+
         # Return model output - negation is handled in the pipeline
         return img
-    
+
     @property
     def device(self) -> torch.device:
         """Get model device."""
@@ -726,11 +728,11 @@ def create_zimage_transformer(
 ) -> NextDiT:
     """
     Create a Z-Image transformer with default configuration.
-    
+
     Args:
         device: Target device
         dtype: Data type
-        
+
     Returns:
         Configured NextDiT model
     """

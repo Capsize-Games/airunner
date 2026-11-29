@@ -196,6 +196,50 @@ def build_ollama_runtime_metadata(
     digest is emitted only when a verified digest receipt still matches the
     file's canonical path, device, inode, size, and modification time.
     """
+    path, file_stat, model, info, resolved_model_id, name = (
+        _resolve_artifact_identity(artifact_path, model_id)
+    )
+    family, parameter_size, quantization_level, runtime_format = (
+        _describe_artifact_format(model, info, path, resolved_model_id)
+    )
+    (
+        modified_at,
+        size_bytes,
+        digest,
+        catalog_context_length,
+        runtime_length,
+        vram_bytes,
+    ) = _resolve_file_and_profile_values(
+        path,
+        file_stat,
+        verified_digest,
+        model,
+        info,
+        runtime_context_length,
+        measured_vram_bytes,
+    )
+    capabilities = _catalog_capabilities(model, info)
+
+    return OllamaRuntimeMetadata(
+        name=name,
+        model_id=resolved_model_id,
+        size_bytes=size_bytes,
+        digest=digest,
+        modified_at=modified_at,
+        family=family,
+        parameter_size=parameter_size,
+        quantization_level=quantization_level,
+        format=runtime_format,
+        runtime_context_length=runtime_length,
+        catalog_context_length=catalog_context_length,
+        size_vram_bytes=vram_bytes,
+        expires_at=_timestamp(expires_at),
+        capabilities=capabilities,
+    )
+
+
+def _resolve_artifact_identity(artifact_path, model_id):
+    """Resolve one artifact's path, catalog model, and Ollama name."""
     candidate = Path(artifact_path) if artifact_path else None
     path, file_stat = _regular_file_identity(candidate)
     model, info = _catalog_model(model_id.strip(), path)
@@ -207,7 +251,11 @@ def build_ollama_runtime_metadata(
         name = f"{path.stem}:latest"
     else:
         name = ""
+    return path, file_stat, model, info, resolved_model_id, name
 
+
+def _describe_artifact_format(model, info, path, resolved_model_id):
+    """Derive family, parameter size, quantization, and runtime format."""
     identity_lower = resolved_model_id.lower()
     family = next(
         (
@@ -231,7 +279,19 @@ def build_ollama_runtime_metadata(
         runtime_format = "gguf"
     elif path is not None and path.suffix.lower() == ".gguf":
         runtime_format = "gguf"
+    return family, parameter_size, quantization_level, runtime_format
 
+
+def _resolve_file_and_profile_values(
+    path,
+    file_stat,
+    verified_digest,
+    model,
+    info,
+    runtime_context_length,
+    measured_vram_bytes,
+):
+    """Resolve timestamps, sizes, digest, and context/VRAM values."""
     modified_at = _timestamp(
         datetime.fromtimestamp(file_stat.st_mtime, tz=_UTC)
         if file_stat is not None
@@ -256,7 +316,18 @@ def build_ollama_runtime_metadata(
         if isinstance(measured_vram_bytes, int) and measured_vram_bytes > 0
         else 0
     )
+    return (
+        modified_at,
+        size_bytes,
+        digest,
+        catalog_context_length,
+        runtime_length,
+        vram_bytes,
+    )
 
+
+def _catalog_capabilities(model, info) -> tuple[str, ...]:
+    """List Ollama capabilities from one catalog entry."""
     capabilities: list[str] = []
     if model is not None:
         capabilities.append("completion")
@@ -264,23 +335,7 @@ def build_ollama_runtime_metadata(
             capabilities.append("tools")
         if bool(info.get("vision_capable")):
             capabilities.append("vision")
-
-    return OllamaRuntimeMetadata(
-        name=name,
-        model_id=resolved_model_id,
-        size_bytes=size_bytes,
-        digest=digest,
-        modified_at=modified_at,
-        family=family,
-        parameter_size=parameter_size,
-        quantization_level=quantization_level,
-        format=runtime_format,
-        runtime_context_length=runtime_length,
-        catalog_context_length=catalog_context_length,
-        size_vram_bytes=vram_bytes,
-        expires_at=_timestamp(expires_at),
-        capabilities=tuple(capabilities),
-    )
+    return tuple(capabilities)
 
 
 def metadata_from_loaded_manager(

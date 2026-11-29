@@ -69,6 +69,10 @@ class BaseDiffusersModelManager(
         self._loaded_embeddings = []
         super().__init__(*args, **kwargs)
         self._initialize_model_status()
+        self._initialize_state()
+
+    def _initialize_state(self):
+        """Initialize generation state attributes."""
         self._pipeline: Optional[str] = None
         self._scheduler_name: Optional[str] = None
         self.current_scheduler_name: str = ""
@@ -260,7 +264,7 @@ class BaseDiffusersModelManager(
         self.unload()
         self.load()
 
-    def load(self):
+    def load(self) -> None:
         """
         Load the Stable Diffusion model and all components.
 
@@ -366,7 +370,7 @@ class BaseDiffusersModelManager(
         self._finalize_load_stable_diffusion()
         resource_manager.model_loaded(self.model_path, "text_to_image")
 
-    def unload(self, force: bool = False):
+    def unload(self, force: bool = False) -> None:
         """
         Unload the Stable Diffusion model and all components.
 

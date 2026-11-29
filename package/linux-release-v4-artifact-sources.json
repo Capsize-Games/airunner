@@ -1786,18 +1786,18 @@
       ]
     },
     {
-      "filename": "markdown-3.11.2-py3-none-any.whl",
+      "filename": "markdown-3.11.4-py3-none-any.whl",
       "name": "markdown",
-      "sha256": "f80390747a2a0ff2ba54da074ce4f862f72a6685f608cd2637b646a6d83993f5",
-      "size_bytes": 114266,
+      "sha256": "2e30b19cead1968f391206e184ca67dfe6805c2eb8f383fb07b4dc90f8288075",
+      "size_bytes": 119551,
       "source": {
-        "filename": "markdown-3.11.2-py3-none-any.whl",
+        "filename": "markdown-3.11.4-py3-none-any.whl",
         "kind": "https",
-        "sha256": "f80390747a2a0ff2ba54da074ce4f862f72a6685f608cd2637b646a6d83993f5",
-        "size_bytes": 114266,
-        "url": "https://files.pythonhosted.org/packages/fe/66/bcab3b677b71ad286b4e607e3427499537c76e13ad2e22584ba7a7d9882c/markdown-3.11.2-py3-none-any.whl"
+        "sha256": "2e30b19cead1968f391206e184ca67dfe6805c2eb8f383fb07b4dc90f8288075",
+        "size_bytes": 119551,
+        "url": "https://files.pythonhosted.org/packages/61/54/188fcc228c71a4ae33244008af08c2e7b1945b657390f56d82dfbe4059f0/markdown-3.11.4-py3-none-any.whl"
       },
-      "version": "3.11.2",
+      "version": "3.11.4",
       "wheel_tags": [
         "py3-none-any"
       ]
@@ -2978,21 +2978,22 @@
       ]
     },
     {
-      "filename": "PyYAML-6.0.2-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "filename": "pyyaml-6.0.4-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
       "name": "pyyaml",
-      "sha256": "70b189594dbe54f75ab3a1acec5f1e3faa7e8cf2f1e08d9b561cb41b845f69d5",
-      "size_bytes": 759523,
+      "sha256": "50588147ab2c6a59b5f990a4905db80899a6c2bd197e046a6201f1e67587e794",
+      "size_bytes": 838459,
       "source": {
-        "filename": "PyYAML-6.0.2-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+        "filename": "pyyaml-6.0.4-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
         "kind": "https",
-        "sha256": "70b189594dbe54f75ab3a1acec5f1e3faa7e8cf2f1e08d9b561cb41b845f69d5",
-        "size_bytes": 759523,
-        "url": "https://files.pythonhosted.org/packages/04/24/b7721e4845c2f162d26f50521b825fb061bc0a5afcf9a386840f23ea19fa/PyYAML-6.0.2-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+        "sha256": "50588147ab2c6a59b5f990a4905db80899a6c2bd197e046a6201f1e67587e794",
+        "size_bytes": 838459,
+        "url": "https://files.pythonhosted.org/packages/70/f2/f280d52f22f6d9853517d02495c02fbf4c80214fae8ca498efa8605013da/pyyaml-6.0.4-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"
       },
-      "version": "6.0.2",
+      "version": "6.0.4",
       "wheel_tags": [
         "cp313-cp313-manylinux2014_x86_64",
-        "cp313-cp313-manylinux_2_17_x86_64"
+        "cp313-cp313-manylinux_2_17_x86_64",
+        "cp313-cp313-manylinux_2_28_x86_64"
       ]
     },
     {
@@ -4286,7 +4287,7 @@
   ],
   "schema_version": 1,
   "selected_count": 244,
-  "selected_lock_sha256": "472ac13953d9114b777bbff6a3ea24f4b10ecd2fbf32c54412cf11d732383da1",
+  "selected_lock_sha256": "88fb2271fbc787a7d5748283cd850e27a833088f584d28eb236a9cd5ba9482b93da1",
   "status": "candidate-only; not activated",
   "target": {
     "architecture": "x86_64",

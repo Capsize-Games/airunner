@@ -104,21 +104,8 @@ def build_chunked_document_analysis(
     logger: Any = None,
 ) -> str:
     """Return one chunked whole-document analysis context string."""
-    analyses = build_chunk_analyses(
-        query,
-        text,
-        summary_focus=summary_focus,
-    )
-    evidence = build_summary_evidence_documents(
-        rag_manager,
-        metadata,
-        text,
-        query=query,
-        summary_focus=summary_focus,
-    )
-    coverage_chunks = select_document_analysis_chunks(
-        text,
-        summary_focus=summary_focus,
+    analyses, evidence, coverage_chunks = _gather_analysis_inputs(
+        rag_manager, metadata, query, text, summary_focus
     )
     if not evidence and not coverage_chunks:
         return ""
@@ -140,6 +127,55 @@ def build_chunked_document_analysis(
             ]
         )
     refined_synthesis = build_refined_document_synthesis(analyses)
+    _append_optional_analysis_sections(
+        sections,
+        structured_analysis_builder,
+        metadata,
+        query,
+        analyses,
+        evidence,
+        coverage_chunks,
+        refined_synthesis,
+        summary_focus,
+        logger,
+    )
+    return "\n\n".join(sections)
+
+
+def _gather_analysis_inputs(rag_manager, metadata, query, text, summary_focus):
+    """Build chunk analyses, evidence documents, and coverage chunks."""
+    analyses = build_chunk_analyses(
+        query,
+        text,
+        summary_focus=summary_focus,
+    )
+    evidence = build_summary_evidence_documents(
+        rag_manager,
+        metadata,
+        text,
+        query=query,
+        summary_focus=summary_focus,
+    )
+    coverage_chunks = select_document_analysis_chunks(
+        text,
+        summary_focus=summary_focus,
+    )
+    return analyses, evidence, coverage_chunks
+
+
+def _append_optional_analysis_sections(
+    sections,
+    structured_analysis_builder,
+    metadata,
+    query,
+    analyses,
+    evidence,
+    coverage_chunks,
+    refined_synthesis,
+    summary_focus,
+    logger,
+) -> None:
+    """Append synthesis, structured, chunk, and evidence sections in order."""
     structured_document_analysis = build_structured_document_analysis(
         structured_analysis_builder,
         metadata=metadata,
@@ -180,7 +216,6 @@ def build_chunked_document_analysis(
                 format_summary_evidence_results(evidence),
             ]
         )
-    return "\n\n".join(sections)
 
 
 def format_document_coverage(
@@ -229,21 +264,35 @@ def analyze_loaded_document_impl(
         return "No documents are currently loaded into memory."
 
     estimated_tokens = estimate_document_tokens(text)
+    return _analyze_document_text(
+        rag_manager, entries[0], resolved_path, query, text, estimated_tokens, logger
+    )
+
+
+def _analyze_document_text(
+    rag_manager: Any,
+    entry: Any,
+    resolved_path: str,
+    query: str,
+    text: str,
+    estimated_tokens: int,
+    logger: Any,
+) -> str:
+    """Run full or chunked analysis and return the formatted context."""
     if should_use_full_document_analysis(
         rag_manager,
         resolved_path,
         estimated_tokens,
     ):
         return build_full_document_analysis(
-            entries[0],
+            entry,
             query=query,
             text=text,
             estimated_tokens=estimated_tokens,
         )
-
     chunked = build_chunked_document_analysis(
         rag_manager,
-        entries[0],
+        entry,
         query=query,
         text=text,
         estimated_tokens=estimated_tokens,
@@ -253,9 +302,7 @@ def analyze_loaded_document_impl(
         ),
         logger=logger,
     )
-    if chunked:
-        return chunked
-    return "The loaded document could not be prepared for whole-document analysis."
+    return chunked or "The loaded document could not be prepared for whole-document analysis."
 
 
 __all__ = ["analyze_loaded_document_impl"]

@@ -218,7 +218,10 @@ class CoreLifecycleService:
             return None
         try:
             return status_getter()
-        except Exception:
+        except Exception as exc:
+            # Best-effort status read (issue #2485): None means "unknown"
+            # and must never break the caller; debug-log keeps a trace.
+            self._log_debug("Worker status read failed: %s", exc)
             return None
 
     def _register_rag_handler(self) -> None:
@@ -297,6 +300,9 @@ class CoreLifecycleService:
                 DEV_ENV,
             )
         except Exception:
+            # Reasoned silent pass (issue #2485): this helper is itself
+            # best-effort logging, so it cannot log its own failure;
+            # a broken diagnostics read must never break preload.
             return
 
     def _resolve_preload_model_path(self) -> Optional[str]:
@@ -349,7 +355,10 @@ class CoreLifecycleService:
             return []
         try:
             loaded = self.model_load_balancer.get_loaded_models()
-        except Exception:
+        except Exception as exc:
+            # Best-effort status read (issue #2485): [] means "unknown"
+            # and must never break the caller; debug-log keeps a trace.
+            self._log_debug("Loaded-models read failed: %s", exc)
             return []
         return [model.name for model in loaded]
 

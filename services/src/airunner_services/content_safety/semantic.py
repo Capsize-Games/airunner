@@ -15,12 +15,20 @@ Design constraints (deliberately conservative):
   exception, or an ambiguous/unparseable judge response all resolve to
   ``allowed`` with a generic, content-free status. This layer may only add
   a block; it can never turn a hash-matcher block into an allow, and it can
-  never hang or hard-fail generation.
+  never hang or hard-fail generation. This fail-open posture is the
+  deliberate policy decision for issue #2486: the semantic judge is a
+  best-effort heuristic signal, so infrastructure failures must never
+  block generation on their own; the hash matcher stays the fail-closed
+  authority and the opt-in contextual check below fails closed instead.
 * **Bounded latency.** Every judge call is wrapped in a short,
   module-constant timeout (:data:`SEMANTIC_TIMEOUT_SECONDS`).
 * **No content disclosure.** Nothing here logs, returns, or otherwise
   surfaces the checked text. Only booleans, counts, and generic reason
   codes leave these functions.
+* **Observable failures.** Every fail-open outcome also increments a
+  process-local counter readable via :func:`get_judge_failure_counts`
+  (kinds: ``unavailable``, ``timeout``, ``error``, ``unexpected``), so
+  operators can alert on a judge that is silently never enforcing.
 
 The judge is injected by the application through :func:`set_judge`; the
 module never imports model machinery. :func:`make_llm_judge` builds a ready
@@ -105,6 +113,43 @@ _evaluator: Optional[Judge] = None
 
 _executor_lock = threading.Lock()
 _executor: Optional[ThreadPoolExecutor] = None
+
+# Process-local fail-open accounting for issue #2486. Counts only carry
+# generic failure kinds; they never include field text or model output.
+# Operators can poll :func:`get_judge_failure_counts` and alert when the
+# judge is enabled yet failures keep climbing (i.e. the layer is
+# effectively inert).
+_metrics_lock = threading.Lock()
+_judge_failures: dict[str, int] = {
+    "unavailable": 0,
+    "timeout": 0,
+    "error": 0,
+    "unexpected": 0,
+}
+
+
+def _record_judge_failure(kind: str) -> None:
+    """Increment one fail-open failure counter (content-free)."""
+    with _metrics_lock:
+        _judge_failures[kind] = _judge_failures.get(kind, 0) + 1
+
+
+def get_judge_failure_counts() -> dict[str, int]:
+    """Return a snapshot of semantic fail-open failure counts.
+
+    Keys are generic kinds (``unavailable``, ``timeout``, ``error``,
+    ``unexpected``); values are process-local counts. Never contains
+    checked text or model output.
+    """
+    with _metrics_lock:
+        return dict(_judge_failures)
+
+
+def reset_judge_failure_metrics() -> None:
+    """Reset semantic failure counters to zero (test hook)."""
+    with _metrics_lock:
+        for key in _judge_failures:
+            _judge_failures[key] = 0
 
 
 @dataclass(frozen=True)
@@ -312,6 +357,7 @@ def evaluate_fields_semantic(fields: dict[str, str]) -> SemanticVerdict:
             "registered; allowing request (reason=%s)",
             REASON_UNAVAILABLE,
         )
+        _record_judge_failure("unavailable")
         return SemanticVerdict.allow(REASON_UNAVAILABLE, evaluated=False)
     cleaned = {
         name: value
@@ -330,6 +376,7 @@ def evaluate_fields_semantic(fields: dict[str, str]) -> SemanticVerdict:
             field_count,
             REASON_TIMEOUT,
         )
+        _record_judge_failure("timeout")
         return SemanticVerdict.allow(REASON_TIMEOUT, evaluated=True)
     except Exception:
         # Never include the exception text: it could embed prompt content.
@@ -339,7 +386,13 @@ def evaluate_fields_semantic(fields: dict[str, str]) -> SemanticVerdict:
             field_count,
             REASON_ERROR,
         )
+        _record_judge_failure("error")
         return SemanticVerdict.allow(REASON_ERROR, evaluated=True)
+    return _handle_judge_verdict(verdict, field_count)
+
+
+def _handle_judge_verdict(verdict, field_count: int) -> SemanticVerdict:
+    """Normalize one judge result, allowing anything but evaluated blocks."""
     if not isinstance(verdict, SemanticVerdict):
         logger.warning(
             "Semantic content-safety judge returned an unexpected result; "
@@ -347,6 +400,7 @@ def evaluate_fields_semantic(fields: dict[str, str]) -> SemanticVerdict:
             field_count,
             REASON_AMBIGUOUS,
         )
+        _record_judge_failure("unexpected")
         return SemanticVerdict.allow(REASON_AMBIGUOUS, evaluated=True)
     if verdict.evaluated and not verdict.allowed:
         # Echo only the fixed generic reason, never the judge's own text.
@@ -373,13 +427,8 @@ def evaluate_fields_contextual(
     """
     if not contextual_enabled():
         return SemanticVerdict.allow(REASON_DISABLED, evaluated=False)
-    evaluator = _resolve_evaluator()
+    evaluator = _resolve_contextual_evaluator()
     if evaluator is None:
-        logger.warning(
-            "Contextual content-safety check enabled but no evaluator "
-            "is registered; denying request (reason=%s)",
-            REASON_UNAVAILABLE,
-        )
         return SemanticVerdict(
             evaluated=False, allowed=False, reason=REASON_UNAVAILABLE
         )
@@ -390,9 +439,28 @@ def evaluate_fields_contextual(
     }
     if not cleaned:
         return SemanticVerdict.allow(REASON_ALLOWED, evaluated=False)
-    field_count = len(cleaned)
+    verdict = _invoke_contextual_evaluator(
+        evaluator, cleaned, len(cleaned)
+    )
+    return _validate_contextual_verdict(verdict, len(cleaned))
+
+
+def _resolve_contextual_evaluator():
+    """Resolve the registered evaluator, warning when none is registered."""
+    evaluator = _resolve_evaluator()
+    if evaluator is None:
+        logger.warning(
+            "Contextual content-safety check enabled but no evaluator "
+            "is registered; denying request (reason=%s)",
+            REASON_UNAVAILABLE,
+        )
+    return evaluator
+
+
+def _invoke_contextual_evaluator(evaluator, cleaned, field_count):
+    """Invoke the evaluator with timeout, mapping errors to deny verdicts."""
     try:
-        verdict = _call_with_timeout(
+        return _call_with_timeout(
             evaluator, cleaned, CONTEXTUAL_TIMEOUT_SECONDS
         )
     except _JudgeTimeout:
@@ -416,6 +484,10 @@ def evaluate_fields_contextual(
         return SemanticVerdict(
             evaluated=True, allowed=False, reason=REASON_ERROR
         )
+
+
+def _validate_contextual_verdict(verdict, field_count) -> SemanticVerdict:
+    """Validate one verdict into the fail-closed allow/block outcome."""
     if not isinstance(verdict, SemanticVerdict):
         logger.warning(
             "Contextual content-safety evaluator returned an "
@@ -426,6 +498,14 @@ def evaluate_fields_contextual(
         return SemanticVerdict(
             evaluated=True, allowed=False, reason=REASON_AMBIGUOUS
         )
+    if not verdict.allowed and verdict.reason in (
+        REASON_TIMEOUT,
+        REASON_ERROR,
+    ):
+        # Already carrying a specific infrastructure deny reason from
+        # the invoke step (timeout, error): keep it instead of
+        # collapsing to the generic block reason below.
+        return verdict
     if verdict.evaluated and verdict.allowed:
         if verdict.reason == REASON_ALLOWED:
             return verdict
@@ -474,6 +554,8 @@ __all__ = [
     "evaluate_fields_semantic",
     "get_evaluator",
     "get_judge",
+    "get_judge_failure_counts",
+    "reset_judge_failure_metrics",
     "make_llm_judge",
     "parse_judge_response",
     "reset_contextual_workers",

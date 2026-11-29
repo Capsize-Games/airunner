@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 from airunner_services.llm.adapters import is_gguf_model
 from airunner_services.llm.config.provider_config import LLMProviderConfig
@@ -30,6 +30,17 @@ class ModelAvailabilityMixin:
             self._missing_gguf = False
             return False
 
+        verdict = self._check_gguf_preempts(model_path)
+        if verdict is not None:
+            return verdict
+
+        required_files = self._resolve_required_model_files(model_path)
+        if required_files is None:
+            return self._verify_model_files(model_path)
+        return self._check_required_model_files(model_path, required_files)
+
+    def _check_gguf_preempts(self: "LLMModelManager", model_path) -> Optional[bool]:
+        """Return a verdict when GGUF artifacts settle the check, else None."""
         expected_gguf_path = self._get_expected_gguf_path()
         if expected_gguf_path and os.path.exists(expected_gguf_path):
             self.logger.info(
@@ -68,7 +79,10 @@ class ModelAvailabilityMixin:
             self._missing_files = None
             self._missing_gguf = True
             return False
+        return None
 
+    def _resolve_required_model_files(self: "LLMModelManager", model_path):
+        """Return required-file specs, or None for basic validation."""
         repo_id = self._get_repo_id_for_model()
         if not repo_id:
             self.logger.warning(
@@ -77,7 +91,7 @@ class ModelAvailabilityMixin:
             )
             self._missing_files = None
             self._missing_gguf = False
-            return self._verify_model_files(model_path)
+            return None
 
         from airunner_services.database.bootstrap.llm_file_bootstrap_data import (
             LLM_FILE_BOOTSTRAP_DATA,
@@ -91,9 +105,11 @@ class ModelAvailabilityMixin:
             )
             self._missing_files = None
             self._missing_gguf = False
-            return self._verify_model_files(model_path)
+            return None
+        return LLM_FILE_BOOTSTRAP_DATA[repo_id]["files"]
 
-        required_files = LLM_FILE_BOOTSTRAP_DATA[repo_id]["files"]
+    def _check_required_model_files(self: "LLMModelManager", model_path, required_files) -> bool:
+        """Return whether every required file meets its expected size."""
         missing_files = []
         for required_file, expected_size in required_files.items():
             file_path = os.path.join(model_path, required_file)
@@ -191,57 +207,67 @@ class ModelAvailabilityMixin:
 
     def _try_convert_safetensors_to_gguf(self: "LLMModelManager") -> bool:
         """Convert local safetensors to GGUF when no GGUF download exists."""
+        model_path = self.model_path
+        if self._safetensor_files(model_path):
+            return self._convert_safetensors_branch(model_path)
+        return self._download_safetensors_branch(model_path)
+
+    @staticmethod
+    def _safetensor_files(model_path) -> list:
+        """List local .safetensors files, empty when the path is absent."""
+        if not os.path.exists(model_path):
+            return []
+        return [
+            file_name
+            for file_name in os.listdir(model_path)
+            if file_name.endswith(".safetensors")
+        ]
+
+    def _convert_safetensors_branch(self, model_path) -> bool:
+        """Emit the convert or conversion-unavailable signal for one model."""
         from airunner_services.utils.model_optimizer import get_model_optimizer
 
-        model_path = self.model_path
-        safetensor_files = []
-        if os.path.exists(model_path):
-            safetensor_files = [
-                file_name
-                for file_name in os.listdir(model_path)
-                if file_name.endswith(".safetensors")
-            ]
-
-        if safetensor_files:
-            self.logger.info(
-                "No GGUF available for download. Converting safetensors to "
-                "GGUF..."
+        self.logger.info(
+            "No GGUF available for download. Converting safetensors to "
+            "GGUF..."
+        )
+        optimizer = get_model_optimizer()
+        if not optimizer.has_llama_cpp_convert():
+            self.logger.error(
+                "GGUF conversion requires llama.cpp tools. Install with: "
+                "pip install llama-cpp-python or clone llama.cpp from "
+                "https://github.com/ggerganov/llama.cpp"
             )
-            optimizer = get_model_optimizer()
-            if not optimizer.has_llama_cpp_convert():
-                self.logger.error(
-                    "GGUF conversion requires llama.cpp tools. Install with: "
-                    "pip install llama-cpp-python or clone llama.cpp from "
-                    "https://github.com/ggerganov/llama.cpp"
-                )
-                self.emit_signal(
-                    SignalCode.APPLICATION_SETTINGS_ERROR,
-                    {
-                        "error": "GGUF Conversion Not Available",
-                        "message": (
-                            "No pre-quantized GGUF model is available for "
-                            "this model, and automatic conversion requires "
-                            "llama.cpp tools.\n\nOptions:\n"
-                            "1. Install llama-cpp-python: pip install "
-                            "llama-cpp-python\n"
-                            "2. Clone llama.cpp and build convert tools\n"
-                            "3. Choose a different model with GGUF support\n"
-                            "4. Disable GGUF quantization in settings"
-                        ),
-                    },
-                )
-                return False
-
             self.emit_signal(
-                SignalCode.LLM_CONVERT_TO_GGUF_SIGNAL,
+                SignalCode.APPLICATION_SETTINGS_ERROR,
                 {
-                    "model_path": model_path,
-                    "model_name": self.model_name,
-                    "quantization": "Q4_K_M",
+                    "error": "GGUF Conversion Not Available",
+                    "message": (
+                        "No pre-quantized GGUF model is available for "
+                        "this model, and automatic conversion requires "
+                        "llama.cpp tools.\n\nOptions:\n"
+                        "1. Install llama-cpp-python: pip install "
+                        "llama-cpp-python\n"
+                        "2. Clone llama.cpp and build convert tools\n"
+                        "3. Choose a different model with GGUF support\n"
+                        "4. Disable GGUF quantization in settings"
+                    ),
                 },
             )
             return False
 
+        self.emit_signal(
+            SignalCode.LLM_CONVERT_TO_GGUF_SIGNAL,
+            {
+                "model_path": model_path,
+                "model_name": self.model_name,
+                "quantization": "Q4_K_M",
+            },
+        )
+        return False
+
+    def _download_safetensors_branch(self, model_path) -> bool:
+        """Emit the safetensors download signal when a repo id resolves."""
         self.logger.info(
             "No GGUF available and no safetensors found. Downloading "
             "safetensors first..."

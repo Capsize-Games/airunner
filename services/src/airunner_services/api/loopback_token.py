@@ -39,7 +39,15 @@ def _has_weak_permissions(path: Path) -> bool:
     """Return whether one token file is readable beyond its owner."""
     try:
         mode = stat.S_IMODE(path.stat().st_mode)
-    except OSError:
+    except OSError as exc:
+        # The caller just read the file, so a stat failure here is a
+        # race or FS fault, not a weak-permissions verdict. Trace it.
+        logger.debug(
+            "Could not stat loopback token file %s (%s); treating "
+            "as not weak.",
+            path,
+            exc,
+        )
         return False
     return bool(mode & _WEAK_PERMISSION_MASK)
 
@@ -49,7 +57,14 @@ def _tighten_permissions(path: Path) -> bool:
     try:
         os.chmod(path, _LOOPBACK_TOKEN_MODE)
         mode = stat.S_IMODE(path.stat().st_mode)
-    except OSError:
+    except OSError as exc:
+        # Debug, not warning: the caller already warning-logs the
+        # refused token when tightening fails.
+        logger.debug(
+            "Could not tighten loopback token permissions on %s (%s).",
+            path,
+            exc,
+        )
         return False
     return (mode & _WEAK_PERMISSION_MASK) == 0
 
@@ -71,7 +86,20 @@ def load_loopback_token() -> str | None:
             )
             return None
         token = path.read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError):
+    except FileNotFoundError:
+        # First run: no token file yet, the caller creates one. This
+        # is the normal "not present" case, not a read failure.
+        logger.debug("No loopback token file at %s yet.", path)
+        return None
+    except (OSError, UnicodeDecodeError) as exc:
+        # Anything else (permissions, undecodable bytes, a directory)
+        # means the token exists but cannot be trusted: say so.
+        logger.warning(
+            "Could not read loopback token file %s (%s); refusing "
+            "to trust it.",
+            path,
+            exc,
+        )
         return None
     if not token:
         return None
@@ -82,6 +110,41 @@ def load_loopback_token() -> str | None:
             path,
         )
         return None
+    return token
+
+
+def _write_loopback_token(path) -> str:
+    """Write one new loopback token file and return the token."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    token = secrets.token_urlsafe(32)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(
+        path,
+        os.O_WRONLY | os.O_CREAT | os.O_TRUNC | nofollow,
+        _LOOPBACK_TOKEN_MODE,
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(token + "\n")
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+    try:
+        os.chmod(path, _LOOPBACK_TOKEN_MODE)
+    except OSError:
+        logger.warning(
+            "Unable to chmod loopback token file %s to 0600; "
+            "discarding it and using a process-local token.",
+            path,
+        )
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        raise
     return token
 
 
@@ -103,36 +166,7 @@ def get_or_create_loopback_token() -> str:
             path.unlink()
         token = load_loopback_token()
         if not token:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            token = secrets.token_urlsafe(32)
-            nofollow = getattr(os, "O_NOFOLLOW", 0)
-            fd = os.open(
-                path,
-                os.O_WRONLY | os.O_CREAT | os.O_TRUNC | nofollow,
-                _LOOPBACK_TOKEN_MODE,
-            )
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    handle.write(token + "\n")
-            except Exception:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
-                raise
-            try:
-                os.chmod(path, _LOOPBACK_TOKEN_MODE)
-            except OSError:
-                logger.warning(
-                    "Unable to chmod loopback token file %s to 0600; "
-                    "discarding it and using a process-local token.",
-                    path,
-                )
-                try:
-                    path.unlink()
-                except OSError:
-                    pass
-                raise
+            token = _write_loopback_token(path)
         _cached_token = token
         _cache_loaded = True
         return token

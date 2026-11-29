@@ -6,7 +6,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import Future, InvalidStateError
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from airunner_services.llm.workers.mixins import ModelDownloadMixin
 from airunner_services.llm.workers.mixins import QuantizationMixin
@@ -56,17 +56,560 @@ SignalCode = signal_code_proxy(
 )
 
 
+class LLMEmbeddingWorkerMixin:
+    """Embedding request submission and handling."""
+
+    def submit_embedding_documents(
+        self, texts: list[str]
+    ) -> tuple[str, Future]:
+        """Queue an E5 embedding request on the model-owning worker."""
+        if not isinstance(texts, list) or not 1 <= len(texts) <= 64:
+            raise ValueError("embedding batch size is invalid")
+        if any(
+            not isinstance(text, str)
+            or not text.strip()
+            or len(text) > MAX_EMBED_TEXT_CHARS
+            for text in texts
+        ):
+            raise ValueError("embedding input is invalid")
+
+        request_id = uuid.uuid4().hex
+        future = Future()
+        cancel_event = threading.Event()
+        with self._embedding_requests_lock:
+            if not self._accept_embedding_requests:
+                raise EmbeddingWorkerUnavailableError(
+                    "LLM worker is shutting down"
+                )
+            if len(self._embedding_requests) >= 4:
+                raise EmbeddingWorkerCapacityError(
+                    "LLM embedding queue is full"
+                )
+            self._embedding_requests[request_id] = {
+                "future": future,
+                "cancel_event": cancel_event,
+            }
+            try:
+                self.add_to_queue(
+                    {
+                        "_message_type": "embedding",
+                        "request_id": request_id,
+                        "texts": list(texts),
+                    }
+                )
+            except Exception:
+                self._embedding_requests.pop(request_id, None)
+                raise
+        return request_id, future
+
+    def cancel_embedding_request(self, request_id: str) -> bool:
+        """Cancel a queued embedding or mark active work abandoned."""
+        with self._embedding_requests_lock:
+            task = self._embedding_requests.get(request_id)
+            if task is None:
+                return False
+            task["cancel_event"].set()
+            future = task["future"]
+            cancelled_before_start = future.cancel()
+            if cancelled_before_start:
+                with self._queue_lock:
+                    retained = []
+                    while True:
+                        try:
+                            index = self.queue.get_nowait()
+                        except queue.Empty:
+                            break
+                        message = self.items.get(index)
+                        if (
+                            isinstance(message, dict)
+                            and message.get("_message_type") == "embedding"
+                            and message.get("request_id") == request_id
+                        ):
+                            self.items.pop(index, None)
+                        else:
+                            retained.append(index)
+                    for index in retained:
+                        self.queue.put(index)
+                    self._embedding_requests.pop(request_id, None)
+            return True
+
+    def _handle_embedding_message(self, message: dict) -> None:
+        """Embed on the owning worker thread using its shared RAG model."""
+        request_id = message.get("request_id")
+        with self._embedding_requests_lock:
+            task = self._embedding_requests.get(request_id)
+            if task is None or task["cancel_event"].is_set():
+                return
+            future = task["future"]
+            if not future.set_running_or_notify_cancel():
+                self._embedding_requests.pop(request_id, None)
+                return
+
+        try:
+            manager = self.model_manager
+            with manager.runtime_activity_lock:
+                client = verified_e5_client_for_manager(manager)
+                vectors = client.embed_documents(message["texts"])
+            if task["cancel_event"].is_set():
+                future.set_exception(EmbeddingWorkerUnavailableError(
+                    "embedding request was cancelled"
+                ))
+            else:
+                future.set_result((client.identity, vectors))
+        except Exception as exc:
+            if not future.done():
+                try:
+                    future.set_exception(exc)
+                except InvalidStateError:
+                    pass
+        finally:
+            with self._embedding_requests_lock:
+                self._embedding_requests.pop(request_id, None)
+
+
+class LLMModelPropertiesMixin:
+    """Model accessors for the LLM worker."""
+
+    def use_openrouter(self) -> bool:
+        """Return whether the worker is configured for OpenRouter."""
+        return (
+            self.llm_generator_settings.model_service
+            == ModelService.OPENROUTER.value
+        )
+
+    @property
+    def use_ollama(self) -> bool:
+        """Return whether the worker is configured for Ollama."""
+        return (
+            self.llm_generator_settings.model_service
+            == ModelService.OLLAMA.value
+        )
+
+    @property
+    def has_model_manager(self) -> bool:
+        """Return whether the unified model manager is initialized."""
+        return self._model_manager is not None
+
+    def current_model_status(self) -> Optional[ModelStatus]:
+        """Return the current local LLM status without creating a manager."""
+        if self._model_manager is None:
+            return None
+        return self._model_manager.model_status.get(ModelType.LLM)
+
+    @property
+    def model_manager(self) -> LLMModelManager:
+        """Return the shared model manager configured for the active backend."""
+        with self._model_manager_lock:
+            if self._model_manager is None:
+                self._model_manager = LLMModelManager()
+
+                if self.use_openrouter:
+                    self._model_manager.llm_settings.use_local_llm = False
+                    self._model_manager.llm_settings.use_openrouter = True
+                elif self.use_ollama:
+                    self._model_manager.llm_settings.use_local_llm = False
+                    self._model_manager.llm_settings.use_ollama = True
+                else:
+                    self._model_manager.llm_settings.use_local_llm = True
+
+            return self._model_manager
+
+    @property
+    def local_model_manager(self) -> LLMModelManager:
+        """Return a model manager forced into local execution mode."""
+        manager = LLMModelManager()
+        manager.llm_settings.use_local_llm = True
+        manager.llm_settings.use_openrouter = False
+        manager.llm_settings.use_ollama = False
+        return manager
+
+
+class LLMRagDocumentsMixin:
+    """RAG document loading for the LLM worker."""
+
+    def on_rag_load_documents_signal(self, data: Dict) -> None:
+        """Load one document batch into the RAG engine."""
+        self.logger.debug("Worker received RAG signal!")
+        manager = self.model_manager
+        self.logger.debug(
+            f"Model manager ready (type: {type(manager).__name__})"
+        )
+
+        if data.get("clear_documents", False):
+            self.logger.debug("Clearing RAG documents")
+            self._clear_rag_documents()
+
+        documents = data.get("documents", [])
+        if documents:
+            self.logger.debug(f"Loading {len(documents)} documents into RAG")
+            self._load_documents_into_rag(documents)
+            self.logger.info(f"✓ Loaded {len(documents)} documents into RAG")
+
+    def _clear_rag_documents(self) -> None:
+        """Clear all previously indexed RAG documents."""
+        if hasattr(self.model_manager, "clear_rag_documents"):
+            self.model_manager.clear_rag_documents()
+
+    def _load_documents_into_rag(self, documents: list) -> None:
+        """Load one iterable of documents into the RAG engine."""
+        for doc in documents:
+            try:
+                if isinstance(doc, str) and os.path.exists(doc):
+                    self.model_manager.load_file_into_rag(doc)
+                    continue
+
+                if isinstance(doc, (bytes, bytearray)):
+                    self.model_manager.load_bytes_into_rag(
+                        doc,
+                        source_name="upload",
+                        file_ext=".epub",
+                    )
+                    continue
+
+                if isinstance(doc, dict) and "content" in doc:
+                    self._load_dict_document_into_rag(doc)
+                    continue
+
+                if isinstance(doc, str) and (
+                    "<html" in doc.lower()
+                    or "<body" in doc.lower()
+                    or len(doc) > 100
+                ):
+                    self.model_manager.load_html_into_rag(doc)
+                    continue
+
+                self.model_manager.load_html_into_rag(str(doc))
+            except Exception as error:
+                self.logger.error(
+                    f"Failed to load RAG document {repr(doc)}: {error}"
+                )
+
+    def _load_dict_document_into_rag(self, doc: dict) -> None:
+        """Load one dict-shaped document into RAG by its file type."""
+        file_type = doc.get("file_type", "")
+        content = doc.get("content")
+        source_name = doc.get("source_name", "web_content")
+        if file_type.lower() in [".html", "html"]:
+            self.model_manager.load_file_into_rag(
+                content,
+                source_name=source_name,
+            )
+            return
+        if file_type.lower() in [
+            ".epub",
+            "epub",
+            ".mobi",
+            "mobi",
+            ".pdf",
+            "pdf",
+        ]:
+            self._load_bytes_document_into_rag(content, file_type, doc)
+            return
+        self.model_manager.load_html_into_rag(
+            str(content),
+            source_name=source_name,
+        )
+
+    def _load_bytes_document_into_rag(self, content, file_type, doc) -> None:
+        """Load one bytes-or-text document with its normalized extension."""
+        content_bytes = (
+            content
+            if isinstance(content, (bytes, bytearray))
+            else str(content).encode("utf-8")
+        )
+        normalized_ext = str(file_type).lower()
+        if not normalized_ext.startswith("."):
+            normalized_ext = f".{normalized_ext}"
+        self.model_manager.load_bytes_into_rag(
+            content_bytes,
+            source_name=doc.get(
+                "source_name",
+                f"{normalized_ext.removeprefix('.')}" + "_upload",
+            ),
+            file_ext=normalized_ext,
+        )
+
+
+class LLMLifecycleMixin:
+    """Inactivity and unload lifecycle for the LLM worker."""
+
+    def _start_inactivity_timer(self) -> None:
+        """Start the inactivity monitoring timer when auto-unload is on."""
+        if not self._auto_unload_enabled:
+            return
+        if self._inactivity_timer is not None:
+            return
+
+        self._inactivity_timer = QTimer()
+        self._inactivity_timer.timeout.connect(self._check_inactivity)
+        self._inactivity_timer.start(60000)
+        self.logger.info(
+            "LLM auto-unload timer started "
+            f"({int(self._inactivity_timeout / 60)} minute timeout)"
+        )
+
+    def _check_inactivity(self) -> None:
+        """Unload the model after extended inactivity when enabled."""
+        if not self._auto_unload_enabled:
+            return
+
+        if not self._model_manager or not self.has_model_manager:
+            return
+
+        try:
+            status = self._model_manager.model_status.get(ModelType.LLM)
+        except Exception:
+            return
+
+        now = time.time()
+        if status == ModelStatus.LOADED:
+            if not self._last_request_time:
+                self._last_request_time = now
+                return
+            inactive_time = now - self._last_request_time
+            if inactive_time >= self._inactivity_timeout:
+                self.logger.info(
+                    f"LLM model idle for {int(inactive_time/60)} minutes - auto-unloading"
+                )
+                self.unload_llm()
+                self._last_request_time = None
+            return
+
+        if status == ModelStatus.LOADING:
+            if not self._last_request_time:
+                self._last_request_time = now
+                return
+            stuck_time = now - self._last_request_time
+            if stuck_time >= self._inactivity_timeout:
+                self.logger.warning(
+                    "LLM model stuck in LOADING for "
+                    f"{int(stuck_time/60)} minutes - forcing unload "
+                    "to allow retry"
+                )
+                try:
+                    try:
+                        self._model_manager.unload(force=True)
+                    except TypeError:
+                        self._model_manager.unload()
+                except Exception:
+                    self.logger.exception(
+                        "Forced LLM unload after stuck LOADING failed"
+                    )
+                self._last_request_time = None
+            return
+
+    def _update_activity_timestamp(self) -> None:
+        """Refresh the last-request timestamp for inactivity tracking."""
+        self._last_request_time = time.time()
+
+    def on_quit_application_signal(self, data: Optional[Dict] = None) -> None:
+        """Unload the model and stop the worker during application shutdown."""
+        self.logger.debug("Quitting LLM")
+        self.running = False
+        if self._inactivity_timer is not None:
+            self._inactivity_timer.stop()
+        if self._model_manager:
+            self._model_manager.unload()
+        if self._llm_thread is not None:
+            self._llm_thread.join()
+
+    def on_llm_on_unload_signal(self, data: Optional[Dict] = None) -> None:
+        """Handle one queued unload request."""
+        self.unload_llm(data)
+
+    def request_unload_after_interrupt(
+        self,
+        data: Optional[Dict] = None,
+    ) -> bool:
+        """Interrupt the current request and queue one unload."""
+        if self._model_manager is None:
+            return False
+
+        request_data = dict(data or {})
+        self.llm_on_interrupt_process_signal(request_data)
+        self._pending_unload_request = request_data
+        if self._pending_llm_request is None:
+            self._queue_pending_unload_request()
+        return True
+
+    def _queue_pending_unload_request(self) -> None:
+        """Queue any unload requested during or after interruption."""
+        if self._pending_unload_request is None:
+            return
+
+        request_data = self._pending_unload_request
+        self._pending_unload_request = None
+        self.add_to_queue(
+            {
+                "_message_type": "llm_unload",
+                "data": request_data,
+            }
+        )
+
+    def unload_llm(self, data: Optional[Dict] = None) -> None:
+        """Unload the LLM model and execute an optional callback."""
+        if not self._model_manager:
+            return
+        data = data or {}
+        self._model_manager.unload()
+        callback = data.get("callback", None)
+        if callback:
+            callback(data)
+
+
+class LLMPendingRequestMixin:
+    """Pending request lifecycle and retry scheduling."""
+
+    def _set_pending_llm_request(self, message) -> None:
+        """Track requests awaiting model readiness without replacing peers."""
+        with self._queue_lock:
+            if message is None:
+                for request_id in tuple(self._pending_llm_requests):
+                    self._clear_pending_llm_request_locked(request_id)
+                return
+            request_id = self._llm_request_id(message)
+            if request_id:
+                self._pending_llm_requests[request_id] = message
+                self._pending_llm_request = next(
+                    iter(self._pending_llm_requests.values()), None
+                )
+
+    def _clear_pending_llm_request_locked(self, request_id: str) -> bool:
+        """Drop one pending request; caller holds ``_queue_lock``."""
+        removed = self._pending_llm_requests.pop(request_id, None) is not None
+        self._forget_retry_waiting_locked(request_id)
+        self._retry_enqueued_epoch.pop(request_id, None)
+        if self._llm_request_id(self._pending_llm_request) == request_id:
+            self._pending_llm_request = next(
+                iter(self._pending_llm_requests.values()), None
+            )
+        return removed
+
+    def _forget_retry_waiting_locked(self, request_id: str) -> None:
+        """Remove one request from waiting state; caller holds ``_queue_lock``."""
+        self._retry_waiting_request_ids.discard(request_id)
+        try:
+            self._retry_waiting_order.remove(request_id)
+        except ValueError:
+            pass
+
+    def _clear_pending_llm_request(self, request_id: str) -> bool:
+        """Clear one request from retry state."""
+        with self._queue_lock:
+            return self._clear_pending_llm_request_locked(request_id)
+
+    def _mark_request_waiting_for_download(self, request_id: str, message: Dict) -> str:
+        """Retain a retryable request and queue it after a completed model load."""
+        with self._queue_lock:
+            with self._active_request_lock:
+                if request_id in self._cancelled_request_ids:
+                    self._clear_pending_llm_request_locked(request_id)
+                    return "cancelled"
+                self._pending_llm_requests.setdefault(request_id, message)
+                self._pending_llm_request = next(
+                    iter(self._pending_llm_requests.values()), None
+                )
+                last_epoch = self._retry_enqueued_epoch.get(request_id, 0)
+                if self._download_epoch > last_epoch:
+                    self._enqueue_retry_locked(request_id)
+                    return "queued"
+                if self._download_epoch > 0 and last_epoch == self._download_epoch:
+                    self._clear_pending_llm_request_locked(request_id)
+                    return "exhausted"
+                if request_id not in self._retry_waiting_request_ids:
+                    self._retry_waiting_request_ids.add(request_id)
+                    self._retry_waiting_order.append(request_id)
+                return "waiting"
+
+    def _enqueue_retry_locked(self, request_id: str) -> None:
+        """Append one retry to the worker FIFO; caller holds ``_queue_lock``."""
+        message = self._pending_llm_requests.get(request_id)
+        if message is None or request_id in self._cancelled_request_ids:
+            self._clear_pending_llm_request_locked(request_id)
+            return
+        index = self.current_index
+        self.items[index] = message
+        self.queue.put(index)
+        self.current_index += 1
+        self._retry_enqueued_epoch[request_id] = self._download_epoch
+        self._forget_retry_waiting_locked(request_id)
+
+    def _schedule_pending_llm_retries(self) -> None:
+        """Queue all waiting requests after a successful model load."""
+        with self._queue_lock:
+            with self._active_request_lock:
+                self._download_epoch += 1
+                for request_id in tuple(self._retry_waiting_order):
+                    if (
+                        self._retry_enqueued_epoch.get(request_id, 0)
+                        < self._download_epoch
+                    ):
+                        self._enqueue_retry_locked(request_id)
+
+    def _fail_pending_llm_requests(self, error: str) -> None:
+        """Finish each waiting request if its model cannot be loaded."""
+        with self._queue_lock:
+            pending = list(self._pending_llm_requests.items())
+            request_ids = {request_id for request_id, _message in pending}
+            retained_indexes: list[int] = []
+            while True:
+                try:
+                    index = self.queue.get_nowait()
+                except queue.Empty:
+                    break
+                if self._llm_request_id(self.items.get(index)) in request_ids:
+                    self.items.pop(index, None)
+                else:
+                    retained_indexes.append(index)
+            for index in retained_indexes:
+                self.queue.put(index)
+            for request_id in request_ids:
+                self._clear_pending_llm_request_locked(request_id)
+
+        for request_id, message in pending:
+            request_data = message.get("request_data", {})
+            action = request_data.get("action")
+            if not isinstance(action, LLMActionType):
+                action = LLMActionType.CHAT
+            response = LLMResponse(
+                message=f"Error: model download or load failed: {error}",
+                is_first_message=True,
+                is_end_of_message=True,
+                sequence_number=0,
+                action=action,
+                request_id=request_id,
+                is_system_message=True,
+            )
+            self.emit_signal(
+                SignalCode.LLM_TEXT_STREAMED_SIGNAL,
+                {"response": response, "request_id": request_id},
+            )
+
+
 class LLMGenerateWorker(
-	RAGIndexingMixin,
-	QuantizationMixin,
-	ModelDownloadMixin,
-	Worker,
+    LLMEmbeddingWorkerMixin,
+    LLMModelPropertiesMixin,
+    LLMRagDocumentsMixin,
+    LLMLifecycleMixin,
+    LLMPendingRequestMixin,
+    RAGIndexingMixin,
+    QuantizationMixin,
+    ModelDownloadMixin,
+    Worker,
 ):
 	"""Orchestrate LLM requests, model loading, and retry behavior."""
 
 	def __init__(self):
 		"""Initialize worker state and deferred LLM lifecycle helpers."""
-		self.signal_handlers = {
+		self.signal_handlers = self._build_signal_handlers()
+		self._initialize_worker_state()
+		super().__init__()
+		self._llm_thread = None
+		self._initialize_lifecycle_state()
+
+	def _build_signal_handlers(self):
+		"""Return the signal-code to handler mapping for this worker."""
+		return {
 			SignalCode.LLM_TEXT_GENERATE_REQUEST_SIGNAL: (
 				self.on_llm_request_signal
 			),
@@ -95,6 +638,9 @@ class LLMGenerateWorker(
 				self.on_llm_model_download_required_signal
 			),
 		}
+
+	def _initialize_worker_state(self):
+		"""Initialize request, download, and embedding state."""
 		self._model_manager: Optional[LLMModelManager] = None
 		self._model_manager_lock = threading.Lock()
 		self._interrupted = False
@@ -115,8 +661,9 @@ class LLMGenerateWorker(
 		self._pending_unload_request: Optional[Dict] = None
 		self.manager_thread: Optional[object] = None
 		self.download_manager = None
-		super().__init__()
-		self._llm_thread = None
+
+	def _initialize_lifecycle_state(self):
+		"""Initialize LLM thread and inactivity lifecycle state."""
 
 		self._last_request_time: Optional[float] = None
 		self._inactivity_timer: Optional[object] = None
@@ -129,167 +676,6 @@ class LLMGenerateWorker(
 		self._auto_unload_enabled = (
 			os.environ.get("AIRUNNER_LLM_AUTO_UNLOAD", "0") == "1"
 		)
-
-	def submit_embedding_documents(
-		self, texts: list[str]
-	) -> tuple[str, Future]:
-		"""Queue an E5 embedding request on the model-owning worker."""
-		if not isinstance(texts, list) or not 1 <= len(texts) <= 64:
-			raise ValueError("embedding batch size is invalid")
-		if any(
-			not isinstance(text, str)
-			or not text.strip()
-			or len(text) > MAX_EMBED_TEXT_CHARS
-			for text in texts
-		):
-			raise ValueError("embedding input is invalid")
-
-		request_id = uuid.uuid4().hex
-		future = Future()
-		cancel_event = threading.Event()
-		with self._embedding_requests_lock:
-			if not self._accept_embedding_requests:
-				raise EmbeddingWorkerUnavailableError(
-					"LLM worker is shutting down"
-				)
-			if len(self._embedding_requests) >= 4:
-				raise EmbeddingWorkerCapacityError(
-					"LLM embedding queue is full"
-				)
-			self._embedding_requests[request_id] = {
-				"future": future,
-				"cancel_event": cancel_event,
-			}
-			try:
-				self.add_to_queue(
-					{
-						"_message_type": "embedding",
-						"request_id": request_id,
-						"texts": list(texts),
-					}
-				)
-			except Exception:
-				self._embedding_requests.pop(request_id, None)
-				raise
-		return request_id, future
-
-	def cancel_embedding_request(self, request_id: str) -> bool:
-		"""Cancel a queued embedding or mark active work abandoned."""
-		with self._embedding_requests_lock:
-			task = self._embedding_requests.get(request_id)
-			if task is None:
-				return False
-			task["cancel_event"].set()
-			future = task["future"]
-			cancelled_before_start = future.cancel()
-			if cancelled_before_start:
-				with self._queue_lock:
-					retained = []
-					while True:
-						try:
-							index = self.queue.get_nowait()
-						except queue.Empty:
-							break
-						message = self.items.get(index)
-						if (
-							isinstance(message, dict)
-							and message.get("_message_type") == "embedding"
-							and message.get("request_id") == request_id
-						):
-							self.items.pop(index, None)
-						else:
-							retained.append(index)
-					for index in retained:
-						self.queue.put(index)
-					self._embedding_requests.pop(request_id, None)
-			return True
-
-	def _handle_embedding_message(self, message: dict) -> None:
-		"""Embed on the owning worker thread using its shared RAG model."""
-		request_id = message.get("request_id")
-		with self._embedding_requests_lock:
-			task = self._embedding_requests.get(request_id)
-			if task is None or task["cancel_event"].is_set():
-				return
-			future = task["future"]
-			if not future.set_running_or_notify_cancel():
-				self._embedding_requests.pop(request_id, None)
-				return
-
-		try:
-			manager = self.model_manager
-			with manager.runtime_activity_lock:
-				client = verified_e5_client_for_manager(manager)
-				vectors = client.embed_documents(message["texts"])
-			if task["cancel_event"].is_set():
-				future.set_exception(EmbeddingWorkerUnavailableError(
-					"embedding request was cancelled"
-				))
-			else:
-				future.set_result((client.identity, vectors))
-		except Exception as exc:
-			if not future.done():
-				try:
-					future.set_exception(exc)
-				except InvalidStateError:
-					pass
-		finally:
-			with self._embedding_requests_lock:
-				self._embedding_requests.pop(request_id, None)
-
-	@property
-	def use_openrouter(self) -> bool:
-		"""Return whether the worker is configured for OpenRouter."""
-		return (
-			self.llm_generator_settings.model_service
-			== ModelService.OPENROUTER.value
-		)
-
-	@property
-	def use_ollama(self) -> bool:
-		"""Return whether the worker is configured for Ollama."""
-		return (
-			self.llm_generator_settings.model_service
-			== ModelService.OLLAMA.value
-		)
-
-	@property
-	def has_model_manager(self) -> bool:
-		"""Return whether the unified model manager is initialized."""
-		return self._model_manager is not None
-
-	def current_model_status(self) -> Optional[ModelStatus]:
-		"""Return the current local LLM status without creating a manager."""
-		if self._model_manager is None:
-			return None
-		return self._model_manager.model_status.get(ModelType.LLM)
-
-	@property
-	def model_manager(self) -> LLMModelManager:
-		"""Return the shared model manager configured for the active backend."""
-		with self._model_manager_lock:
-			if self._model_manager is None:
-				self._model_manager = LLMModelManager()
-
-				if self.use_openrouter:
-					self._model_manager.llm_settings.use_local_llm = False
-					self._model_manager.llm_settings.use_openrouter = True
-				elif self.use_ollama:
-					self._model_manager.llm_settings.use_local_llm = False
-					self._model_manager.llm_settings.use_ollama = True
-				else:
-					self._model_manager.llm_settings.use_local_llm = True
-
-			return self._model_manager
-
-	@property
-	def local_model_manager(self) -> LLMModelManager:
-		"""Return a model manager forced into local execution mode."""
-		manager = LLMModelManager()
-		manager.llm_settings.use_local_llm = True
-		manager.llm_settings.use_openrouter = False
-		manager.llm_settings.use_ollama = False
-		return manager
 
 	def on_conversation_deleted_signal(self, data: Dict) -> None:
 		"""Forward conversation deletion to the model manager."""
@@ -306,228 +692,6 @@ class LLMGenerateWorker(
 
 		if self._model_manager:
 			self._model_manager.unload()
-
-	def on_rag_load_documents_signal(self, data: Dict) -> None:
-		"""Load one document batch into the RAG engine."""
-		self.logger.debug("Worker received RAG signal!")
-		manager = self.model_manager
-		self.logger.debug(
-			f"Model manager ready (type: {type(manager).__name__})"
-		)
-
-		if data.get("clear_documents", False):
-			self.logger.debug("Clearing RAG documents")
-			self._clear_rag_documents()
-
-		documents = data.get("documents", [])
-		if documents:
-			self.logger.debug(f"Loading {len(documents)} documents into RAG")
-			self._load_documents_into_rag(documents)
-			self.logger.info(f"✓ Loaded {len(documents)} documents into RAG")
-
-	def _clear_rag_documents(self) -> None:
-		"""Clear all previously indexed RAG documents."""
-		if hasattr(self.model_manager, "clear_rag_documents"):
-			self.model_manager.clear_rag_documents()
-
-	def _load_documents_into_rag(self, documents: list) -> None:
-		"""Load one iterable of documents into the RAG engine."""
-		for doc in documents:
-			try:
-				if isinstance(doc, str) and os.path.exists(doc):
-					self.model_manager.load_file_into_rag(doc)
-					continue
-
-				if isinstance(doc, (bytes, bytearray)):
-					self.model_manager.load_bytes_into_rag(
-						doc,
-						source_name="upload",
-						file_ext=".epub",
-					)
-					continue
-
-				if isinstance(doc, dict) and "content" in doc:
-					file_type = doc.get("file_type", "")
-					content = doc.get("content")
-					if file_type.lower() in [".html", "html"]:
-						self.model_manager.load_file_into_rag(
-							content,
-							source_name=doc.get(
-								"source_name",
-								"web_content",
-							),
-						)
-					elif file_type.lower() in [
-						".epub",
-						"epub",
-						".mobi",
-						"mobi",
-						".pdf",
-						"pdf",
-					]:
-						content_bytes = (
-							content
-							if isinstance(content, (bytes, bytearray))
-							else str(content).encode("utf-8")
-						)
-						normalized_ext = str(file_type).lower()
-						if not normalized_ext.startswith("."):
-							normalized_ext = f".{normalized_ext}"
-						self.model_manager.load_bytes_into_rag(
-							content_bytes,
-							source_name=doc.get(
-								"source_name",
-								f"{normalized_ext.removeprefix('.')}"
-								"_upload",
-							),
-							file_ext=normalized_ext,
-						)
-					else:
-						self.model_manager.load_html_into_rag(
-							str(content),
-							source_name=doc.get(
-								"source_name",
-								"web_content",
-							),
-						)
-					continue
-
-				if isinstance(doc, str) and (
-					"<html" in doc.lower()
-					or "<body" in doc.lower()
-					or len(doc) > 100
-				):
-					self.model_manager.load_html_into_rag(doc)
-					continue
-
-				self.model_manager.load_html_into_rag(str(doc))
-			except Exception as error:
-				self.logger.error(
-					f"Failed to load RAG document {repr(doc)}: {error}"
-				)
-
-	def _start_inactivity_timer(self) -> None:
-		"""Start the inactivity monitoring timer when auto-unload is on."""
-		if not self._auto_unload_enabled:
-			return
-		if self._inactivity_timer is not None:
-			return
-
-		self._inactivity_timer = QTimer()
-		self._inactivity_timer.timeout.connect(self._check_inactivity)
-		self._inactivity_timer.start(60000)
-		self.logger.info(
-			"LLM auto-unload timer started "
-			f"({int(self._inactivity_timeout / 60)} minute timeout)"
-		)
-
-	def _check_inactivity(self) -> None:
-		"""Unload the model after extended inactivity when enabled."""
-		if not self._auto_unload_enabled:
-			return
-
-		if not self._model_manager or not self.has_model_manager:
-			return
-
-		try:
-			status = self._model_manager.model_status.get(ModelType.LLM)
-		except Exception:
-			return
-
-		now = time.time()
-		if status == ModelStatus.LOADED:
-			if not self._last_request_time:
-				self._last_request_time = now
-				return
-			inactive_time = now - self._last_request_time
-			if inactive_time >= self._inactivity_timeout:
-				self.logger.info(
-					f"LLM model idle for {int(inactive_time/60)} minutes - auto-unloading"
-				)
-				self.unload_llm()
-				self._last_request_time = None
-			return
-
-		if status == ModelStatus.LOADING:
-			if not self._last_request_time:
-				self._last_request_time = now
-				return
-			stuck_time = now - self._last_request_time
-			if stuck_time >= self._inactivity_timeout:
-				self.logger.warning(
-					"LLM model stuck in LOADING for "
-					f"{int(stuck_time/60)} minutes - forcing unload "
-					"to allow retry"
-				)
-				try:
-					try:
-						self._model_manager.unload(force=True)
-					except TypeError:
-						self._model_manager.unload()
-				except Exception:
-					self.logger.exception(
-						"Forced LLM unload after stuck LOADING failed"
-					)
-				self._last_request_time = None
-			return
-
-	def _update_activity_timestamp(self) -> None:
-		"""Refresh the last-request timestamp for inactivity tracking."""
-		self._last_request_time = time.time()
-
-	def on_quit_application_signal(self, data: Optional[Dict] = None) -> None:
-		"""Unload the model and stop the worker during application shutdown."""
-		self.logger.debug("Quitting LLM")
-		self.running = False
-		if self._inactivity_timer is not None:
-			self._inactivity_timer.stop()
-		if self._model_manager:
-			self._model_manager.unload()
-		if self._llm_thread is not None:
-			self._llm_thread.join()
-
-	def on_llm_on_unload_signal(self, data: Optional[Dict] = None) -> None:
-		"""Handle one queued unload request."""
-		self.unload_llm(data)
-
-	def request_unload_after_interrupt(
-		self,
-		data: Optional[Dict] = None,
-	) -> bool:
-		"""Interrupt the current request and queue one unload."""
-		if self._model_manager is None:
-			return False
-
-		request_data = dict(data or {})
-		self.llm_on_interrupt_process_signal(request_data)
-		self._pending_unload_request = request_data
-		if self._pending_llm_request is None:
-			self._queue_pending_unload_request()
-		return True
-
-	def _queue_pending_unload_request(self) -> None:
-		"""Queue any unload requested during or after interruption."""
-		if self._pending_unload_request is None:
-			return
-
-		request_data = self._pending_unload_request
-		self._pending_unload_request = None
-		self.add_to_queue(
-			{
-				"_message_type": "llm_unload",
-				"data": request_data,
-			}
-		)
-
-	def unload_llm(self, data: Optional[Dict] = None) -> None:
-		"""Unload the LLM model and execute an optional callback."""
-		if not self._model_manager:
-			return
-		data = data or {}
-		self._model_manager.unload()
-		callback = data.get("callback", None)
-		if callback:
-			callback(data)
 
 	def on_llm_load_model_signal(self, data: Dict) -> None:
 		"""Handle a queued model-load request."""
@@ -559,7 +723,7 @@ class LLMGenerateWorker(
 		self.add_to_queue(message)
 		self.logger.info("Added request to queue")
 
-	def llm_on_interrupt_process_signal(self, data=None) -> None:
+	def llm_on_interrupt_process_signal(self, data: Any = None) -> None:
 		"""Interrupt the active generation and clear queued work."""
 		self._interrupted = True
 		self.clear_queue()
@@ -636,7 +800,7 @@ class LLMGenerateWorker(
 			return None
 		return message.get("request_id")
 
-	def get_next_item(self):
+	def get_next_item(self) -> Any:
 		"""Pop one item only when no other request owns the worker."""
 		with self._queue_lock:
 			with self._active_request_lock:
@@ -691,131 +855,6 @@ class LLMGenerateWorker(
 			return False
 		with self._active_request_lock:
 			return request_id in self._cancelled_request_ids
-
-	def _set_pending_llm_request(self, message) -> None:
-		"""Track requests awaiting model readiness without replacing peers."""
-		with self._queue_lock:
-			if message is None:
-				for request_id in tuple(self._pending_llm_requests):
-					self._clear_pending_llm_request_locked(request_id)
-				return
-			request_id = self._llm_request_id(message)
-			if request_id:
-				self._pending_llm_requests[request_id] = message
-				self._pending_llm_request = next(
-					iter(self._pending_llm_requests.values()), None
-				)
-
-	def _clear_pending_llm_request_locked(self, request_id: str) -> bool:
-		"""Drop one pending request; caller holds ``_queue_lock``."""
-		removed = self._pending_llm_requests.pop(request_id, None) is not None
-		self._forget_retry_waiting_locked(request_id)
-		self._retry_enqueued_epoch.pop(request_id, None)
-		if self._llm_request_id(self._pending_llm_request) == request_id:
-			self._pending_llm_request = next(
-				iter(self._pending_llm_requests.values()), None
-			)
-		return removed
-
-	def _forget_retry_waiting_locked(self, request_id: str) -> None:
-		"""Remove one request from waiting state; caller holds ``_queue_lock``."""
-		self._retry_waiting_request_ids.discard(request_id)
-		try:
-			self._retry_waiting_order.remove(request_id)
-		except ValueError:
-			pass
-
-	def _clear_pending_llm_request(self, request_id: str) -> bool:
-		"""Clear one request from retry state."""
-		with self._queue_lock:
-			return self._clear_pending_llm_request_locked(request_id)
-
-	def _mark_request_waiting_for_download(self, request_id: str, message: Dict) -> str:
-		"""Retain a retryable request and queue it after a completed model load."""
-		with self._queue_lock:
-			with self._active_request_lock:
-				if request_id in self._cancelled_request_ids:
-					self._clear_pending_llm_request_locked(request_id)
-					return "cancelled"
-				self._pending_llm_requests.setdefault(request_id, message)
-				self._pending_llm_request = next(
-					iter(self._pending_llm_requests.values()), None
-				)
-				last_epoch = self._retry_enqueued_epoch.get(request_id, 0)
-				if self._download_epoch > last_epoch:
-					self._enqueue_retry_locked(request_id)
-					return "queued"
-				if self._download_epoch > 0 and last_epoch == self._download_epoch:
-					self._clear_pending_llm_request_locked(request_id)
-					return "exhausted"
-				if request_id not in self._retry_waiting_request_ids:
-					self._retry_waiting_request_ids.add(request_id)
-					self._retry_waiting_order.append(request_id)
-				return "waiting"
-
-	def _enqueue_retry_locked(self, request_id: str) -> None:
-		"""Append one retry to the worker FIFO; caller holds ``_queue_lock``."""
-		message = self._pending_llm_requests.get(request_id)
-		if message is None or request_id in self._cancelled_request_ids:
-			self._clear_pending_llm_request_locked(request_id)
-			return
-		index = self.current_index
-		self.items[index] = message
-		self.queue.put(index)
-		self.current_index += 1
-		self._retry_enqueued_epoch[request_id] = self._download_epoch
-		self._forget_retry_waiting_locked(request_id)
-
-	def _schedule_pending_llm_retries(self) -> None:
-		"""Queue all waiting requests after a successful model load."""
-		with self._queue_lock:
-			with self._active_request_lock:
-				self._download_epoch += 1
-				for request_id in tuple(self._retry_waiting_order):
-					if (
-						self._retry_enqueued_epoch.get(request_id, 0)
-						< self._download_epoch
-					):
-						self._enqueue_retry_locked(request_id)
-
-	def _fail_pending_llm_requests(self, error: str) -> None:
-		"""Finish each waiting request if its model cannot be loaded."""
-		with self._queue_lock:
-			pending = list(self._pending_llm_requests.items())
-			request_ids = {request_id for request_id, _message in pending}
-			retained_indexes: list[int] = []
-			while True:
-				try:
-					index = self.queue.get_nowait()
-				except queue.Empty:
-					break
-				if self._llm_request_id(self.items.get(index)) in request_ids:
-					self.items.pop(index, None)
-				else:
-					retained_indexes.append(index)
-			for index in retained_indexes:
-				self.queue.put(index)
-			for request_id in request_ids:
-				self._clear_pending_llm_request_locked(request_id)
-
-		for request_id, message in pending:
-			request_data = message.get("request_data", {})
-			action = request_data.get("action")
-			if not isinstance(action, LLMActionType):
-				action = LLMActionType.CHAT
-			response = LLMResponse(
-				message=f"Error: model download or load failed: {error}",
-				is_first_message=True,
-				is_end_of_message=True,
-				sequence_number=0,
-				action=action,
-				request_id=request_id,
-				is_system_message=True,
-			)
-			self.emit_signal(
-				SignalCode.LLM_TEXT_STREAMED_SIGNAL,
-				{"response": response, "request_id": request_id},
-			)
 
 	def handle_message(self, message: Dict) -> None:
 		"""Handle one message under request-owned cancellation tracking."""
@@ -1013,6 +1052,7 @@ class LLMGenerateWorker(
 	) -> None:
 		"""Emit one system completion while preserving legacy error fallback."""
 		def emit() -> None:
+			"""Emit one system completion for this request."""
 			request_id = message.get("request_id")
 			resolved_action = action
 			resolved_text = text

@@ -1,4 +1,4 @@
-from typing import Type, Optional
+from typing import Any, Type, Optional
 from abc import ABCMeta
 import os
 import tempfile
@@ -178,10 +178,11 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
 
     @language.setter
     def language(self, value: AvailableLanguage):
+        """Replace the selected TTS language."""
         self._language = value
 
     @property
-    def device(self):
+    def device(self) -> str:
         """
         Return the appropriate device based on CUDA availability.
         """
@@ -231,6 +232,7 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
 
     @property
     def speaker_id(self) -> str:
+        """Return the OpenVoice speaker identifier for the language."""
         # ['EN-US', 'EN-BR', 'EN_INDIA', 'EN-AU', 'EN-Default']
         if self.language is AvailableLanguage.EN:
             return "EN-Default"
@@ -238,6 +240,7 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
 
     @property
     def source_se(self) -> torch.Tensor:
+        """Return the lazily loaded source speaker embedding."""
         if self._source_se is None:
             speaker_key = self.speaker_key
             if speaker_key == "en-us":
@@ -264,7 +267,7 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
             )
         return self._source_se
 
-    def generate(self, tts_request: Type[TTSRequest]):
+    def generate(self, tts_request: TTSRequest) -> Any:
         """
         Generate speech using OpenVoice and apply tone color conversion.
         """
@@ -273,7 +276,7 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
         with self._generate_lock:
             return self._generate_locked(tts_request)
 
-    def _generate_locked(self, tts_request: Type[TTSRequest]):
+    def _generate_locked(self, tts_request: TTSRequest) -> Any:
         """Run one synthesis with per-request temp files.
 
         The previous implementation shared one fixed ``tmp.wav`` and one
@@ -281,6 +284,20 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
         overwrote each other's audio mid-flight.
         """
         generation_start = perf_counter()
+        context = self._resolve_generate_context(tts_request)
+        src_path, output_path = self._allocate_generate_temp_files()
+        synthesis_start = perf_counter()
+        self._synthesize_source_file(context, src_path, output_path)
+        synthesis_elapsed = perf_counter() - synthesis_start
+        return self._convert_and_report(
+            src_path,
+            output_path,
+            generation_start,
+            synthesis_elapsed,
+        )
+
+    def _resolve_generate_context(self, tts_request):
+        """Resolve text, speed, language, speaker, and expression params."""
         message = self._prepare_text(tts_request.message)
         speed = openvoice_speed_multiplier(tts_request, self._speed)
         lang = self.language_settings.bot_language
@@ -309,7 +326,18 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
         sdp_ratio = (settings.sdp_ratio if settings.sdp_ratio is not None else 50) / 100.0
         noise_scale = (settings.noise_scale if settings.noise_scale is not None else 80) / 100.0
         noise_scale_w = (settings.noise_scale_w if settings.noise_scale_w is not None else 90) / 100.0
+        return (
+            message,
+            speed,
+            speaker_ids,
+            speaker_id,
+            sdp_ratio,
+            noise_scale,
+            noise_scale_w,
+        )
 
+    def _allocate_generate_temp_files(self):
+        """Create unique per-request temp files for one synthesis."""
         os.makedirs(self._output_dir, exist_ok=True)
         src_fd, src_path = tempfile.mkstemp(
             prefix="openvoice-src-", suffix=".wav", dir=self._output_dir
@@ -324,8 +352,19 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
         # Backwards-compatible alias: single-threaded callers that read
         # the last synthesis straight off the manager.
         self.src_path = src_path
+        return src_path, output_path
 
-        synthesis_start = perf_counter()
+    def _synthesize_source_file(self, context, src_path, output_path) -> None:
+        """Synthesize the source audio, cleaning temps on failure."""
+        (
+            message,
+            speed,
+            speaker_ids,
+            speaker_id,
+            sdp_ratio,
+            noise_scale,
+            noise_scale_w,
+        ) = context
         try:
             self.model.tts_to_file(
                 message,
@@ -337,14 +376,13 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
                 noise_scale_w=noise_scale_w,
             )
         except Exception:
-            for stale in (src_path, output_path):
-                try:
-                    os.unlink(stale)
-                except OSError:
-                    pass
+            self._remove_temp_files(src_path, output_path)
             raise
-        synthesis_elapsed = perf_counter() - synthesis_start
 
+    def _convert_and_report(
+        self, src_path, output_path, generation_start, synthesis_elapsed
+    ):
+        """Convert source audio, clean temps, log timings, return response."""
         conversion_start = perf_counter()
         try:
             response = self.tone_color_converter.convert(
@@ -354,13 +392,7 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
                 output_path=output_path,
             )
         finally:
-            # Both paths are intermediates (convert returns audio, not a
-            # path); remove them so per-request temps never accumulate.
-            for stale in (src_path, output_path):
-                try:
-                    os.unlink(stale)
-                except OSError:
-                    pass
+            self._remove_temp_files(src_path, output_path)
         conversion_elapsed = perf_counter() - conversion_start
         self.logger.info(
             "OpenVoice generate timings: tts_to_file=%.3fs "
@@ -371,7 +403,16 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
         )
         return response
 
-    def load(self, _target_model=None):
+    @staticmethod
+    def _remove_temp_files(*paths) -> None:
+        """Unlink intermediate temp files, ignoring missing files."""
+        for stale in paths:
+            try:
+                os.unlink(stale)
+            except OSError:
+                pass
+
+    def load(self, _target_model: Optional[str] = None) -> bool:
         """
         Load and initialize the OpenVoice model.
         """
@@ -404,29 +445,7 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
 
         self.change_model_status(ModelType.TTS, ModelStatus.LOADING)
         try:
-            if self.model is not None:
-                self.model.unload()
-                self.model = None
-
-            initialize_start = perf_counter()
-            self._initialize()
-            initialize_elapsed = perf_counter() - initialize_start
-
-            model_start = perf_counter()
-            self.model = TTS(
-                language=self.language,
-                device=self.device,
-            )
-            self._warm_model_components()
-            model_elapsed = perf_counter() - model_start
-
-            self.logger.info(
-                "OpenVoice load timings: initialize=%.3fs "
-                "tts_init=%.3fs total=%.3fs",
-                initialize_elapsed,
-                model_elapsed,
-                perf_counter() - load_start,
-            )
+            self._initialize_tts_model(load_start)
         except Exception:
             self.model = None
             self.change_model_status(ModelType.TTS, ModelStatus.FAILED)
@@ -434,6 +453,29 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
 
         self.change_model_status(ModelType.TTS, ModelStatus.LOADED)
         return True
+
+    def _initialize_tts_model(self, load_start: float) -> None:
+        """Unload the old model and construct the replacement TTS model."""
+        if self.model is not None:
+            self.model.unload()
+            self.model = None
+        initialize_start = perf_counter()
+        self._initialize()
+        initialize_elapsed = perf_counter() - initialize_start
+        model_start = perf_counter()
+        self.model = TTS(
+            language=self.language,
+            device=self.device,
+        )
+        self._warm_model_components()
+        model_elapsed = perf_counter() - model_start
+        self.logger.info(
+            "OpenVoice load timings: initialize=%.3fs "
+            "tts_init=%.3fs total=%.3fs",
+            initialize_elapsed,
+            model_elapsed,
+            perf_counter() - load_start,
+        )
 
     def _prepare_for_load(self) -> bool:
         """Run the download check, returning True when init may proceed."""
@@ -550,6 +592,37 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
         except Exception as exc:
             self.logger.debug("OpenVoice warmup skipped: %s", exc)
 
+    def _missing_converter_files(self) -> bool:
+        """Return whether any converter checkpoint file is unreadable."""
+        # Check for the converter checkpoint files (from ZIP download).
+        # Open each file directly instead of exists()-then-open: the
+        # pre-check races a concurrent download or cleanup.
+        converter_config = os.path.join(
+            self._checkpoint_converter_path, "config.json"
+        )
+        converter_checkpoint = os.path.join(
+            self._checkpoint_converter_path, "checkpoint.pth"
+        )
+        return not _readable_file(
+            converter_config
+        ) or not _readable_file(converter_checkpoint)
+
+    def _missing_model_ids(self, model_ids) -> list:
+        """Return the subset of model ids still needing download."""
+        missing = []
+        for model_id in model_ids:
+            model_path = os.path.join(
+                self._tts_model_root,
+                model_id,
+            )
+            should_download, _ = should_trigger_openvoice_download(
+                model_path,
+                model_id,
+            )
+            if should_download:
+                missing.append(model_id)
+        return missing
+
     def _check_and_trigger_download(self):
         """Check for missing OpenVoice model files and trigger download if needed.
 
@@ -567,49 +640,16 @@ class OpenVoiceModelManager(TTSModelManager, metaclass=ABCMeta):
             OPENVOICE_LANGUAGE_MODELS,
         )
 
-        # Check for the converter checkpoint files (from ZIP download).
-        # Open each file directly instead of exists()-then-open: the
-        # pre-check races a concurrent download or cleanup.
-        converter_config = os.path.join(
-            self._checkpoint_converter_path, "config.json"
-        )
-        converter_checkpoint = os.path.join(
-            self._checkpoint_converter_path, "checkpoint.pth"
-        )
-        needs_converter = not _readable_file(
-            converter_config
-        ) or not _readable_file(converter_checkpoint)
+        needs_converter = self._missing_converter_files()
 
         # Check which core models are missing
-        missing_core_models = []
-        for model_id in OPENVOICE_CORE_MODELS:
-            model_path = os.path.join(
-                self._tts_model_root,
-                model_id,
-            )
-            should_download, _ = should_trigger_openvoice_download(
-                model_path,
-                model_id,
-            )
-            if should_download:
-                missing_core_models.append(model_id)
+        missing_core_models = self._missing_model_ids(OPENVOICE_CORE_MODELS)
 
         # Check which language models are missing
         missing_languages = []
         for lang_key, lang_info in OPENVOICE_LANGUAGE_MODELS.items():
-            for model_id in lang_info["models"]:
-                model_path = os.path.join(
-                    self._tts_model_root,
-                    model_id,
-                )
-                should_download, _ = should_trigger_openvoice_download(
-                    model_path,
-                    model_id,
-                )
-                if should_download:
-                    if lang_key not in missing_languages:
-                        missing_languages.append(lang_key)
-                    break  # Found one missing model for this language
+            if self._missing_model_ids(lang_info["models"]):
+                missing_languages.append(lang_key)
 
         # Determine if this is a first-time setup (core models or converter missing)
         # vs just missing optional language models

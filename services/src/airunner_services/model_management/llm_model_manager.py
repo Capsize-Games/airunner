@@ -106,7 +106,7 @@ class LLMModelManager(
 		apply_cudnn_benchmark(self.memory_settings)
 
 	@property
-	def runtime_activity_lock(self):
+	def runtime_activity_lock(self) -> threading.RLock:
 		"""Return the manager-owned lock shared by model and RAG activity."""
 		return self._runtime_activity_lock
 
@@ -153,6 +153,34 @@ class LLMModelManager(
 
 	def _load_model_locked(self) -> None:
 		"""Load the LLM model and its supporting orchestration components."""
+		resolved = self._resolve_load_targets()
+		if resolved is None:
+			return
+		(
+			current_status,
+			target_model_path,
+			target_model_id,
+			target_model_name,
+			target_runtime_profile,
+		) = resolved
+		current_status = self._reconcile_loaded_state(
+			current_status,
+			target_model_path,
+			target_model_id,
+			target_model_name,
+			target_runtime_profile,
+		)
+		if current_status is None:
+			return
+		self._load_components(
+			target_model_path,
+			target_model_id,
+			target_model_name,
+			target_runtime_profile,
+		)
+
+	def _resolve_load_targets(self):
+		"""Validate the target and resolve its model identity tuple."""
 		current_status = self.model_status[ModelType.LLM]
 		self.logger.info(
 			"load() called, current status: %s",
@@ -162,9 +190,9 @@ class LLMModelManager(
 
 		self._last_load_error = None
 		if not self._validate_model_path():
-			return
+			return None
 		if not self._check_and_download_model():
-			return
+			return None
 
 		target_model_path = self.model_path
 		target_model_id = self._resolve_model_id_from_path(target_model_path)
@@ -174,7 +202,23 @@ class LLMModelManager(
 			"[LLM LOAD] Requested runtime signature: %s",
 			self._runtime_signature(target_model_path),
 		)
+		return (
+			current_status,
+			target_model_path,
+			target_model_id,
+			target_model_name,
+			target_runtime_profile,
+		)
 
+	def _reconcile_loaded_state(
+		self,
+		current_status,
+		target_model_path,
+		target_model_id,
+		target_model_name,
+		target_runtime_profile,
+	):
+		"""Handle already-loading/loaded models; None means stop loading."""
 		if current_status is ModelStatus.LOADING:
 			self.logger.info(
 				"Returning early - model is already loading "
@@ -182,57 +226,106 @@ class LLMModelManager(
 				target_model_id or "unknown",
 				target_model_name or "unknown",
 			)
-			return
+			return None
 
 		if current_status is ModelStatus.LOADED:
-			if (
-				self._current_model_path == target_model_path
-				and self._active_gguf_runtime_profile == target_runtime_profile
-			):
-				chat = self._chat_model
-				llama = getattr(chat, "_llama", None)
-				reconcile_binding = getattr(llama, "reconcile_binding", None)
-				if callable(reconcile_binding) and not reconcile_binding():
-					self.logger.info(
-						"[LLM LOAD] Cached graph model binding is stale; reloading"
-					)
-					self.unload()
-					current_status = self.model_status[ModelType.LLM]
-				else:
-					self.logger.info(
-						"Returning early - requested model already loaded "
-						"(model_id=%s, model_name=%s, profile=%s)",
-						target_model_id or "unknown",
-						target_model_name or "unknown",
-						target_runtime_profile or "default",
-					)
-					return
+			stop, refreshed = self._check_same_model_loaded(
+				target_model_path,
+				target_model_id,
+				target_model_name,
+				target_runtime_profile,
+			)
+			if stop:
+				return None
+			if refreshed is not None:
+				current_status = refreshed
+			current_status = self._handle_loaded_switch(
+				current_status,
+				target_model_path,
+				target_model_id,
+				target_model_name,
+				target_runtime_profile,
+			)
+		return current_status
 
-			if (
-				current_status is ModelStatus.LOADED
-				and self._current_model_path == target_model_path
-			):
-				self.logger.info(
-					"[LLM LOAD] Switching GGUF runtime profile: %s -> %s",
-					self._active_gguf_runtime_profile or "default",
-					target_runtime_profile or "default",
-				)
-				self.unload()
-				current_status = self.model_status[ModelType.LLM]
-			elif current_status is ModelStatus.LOADED:
-				current_model_id = self._resolve_model_id_from_path(
-					self._current_model_path,
-				)
-				current_model_name = self._resolve_model_name(current_model_id)
-				self.logger.info(
-					"[LLM LOAD] Switching models: %s (%s) -> %s (%s)",
-					current_model_id or "unknown",
-					current_model_name or "unknown",
-					target_model_id or "unknown",
-					target_model_name or "unknown",
-				)
-				self.unload()
+	def _check_same_model_loaded(
+		self,
+		target_model_path,
+		target_model_id,
+		target_model_name,
+		target_runtime_profile,
+	):
+		"""Return (stop_loading, refreshed_status) for a matching model."""
+		if not (
+			self._current_model_path == target_model_path
+			and self._active_gguf_runtime_profile == target_runtime_profile
+		):
+			return False, None
+		if self._cached_binding_is_stale():
+			self.logger.info(
+				"[LLM LOAD] Cached graph model binding is stale; reloading"
+			)
+			self.unload()
+			return False, self.model_status[ModelType.LLM]
+		self.logger.info(
+			"Returning early - requested model already loaded "
+			"(model_id=%s, model_name=%s, profile=%s)",
+			target_model_id or "unknown",
+			target_model_name or "unknown",
+			target_runtime_profile or "default",
+		)
+		return True, None
 
+	def _cached_binding_is_stale(self) -> bool:
+		"""Return True when the cached graph model binding is stale."""
+		chat = self._chat_model
+		llama = getattr(chat, "_llama", None)
+		reconcile_binding = getattr(llama, "reconcile_binding", None)
+		return callable(reconcile_binding) and not reconcile_binding()
+
+	def _handle_loaded_switch(
+		self,
+		current_status,
+		target_model_path,
+		target_model_id,
+		target_model_name,
+		target_runtime_profile,
+	):
+		"""Unload for a profile/model switch; return the fresh status."""
+		if (
+			current_status is ModelStatus.LOADED
+			and self._current_model_path == target_model_path
+		):
+			self.logger.info(
+				"[LLM LOAD] Switching GGUF runtime profile: %s -> %s",
+				self._active_gguf_runtime_profile or "default",
+				target_runtime_profile or "default",
+			)
+			self.unload()
+			return self.model_status[ModelType.LLM]
+		if current_status is ModelStatus.LOADED:
+			current_model_id = self._resolve_model_id_from_path(
+				self._current_model_path,
+			)
+			current_model_name = self._resolve_model_name(current_model_id)
+			self.logger.info(
+				"[LLM LOAD] Switching models: %s (%s) -> %s (%s)",
+				current_model_id or "unknown",
+				current_model_name or "unknown",
+				target_model_id or "unknown",
+				target_model_name or "unknown",
+			)
+			self.unload()
+		return current_status
+
+	def _load_components(
+		self,
+		target_model_path,
+		target_model_id,
+		target_model_name,
+		target_runtime_profile,
+	) -> None:
+		"""Mark LOADING, check capacity, and initialize components."""
 		self.change_model_status(ModelType.LLM, ModelStatus.LOADING)
 		self._current_model_path = target_model_path
 		self.logger.info(
@@ -242,6 +335,18 @@ class LLMModelManager(
 			target_model_name or "unknown",
 		)
 
+		resource_manager = self._check_model_load_capacity()
+		if resource_manager is None:
+			return
+		self._initialize_loaded_components(
+			target_model_id,
+			target_model_name,
+			target_runtime_profile,
+		)
+		resource_manager.model_loaded(self._current_model_path)
+
+	def _check_model_load_capacity(self):
+		"""Prepare model loading; None when resources conflict."""
 		resource_manager = ModelResourceManager()
 		prepare_result = resource_manager.prepare_model_loading(
 			model_id=self._current_model_path,
@@ -256,8 +361,16 @@ class LLMModelManager(
 			self.logger.info(
 				"[LLM LOAD] Model cannot be loaded - resource conflict"
 			)
-			return
+			return None
+		return resource_manager
 
+	def _initialize_loaded_components(
+		self,
+		target_model_id,
+		target_model_name,
+		target_runtime_profile,
+	) -> None:
+		"""Load chat/tool/workflow components and finalize the status."""
 		if self.llm_settings.use_local_llm:
 			self._send_quantization_info()
 
@@ -286,7 +399,6 @@ class LLMModelManager(
 			"[LLM LOAD] Model status updated to: %s",
 			self.model_status[ModelType.LLM],
 		)
-		resource_manager.model_loaded(self._current_model_path)
 
 	def _resolve_model_id_from_path(
 		self,

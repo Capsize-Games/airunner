@@ -348,38 +348,40 @@ class HeadlessRuntimeMixin:
                 exc_info=True,
             )
 
+    def _ensure_migration_settings(self, session):
+        """Ensure settings exist and migration is still needed."""
+        settings = (
+            session.query(ApplicationSettings)
+            .filter_by(id=1)
+            .with_for_update()
+            .first()
+        )
+        if not settings:
+            self.logger.info("Creating default application settings")
+            settings = ApplicationSettings(
+                id=1,
+                knowledge_migrated=False,
+            )
+            session.add(settings)
+            session.commit()
+            settings = (
+                session.query(ApplicationSettings)
+                .filter_by(id=1)
+                .with_for_update()
+                .first()
+            )
+        if settings.knowledge_migrated:
+            self.logger.debug("Knowledge migration already completed")
+            return None
+        return settings
+
     def _run_knowledge_migration_if_needed(self):
         """Run one-time migration from JSON to markdown if needed."""
         try:
             with session_scope() as session:
-                settings = (
-                    session.query(ApplicationSettings)
-                    .filter_by(id=1)
-                    .with_for_update()
-                    .first()
-                )
-
-                if not settings:
-                    self.logger.info("Creating default application settings")
-                    settings = ApplicationSettings(
-                        id=1,
-                        knowledge_migrated=False,
-                    )
-                    session.add(settings)
-                    session.commit()
-                    settings = (
-                        session.query(ApplicationSettings)
-                        .filter_by(id=1)
-                        .with_for_update()
-                        .first()
-                    )
-
-                if settings.knowledge_migrated:
-                    self.logger.debug(
-                        "Knowledge migration already completed"
-                    )
+                settings = self._ensure_migration_settings(session)
+                if settings is None:
                     return
-
                 knowledge_dir = Path(AIRUNNER_USER_DATA_PATH) / "knowledge"
                 json_path = knowledge_dir / "user_facts.json"
                 if not json_path.exists():
@@ -389,7 +391,6 @@ class HeadlessRuntimeMixin:
                     settings.knowledge_migrated = True
                     session.commit()
                     return
-
                 self.logger.info(
                     "Running one-time knowledge migration from JSON to "
                     "markdown..."
@@ -420,42 +421,8 @@ class HeadlessRuntimeMixin:
                 data = json.load(handle)
 
             knowledge_base = get_knowledge_base()
-            migrated = 0
             facts = data if isinstance(data, list) else data.get("facts", [])
-            section_map = {
-                "identity": "Identity",
-                "personal": "Identity",
-                "work": "Work & Projects",
-                "project": "Work & Projects",
-                "hobby": "Interests & Hobbies",
-                "interest": "Interests & Hobbies",
-                "preference": "Preferences",
-                "health": "Health & Wellness",
-                "relationship": "Relationships",
-                "goal": "Goals",
-                "other": "Notes",
-                "notes": "Notes",
-            }
-
-            for fact_data in facts:
-                if isinstance(fact_data, str):
-                    fact_text = fact_data
-                    category = "Notes"
-                elif isinstance(fact_data, dict):
-                    fact_text = fact_data.get(
-                        "text",
-                        fact_data.get("content", ""),
-                    )
-                    category = fact_data.get("category", "Notes")
-                else:
-                    continue
-
-                if not fact_text:
-                    continue
-                section = section_map.get(category.lower(), "Notes")
-                knowledge_base.add_fact(fact_text, section=section)
-                migrated += 1
-
+            migrated = self._migrate_facts(knowledge_base, facts)
             self.logger.info(
                 "Knowledge migration successful: %s facts migrated to "
                 "markdown",
@@ -470,6 +437,42 @@ class HeadlessRuntimeMixin:
                 exc,
             )
             raise
+
+    def _migrate_facts(self, knowledge_base, facts) -> int:
+        """Migrate one parsed facts list and return the migrated count."""
+        section_map = {
+            "identity": "Identity",
+            "personal": "Identity",
+            "work": "Work & Projects",
+            "project": "Work & Projects",
+            "hobby": "Interests & Hobbies",
+            "interest": "Interests & Hobbies",
+            "preference": "Preferences",
+            "health": "Health & Wellness",
+            "relationship": "Relationships",
+            "goal": "Goals",
+            "other": "Notes",
+            "notes": "Notes",
+        }
+        migrated = 0
+        for fact_data in facts:
+            if isinstance(fact_data, str):
+                fact_text = fact_data
+                category = "Notes"
+            elif isinstance(fact_data, dict):
+                fact_text = fact_data.get(
+                    "text",
+                    fact_data.get("content", ""),
+                )
+                category = fact_data.get("category", "Notes")
+            else:
+                continue
+            if not fact_text:
+                continue
+            section = section_map.get(category.lower(), "Notes")
+            knowledge_base.add_fact(fact_text, section=section)
+            migrated += 1
+        return migrated
 
     def _mark_migration_complete(self):
         """Mark knowledge migration as complete in settings."""

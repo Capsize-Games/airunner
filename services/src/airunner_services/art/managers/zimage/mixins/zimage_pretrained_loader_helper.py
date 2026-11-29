@@ -43,17 +43,9 @@ class ZImagePretrainedLoaderHelper:
                 "quantization"
             )
         selected_bits = quant_bits if use_quant else None
-        plan = getattr(self._owner, "_zimage_memory_plan", None)
-        if (
-            not isinstance(plan, ZImageMemoryPlan)
-            or plan.quantization_bits != selected_bits
-        ):
-            plan = self.build_memory_plan(
-                model_dir,
-                use_quantization=use_quant,
-                quantization_bits=selected_bits,
-            )
-            self._owner._zimage_memory_plan = plan
+        plan = self._get_or_build_memory_plan(
+            model_dir, use_quant, selected_bits
+        )
         self._check_live_capacity(
             "transformer",
             plan.gpu_weight_budget_gib + plan.gpu_activation_reserve_gib,
@@ -76,6 +68,46 @@ class ZImagePretrainedLoaderHelper:
             model_dir / "scheduler"
         )
         self._owner.logger.info("Assembling ZImagePipeline from components...")
+        self._assemble_loaded_pipeline(
+            pipeline_class,
+            transformer,
+            vae,
+            text_encoder,
+            tokenizer,
+            scheduler,
+            use_quant,
+            quant_bits,
+            model_dtype,
+        )
+
+    def _get_or_build_memory_plan(self, model_dir, use_quant, selected_bits):
+        """Return the cached memory plan or build one for this selection."""
+        plan = getattr(self._owner, "_zimage_memory_plan", None)
+        if (
+            not isinstance(plan, ZImageMemoryPlan)
+            or plan.quantization_bits != selected_bits
+        ):
+            plan = self.build_memory_plan(
+                model_dir,
+                use_quantization=use_quant,
+                quantization_bits=selected_bits,
+            )
+            self._owner._zimage_memory_plan = plan
+        return plan
+
+    def _assemble_loaded_pipeline(
+        self,
+        pipeline_class,
+        transformer,
+        vae,
+        text_encoder,
+        tokenizer,
+        scheduler,
+        use_quant,
+        quant_bits,
+        model_dtype,
+    ) -> None:
+        """Assemble loaded components into the runtime pipeline."""
         try:
             self._owner._pipe = self.assemble_pipeline(
                 pipeline_class,
@@ -161,6 +193,19 @@ class ZImagePretrainedLoaderHelper:
     ) -> tuple[Any, Any, Any, Any]:
         """Load pretrained transformer, text encoder, tokenizer, and VAE."""
         quant_info = self._precision_label(use_quant, quant_bits, model_dtype)
+        transformer = self._load_transformer_stage(
+            model_dir, transformer_cfg, model_dtype, plan, quant_info
+        )
+        text_encoder, tokenizer = self._load_encoder_stage(
+            model_dir, text_encoder_cfg, model_dtype, plan, quant_info
+        )
+        vae = self._load_vae_stage(model_dir, model_dtype, plan, use_quant)
+        return transformer, text_encoder, tokenizer, vae
+
+    def _load_transformer_stage(
+        self, model_dir, transformer_cfg, model_dtype, plan, quant_info
+    ):
+        """Load the transformer with its capacity check and failure error."""
         transformer_path = model_dir / "transformer"
         self._owner.logger.info(
             "Loading transformer from %s (%s)",
@@ -175,6 +220,12 @@ class ZImagePretrainedLoaderHelper:
         )
         if transformer is None:
             raise RuntimeError("Failed to load transformer")
+        return transformer
+
+    def _load_encoder_stage(
+        self, model_dir, text_encoder_cfg, model_dtype, plan, quant_info
+    ):
+        """Load the text encoder and tokenizer with capacity check."""
         self._check_live_capacity(
             "text encoder",
             plan.text_encoder_gpu_gib + plan.vae_gpu_gib
@@ -198,6 +249,10 @@ class ZImagePretrainedLoaderHelper:
         )
         if text_encoder is None:
             raise RuntimeError("Failed to load text encoder")
+        return text_encoder, tokenizer
+
+    def _load_vae_stage(self, model_dir, model_dtype, plan, use_quant):
+        """Load the VAE, verify it, and run the placement capacity check."""
         self._check_live_capacity(
             "VAE",
             plan.vae_gpu_gib + plan.gpu_activation_reserve_gib,
@@ -218,7 +273,7 @@ class ZImagePretrainedLoaderHelper:
             + plan.gpu_activation_reserve_gib,
             plan.cpu_workspace_gib,
         )
-        return transformer, text_encoder, tokenizer, vae
+        return vae
 
     def build_memory_plan(
         self,

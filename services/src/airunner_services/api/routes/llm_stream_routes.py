@@ -112,8 +112,51 @@ def _websocket_auth_error(websocket: WebSocket) -> bool:
     return websocket_auth_failed(websocket)
 
 
+async def _send_chat_error(
+    websocket: WebSocket, *, code: str, content: str | None = None
+) -> None:
+    """Send one terminal error frame with the established wire shape.
+
+    Payloads keep the exact key order the route has always emitted
+    (``type``/``code``/``content``/``done``); the ``invalid_request_id``
+    shape carries no ``content`` key, so it stays absent unless given.
+    """
+    payload: dict = {"type": "error", "code": code}
+    if content is not None:
+        payload["content"] = content
+    payload["done"] = True
+    await websocket.send_json(payload)
+
+
+async def _check_rate_limits(
+    websocket: WebSocket, *, principal: str, connection_principal: str
+) -> bool:
+    """Return True when the message must be rejected as rate-limited.
+
+    Checks the per-connection budget before the credential-keyed global
+    budget, sending the established ``rate_limited`` error frame for
+    whichever budget is exhausted. Both limiters are read as module
+    globals at call time so tests can replace them per-test (#2425).
+    """
+    if not _connection_rate_limiter.allow(connection_principal):
+        await _send_chat_error(
+            websocket,
+            code="rate_limited",
+            content="Rate limit exceeded",
+        )
+        return True
+    if not _rate_limiter.allow(principal):
+        await _send_chat_error(
+            websocket,
+            code="rate_limited",
+            content="Rate limit exceeded",
+        )
+        return True
+    return False
+
+
 @router.websocket("/stream")
-async def websocket_chat(websocket: WebSocket):
+async def websocket_chat(websocket: WebSocket) -> None:
     """Stream chat responses from the runtime-backed local LLM."""
     if _websocket_auth_error(websocket):
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
@@ -132,103 +175,14 @@ async def websocket_chat(websocket: WebSocket):
     pending_events: list[dict] = []
     try:
         client = resolve_llm_client(require_websocket_runtime_registry(websocket))
-        while True:
-            try:
-                data = await receive_json_or_pending(websocket, pending_events)
-            except ValueError:
-                # Malformed JSON (json.JSONDecodeError, a ValueError
-                # subclass): reject with the same deterministic
-                # invalid_request code as a structurally-wrong-but-valid
-                # -JSON payload, and keep the connection open, instead of
-                # falling through to the generic exception handler below
-                # (which would close the connection on every parse error).
-                await websocket.send_json(
-                    {
-                        "type": "error",
-                        "code": "invalid_request",
-                        "content": "Invalid request",
-                        "done": True,
-                    }
-                )
-                continue
-
-            if not _connection_rate_limiter.allow(connection_principal):
-                await websocket.send_json(
-                    {
-                        "type": "error",
-                        "code": "rate_limited",
-                        "content": "Rate limit exceeded",
-                        "done": True,
-                    }
-                )
-                continue
-            if not _rate_limiter.allow(principal):
-                await websocket.send_json(
-                    {
-                        "type": "error",
-                        "code": "rate_limited",
-                        "content": "Rate limit exceeded",
-                        "done": True,
-                    }
-                )
-                continue
-
-            if is_client_chat(data):
-                request_id = resolve_request_id(data.get("request_id"))
-                if request_id is None:
-                    await websocket.send_json({
-                        "type": "error", "code": "invalid_request_id",
-                        "done": True,
-                    })
-                    continue
-                await stream_client_chat(
-                    websocket,
-                    client,
-                    data,
-                    request_id=request_id,
-                    owner=websocket_owner(websocket, get_tenant_key()),
-                    pending_events=pending_events,
-                )
-                continue
-
-            try:
-                parsed = parse_stream_message(data)
-            except ValidationError:
-                await websocket.send_json(
-                    {
-                        "type": "error",
-                        "code": "invalid_request",
-                        "content": "Invalid request",
-                        "done": True,
-                    }
-                )
-                continue
-            except LLMStreamValidationError as exc:
-                await websocket.send_json(
-                    {
-                        "type": "error",
-                        "code": exc.code,
-                        "content": "Request rejected",
-                        "done": True,
-                    }
-                )
-                continue
-            request_id = resolve_request_id(parsed.request_id)
-            if request_id is None:
-                await websocket.send_json({
-                    "type": "error", "code": "invalid_request_id",
-                    "done": True,
-                })
-                continue
-            await stream_owned_request(
-                websocket,
-                client,
-                websocket_envelope(parsed.model_dump(), request_id),
-                request_id,
-                websocket_owner(websocket, get_tenant_key()),
-                websocket_chunk,
-                pending_events,
-            )
+        await _pump_stream_messages(
+            websocket,
+            client,
+            principal,
+            connection_principal,
+            pending_events,
+            get_tenant_key=get_tenant_key,
+        )
     except WebSocketDisconnect:
         logger.info("WebSocket connection closed")
     except HTTPException as exc:
@@ -248,3 +202,93 @@ async def websocket_chat(websocket: WebSocket):
         )
     finally:
         reset_tenant_key(conn_token)
+
+
+async def _pump_stream_messages(
+    websocket: WebSocket,
+    client,
+    principal: str,
+    connection_principal: str,
+    pending_events: list[dict],
+    get_tenant_key,
+) -> None:
+    """Run the receive/rate-limit/dispatch loop for one connection."""
+    while True:
+        try:
+            data = await receive_json_or_pending(websocket, pending_events)
+        except ValueError:
+            # Malformed JSON (json.JSONDecodeError, a ValueError
+            # subclass): reject with the same deterministic
+            # invalid_request code as a structurally-wrong-but-valid
+            # -JSON payload, and keep the connection open, instead of
+            # falling through to the generic exception handler below
+            # (which would close the connection on every parse error).
+            await _send_chat_error(
+                websocket,
+                code="invalid_request",
+                content="Invalid request",
+            )
+            continue
+
+        if await _check_rate_limits(
+            websocket,
+            principal=principal,
+            connection_principal=connection_principal,
+        ):
+            continue
+
+        await _dispatch_stream_message(
+            websocket, client, data, pending_events, get_tenant_key
+        )
+
+
+async def _dispatch_stream_message(
+    websocket: WebSocket,
+    client,
+    data,
+    pending_events: list[dict],
+    get_tenant_key,
+) -> None:
+    """Route one received message to client-chat or the owned-request path."""
+    if is_client_chat(data):
+        request_id = resolve_request_id(data.get("request_id"))
+        if request_id is None:
+            await _send_chat_error(websocket, code="invalid_request_id")
+            return
+        await stream_client_chat(
+            websocket,
+            client,
+            data,
+            request_id=request_id,
+            owner=websocket_owner(websocket, get_tenant_key()),
+            pending_events=pending_events,
+        )
+        return
+
+    try:
+        parsed = parse_stream_message(data)
+    except ValidationError:
+        await _send_chat_error(
+            websocket,
+            code="invalid_request",
+            content="Invalid request",
+        )
+        return
+    except LLMStreamValidationError as exc:
+        await _send_chat_error(
+            websocket, code=exc.code, content="Request rejected"
+        )
+        return
+    request_id = resolve_request_id(parsed.request_id)
+    if request_id is None:
+        await _send_chat_error(websocket, code="invalid_request_id")
+        return
+    await stream_owned_request(
+        websocket,
+        client,
+        websocket_envelope(parsed.model_dump(), request_id),
+        request_id,
+        websocket_owner(websocket, get_tenant_key()),
+        websocket_chunk,
+        pending_events,
+    )

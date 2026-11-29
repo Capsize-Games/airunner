@@ -36,7 +36,8 @@ try:
     from diffusers.models.attention_dispatch import dispatch_attention_fn
 except ImportError:
     # Fallback for older diffusers versions
-    def dispatch_attention_fn(query, key, value, attn_mask=None, dropout_p=0.0, is_causal=False, **kwargs):
+    def dispatch_attention_fn(query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, attn_mask: Optional[torch.Tensor] = None, dropout_p: float = 0.0, is_causal: bool = False, **kwargs) -> torch.Tensor:
+        """Dispatch scaled dot-product attention for older diffusers versions."""
         return F.scaled_dot_product_attention(
             query.transpose(1, 2),
             key.transpose(1, 2),
@@ -61,6 +62,8 @@ SEQ_MULTI_OF = 32
 
 
 class TimestepEmbedder(nn.Module):
+    """Embed diffusion timesteps with a small MLP."""
+
     def __init__(self, out_size, mid_size=None, frequency_embedding_size=256):
         super().__init__()
         if mid_size is None:
@@ -81,7 +84,8 @@ class TimestepEmbedder(nn.Module):
         self.frequency_embedding_size = frequency_embedding_size
 
     @staticmethod
-    def timestep_embedding(t, dim, max_period=10000):
+    def timestep_embedding(t: torch.Tensor, dim: int, max_period: int = 10000) -> torch.Tensor:
+        """Create sinusoidal timestep embeddings."""
         with torch.amp.autocast("cuda", enabled=False):
             half = dim // 2
             freqs = torch.exp(
@@ -93,7 +97,8 @@ class TimestepEmbedder(nn.Module):
                 embedding = torch.cat([embedding, torch.zeros_like(embedding[:, :1])], dim=-1)
             return embedding
 
-    def forward(self, t):
+    def forward(self, t: torch.Tensor) -> torch.Tensor:
+        """Embed one timestep batch."""
         t_freq = self.timestep_embedding(t, self.frequency_embedding_size)
         weight_dtype = self.mlp[0].weight.dtype
         if weight_dtype.is_floating_point:
@@ -141,6 +146,7 @@ class ZSingleStreamAttnProcessor:
 
         # Apply RoPE
         def apply_rotary_emb(x_in: torch.Tensor, freqs_cis: torch.Tensor) -> torch.Tensor:
+            """Apply rotary positional embeddings to attention tensors."""
             with torch.amp.autocast("cuda", enabled=False):
                 x = torch.view_as_complex(x_in.float().reshape(*x_in.shape[:-1], -1, 2))
                 freqs_cis = freqs_cis.unsqueeze(2)
@@ -184,6 +190,8 @@ class ZSingleStreamAttnProcessor:
 
 
 class FeedForward(nn.Module):
+    """SwiGLU feed-forward layer used by transformer blocks."""
+
     def __init__(self, dim: int, hidden_dim: int):
         super().__init__()
         self.w1 = nn.Linear(dim, hidden_dim, bias=False)
@@ -193,12 +201,15 @@ class FeedForward(nn.Module):
     def _forward_silu_gating(self, x1, x3):
         return F.silu(x1) * x3
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Apply the SwiGLU feed-forward transformation."""
         return self.w2(self._forward_silu_gating(self.w1(x), self.w3(x)))
 
 
 @maybe_allow_in_graph
 class ZImageTransformerBlock(nn.Module):
+    """Single Z-Image transformer block with attention and feed-forward."""
+
     def __init__(
         self,
         layer_id: int,
@@ -247,7 +258,8 @@ class ZImageTransformerBlock(nn.Module):
         attn_mask: torch.Tensor,
         freqs_cis: torch.Tensor,
         adaln_input: Optional[torch.Tensor] = None,
-    ):
+    ) -> torch.Tensor:
+        """Run one transformer block with optional AdaLN modulation."""
         if self.modulation:
             assert adaln_input is not None
             scale_msa, gate_msa, scale_mlp, gate_mlp = self.adaLN_modulation(adaln_input).unsqueeze(1).chunk(4, dim=2)
@@ -288,6 +300,8 @@ class ZImageTransformerBlock(nn.Module):
 
 
 class FinalLayer(nn.Module):
+    """Final AdaLN-modulated normalization and projection layer."""
+
     def __init__(self, hidden_size, out_channels):
         super().__init__()
         self.norm_final = nn.LayerNorm(hidden_size, elementwise_affine=False, eps=1e-6)
@@ -297,7 +311,8 @@ class FinalLayer(nn.Module):
             nn.Linear(min(hidden_size, ADALN_EMBED_DIM), hidden_size, bias=True),
         )
 
-    def forward(self, x, c):
+    def forward(self, x: torch.Tensor, c: torch.Tensor) -> torch.Tensor:
+        """Apply final modulation and project to the output channels."""
         scale = 1.0 + self.adaLN_modulation(c)
         x = self.norm_final(x) * scale.unsqueeze(1)
         x = self.linear(x)
@@ -305,6 +320,8 @@ class FinalLayer(nn.Module):
 
 
 class RopeEmbedder:
+    """Precompute and apply rotary positional embeddings by axis."""
+
     def __init__(
         self,
         theta: float = 256.0,
@@ -318,7 +335,8 @@ class RopeEmbedder:
         self.freqs_cis = None
 
     @staticmethod
-    def precompute_freqs_cis(dim: List[int], end: List[int], theta: float = 256.0):
+    def precompute_freqs_cis(dim: List[int], end: List[int], theta: float = 256.0) -> List[torch.Tensor]:
+        """Precompute complex rotary frequencies for each axis."""
         with torch.device("cpu"):
             freqs_cis = []
             for i, (d, e) in enumerate(zip(dim, end)):
@@ -351,6 +369,7 @@ class RopeEmbedder:
 
 
 class ZImageTransformer2DModel(ModelMixin, ConfigMixin, PeftAdapterMixin, FromOriginalModelMixin):
+    """Z-Image 2D diffusion transformer model."""
     _supports_gradient_checkpointing = True
     _no_split_modules = ["ZImageTransformerBlock"]
     _repeated_blocks = ["ZImageTransformerBlock"]
@@ -389,6 +408,33 @@ class ZImageTransformer2DModel(ModelMixin, ConfigMixin, PeftAdapterMixin, FromOr
 
         assert len(all_patch_size) == len(all_f_patch_size)
 
+        self._build_embedders(
+            all_patch_size, all_f_patch_size, in_channels, dim
+        )
+        self._build_refiners(
+            dim, n_heads, n_kv_heads, norm_eps, qk_norm,
+            n_refiner_layers, axes_dims, axes_lens, rope_theta,
+        )
+        self.t_embedder = TimestepEmbedder(min(dim, ADALN_EMBED_DIM), mid_size=1024)
+        self.cap_embedder = nn.Sequential(
+            RMSNorm(cap_feat_dim, eps=norm_eps),
+            nn.Linear(cap_feat_dim, dim, bias=True),
+        )
+
+        self.x_pad_token = nn.Parameter(torch.empty((1, dim)))
+        self.cap_pad_token = nn.Parameter(torch.empty((1, dim)))
+
+        self.layers = nn.ModuleList(
+            [
+                ZImageTransformerBlock(layer_id, dim, n_heads, n_kv_heads, norm_eps, qk_norm)
+                for layer_id in range(n_layers)
+            ]
+        )
+
+    def _build_embedders(
+        self, all_patch_size, all_f_patch_size, in_channels, dim
+    ) -> None:
+        """Build the per-patch x-embedders and final layers."""
         all_x_embedder = {}
         all_final_layer = {}
         for patch_idx, (patch_size, f_patch_size) in enumerate(zip(all_patch_size, all_f_patch_size)):
@@ -400,6 +446,19 @@ class ZImageTransformer2DModel(ModelMixin, ConfigMixin, PeftAdapterMixin, FromOr
 
         self.all_x_embedder = nn.ModuleDict(all_x_embedder)
         self.all_final_layer = nn.ModuleDict(all_final_layer)
+
+    def _build_refiners(
+        self, dim, n_heads, n_kv_heads, norm_eps, qk_norm,
+        n_refiner_layers, axes_dims, axes_lens, rope_theta,
+    ) -> None:
+        """Build the noise/context refiners and rope embedder."""
+        head_dim = dim // n_heads
+        assert head_dim == sum(axes_dims)
+        self.axes_dims = axes_dims
+        self.axes_lens = axes_lens
+
+        self.rope_embedder = RopeEmbedder(theta=rope_theta, axes_dims=axes_dims, axes_lens=axes_lens)
+
         self.noise_refiner = nn.ModuleList(
             [
                 ZImageTransformerBlock(
@@ -428,29 +487,9 @@ class ZImageTransformer2DModel(ModelMixin, ConfigMixin, PeftAdapterMixin, FromOr
                 for layer_id in range(n_refiner_layers)
             ]
         )
-        self.t_embedder = TimestepEmbedder(min(dim, ADALN_EMBED_DIM), mid_size=1024)
-        self.cap_embedder = nn.Sequential(
-            RMSNorm(cap_feat_dim, eps=norm_eps),
-            nn.Linear(cap_feat_dim, dim, bias=True),
-        )
 
-        self.x_pad_token = nn.Parameter(torch.empty((1, dim)))
-        self.cap_pad_token = nn.Parameter(torch.empty((1, dim)))
-
-        self.layers = nn.ModuleList(
-            [
-                ZImageTransformerBlock(layer_id, dim, n_heads, n_kv_heads, norm_eps, qk_norm)
-                for layer_id in range(n_layers)
-            ]
-        )
-        head_dim = dim // n_heads
-        assert head_dim == sum(axes_dims)
-        self.axes_dims = axes_dims
-        self.axes_lens = axes_lens
-
-        self.rope_embedder = RopeEmbedder(theta=rope_theta, axes_dims=axes_dims, axes_lens=axes_lens)
-
-    def unpatchify(self, x: List[torch.Tensor], size: List[Tuple], patch_size, f_patch_size) -> List[torch.Tensor]:
+    def unpatchify(self, x: List[torch.Tensor], size: List[Tuple], patch_size: int, f_patch_size: int) -> List[torch.Tensor]:
+        """Reconstruct original image tensors from patched tokens."""
         pH = pW = patch_size
         pF = f_patch_size
         bsz = len(x)
@@ -468,7 +507,8 @@ class ZImageTransformer2DModel(ModelMixin, ConfigMixin, PeftAdapterMixin, FromOr
         return x
 
     @staticmethod
-    def create_coordinate_grid(size, start=None, device=None):
+    def create_coordinate_grid(size: Tuple[int, ...], start: Optional[Tuple[int, ...]] = None, device: Optional[torch.device] = None) -> torch.Tensor:
+        """Create a coordinate grid for one tensor shape."""
         if start is None:
             start = (0 for _ in size)
 
@@ -482,7 +522,8 @@ class ZImageTransformer2DModel(ModelMixin, ConfigMixin, PeftAdapterMixin, FromOr
         all_cap_feats: List[torch.Tensor],
         patch_size: int,
         f_patch_size: int,
-    ):
+    ) -> Tuple[List[torch.Tensor], List[torch.Tensor], List[Tuple], List[torch.Tensor], List[torch.Tensor], List[torch.Tensor], List[torch.Tensor]]:
+        """Patchify images and captions with padding and position ids."""
         pH = pW = patch_size
         pF = f_patch_size
 
@@ -498,72 +539,22 @@ class ZImageTransformer2DModel(ModelMixin, ConfigMixin, PeftAdapterMixin, FromOr
 
         for i, (image, cap_feat) in enumerate(zip(all_image, all_cap_feats)):
             ### Process Caption
-            cap_ori_len = len(cap_feat)
-            cap_padding_len = (-cap_ori_len) % SEQ_MULTI_OF
-            # padded position ids
-            cap_padded_pos_ids = self.create_coordinate_grid(
-                size=(cap_ori_len + cap_padding_len, 1, 1),
-                start=(1, 0, 0),
-                device=device,
-            ).flatten(0, 2)
-            all_cap_pos_ids.append(cap_padded_pos_ids)
-            # pad mask
-            all_cap_pad_mask.append(
-                torch.cat(
-                    [
-                        torch.zeros((cap_ori_len,), dtype=torch.bool, device=device),
-                        torch.ones((cap_padding_len,), dtype=torch.bool, device=device),
-                    ],
-                    dim=0,
-                )
+            cap_pos_ids, cap_pad_mask, cap_padded_feat, cap_ori_len, cap_padding_len = (
+                self._patchify_caption(cap_feat, device)
             )
-            # padded feature
-            cap_padded_feat = torch.cat(
-                [cap_feat, cap_feat[-1:].repeat(cap_padding_len, 1)],
-                dim=0,
-            )
+            all_cap_pos_ids.append(cap_pos_ids)
+            all_cap_pad_mask.append(cap_pad_mask)
             all_cap_feats_out.append(cap_padded_feat)
 
             ### Process Image
-            C, F, H, W = image.size()
-            all_image_size.append((F, H, W))
-            F_tokens, H_tokens, W_tokens = F // pF, H // pH, W // pW
-
-            image = image.view(C, F_tokens, pF, H_tokens, pH, W_tokens, pW)
-            # "c f pf h ph w pw -> (f h w) (pf ph pw c)"
-            image = image.permute(1, 3, 5, 2, 4, 6, 0).reshape(F_tokens * H_tokens * W_tokens, pF * pH * pW * C)
-
-            image_ori_len = len(image)
-            image_padding_len = (-image_ori_len) % SEQ_MULTI_OF
-
-            image_ori_pos_ids = self.create_coordinate_grid(
-                size=(F_tokens, H_tokens, W_tokens),
-                start=(cap_ori_len + cap_padding_len + 1, 0, 0),
-                device=device,
-            ).flatten(0, 2)
-            image_padding_pos_ids = (
-                self.create_coordinate_grid(
-                    size=(1, 1, 1),
-                    start=(0, 0, 0),
-                    device=device,
-                )
-                .flatten(0, 2)
-                .repeat(image_padding_len, 1)
-            )
-            image_padded_pos_ids = torch.cat([image_ori_pos_ids, image_padding_pos_ids], dim=0)
-            all_image_pos_ids.append(image_padded_pos_ids)
-            # pad mask
-            all_image_pad_mask.append(
-                torch.cat(
-                    [
-                        torch.zeros((image_ori_len,), dtype=torch.bool, device=device),
-                        torch.ones((image_padding_len,), dtype=torch.bool, device=device),
-                    ],
-                    dim=0,
+            image_size, image_pos_ids, image_pad_mask, image_padded_feat = (
+                self._patchify_image(
+                    image, cap_ori_len, cap_padding_len, device, pF, pH, pW
                 )
             )
-            # padded feature
-            image_padded_feat = torch.cat([image, image[-1:].repeat(image_padding_len, 1)], dim=0)
+            all_image_size.append(image_size)
+            all_image_pos_ids.append(image_pos_ids)
+            all_image_pad_mask.append(image_pad_mask)
             all_image_out.append(image_padded_feat)
 
         return (
@@ -576,19 +567,92 @@ class ZImageTransformer2DModel(ModelMixin, ConfigMixin, PeftAdapterMixin, FromOr
             all_cap_pad_mask,
         )
 
+    def _patchify_caption(self, cap_feat, device):
+        """Pad one caption feature and build its position ids and mask."""
+        cap_ori_len = len(cap_feat)
+        cap_padding_len = (-cap_ori_len) % SEQ_MULTI_OF
+        # padded position ids
+        cap_padded_pos_ids = self.create_coordinate_grid(
+            size=(cap_ori_len + cap_padding_len, 1, 1),
+            start=(1, 0, 0),
+            device=device,
+        ).flatten(0, 2)
+        # pad mask
+        cap_pad_mask = torch.cat(
+            [
+                torch.zeros((cap_ori_len,), dtype=torch.bool, device=device),
+                torch.ones((cap_padding_len,), dtype=torch.bool, device=device),
+            ],
+            dim=0,
+        )
+        # padded feature
+        cap_padded_feat = torch.cat(
+            [cap_feat, cap_feat[-1:].repeat(cap_padding_len, 1)],
+            dim=0,
+        )
+        return (
+            cap_padded_pos_ids,
+            cap_pad_mask,
+            cap_padded_feat,
+            cap_ori_len,
+            cap_padding_len,
+        )
+
+    def _patchify_image(
+        self, image, cap_ori_len, cap_padding_len, device, pF, pH, pW
+    ):
+        """Patchify one image with padding, position ids, and mask."""
+        C, F, H, W = image.size()
+        image_size = (F, H, W)
+        F_tokens, H_tokens, W_tokens = F // pF, H // pH, W // pW
+
+        image = image.view(C, F_tokens, pF, H_tokens, pH, W_tokens, pW)
+        # "c f pf h ph w pw -> (f h w) (pf ph pw c)"
+        image = image.permute(1, 3, 5, 2, 4, 6, 0).reshape(F_tokens * H_tokens * W_tokens, pF * pH * pW * C)
+
+        image_ori_len = len(image)
+        image_padding_len = (-image_ori_len) % SEQ_MULTI_OF
+
+        image_ori_pos_ids = self.create_coordinate_grid(
+            size=(F_tokens, H_tokens, W_tokens),
+            start=(cap_ori_len + cap_padding_len + 1, 0, 0),
+            device=device,
+        ).flatten(0, 2)
+        image_padding_pos_ids = (
+            self.create_coordinate_grid(
+                size=(1, 1, 1),
+                start=(0, 0, 0),
+                device=device,
+            )
+            .flatten(0, 2)
+            .repeat(image_padding_len, 1)
+        )
+        image_padded_pos_ids = torch.cat([image_ori_pos_ids, image_padding_pos_ids], dim=0)
+        # pad mask
+        pad_mask = torch.cat(
+            [
+                torch.zeros((image_ori_len,), dtype=torch.bool, device=device),
+                torch.ones((image_padding_len,), dtype=torch.bool, device=device),
+            ],
+            dim=0,
+        )
+        # padded feature
+        padded_feat = torch.cat([image, image[-1:].repeat(image_padding_len, 1)], dim=0)
+        return image_size, image_padded_pos_ids, pad_mask, padded_feat
+
     def forward(
         self,
         x: List[torch.Tensor],
-        t,
+        t: torch.Tensor,
         cap_feats: List[torch.Tensor],
-        patch_size=2,
-        f_patch_size=1,
-    ):
+        patch_size: int = 2,
+        f_patch_size: int = 1,
+    ) -> Tuple[List[torch.Tensor], dict]:
+        """Run the transformer forward pass for one image batch."""
         assert patch_size in self.all_patch_size
         assert f_patch_size in self.all_f_patch_size
 
         bsz = len(x)
-        device = x[0].device
         t = t * self.t_scale
         t = self.t_embedder(t)
 
@@ -603,9 +667,47 @@ class ZImageTransformer2DModel(ModelMixin, ConfigMixin, PeftAdapterMixin, FromOr
         ) = self.patchify_and_embed(x, cap_feats, patch_size, f_patch_size)
 
         # x embed & refine
+        x, x_freqs_cis, adaln_input = self._embed_and_refine_noise(
+            x, x_pos_ids, x_inner_pad_mask, t, patch_size, f_patch_size
+        )
+        x_item_seqlens = [len(_) for _ in x]
+        x, x_freqs_cis, x_attn_mask = self._pad_noise_sequences(
+            x, x_freqs_cis, x_item_seqlens, bsz, x[0].device
+        )
+        x = self._run_noise_layers(x, x_attn_mask, x_freqs_cis, adaln_input)
+
+        # cap embed & refine
+        cap_feats, cap_freqs_cis, cap_attn_mask = self._embed_and_refine_context(
+            cap_feats, cap_pos_ids, cap_inner_pad_mask, bsz, x[0].device
+        )
+        cap_item_seqlens = [len(_) for _ in cap_feats]
+        unified, unified_freqs_cis, unified_attn_mask = self._unify_sequences(
+            x, x_freqs_cis, x_item_seqlens,
+            cap_feats, cap_freqs_cis, cap_item_seqlens,
+            bsz, x[0].device,
+        )
+
+        if torch.is_grad_enabled() and self.gradient_checkpointing:
+            for layer in self.layers:
+                unified = self._gradient_checkpointing_func(
+                    layer, unified, unified_attn_mask, unified_freqs_cis, adaln_input
+                )
+        else:
+            for layer in self.layers:
+                unified = layer(unified, unified_attn_mask, unified_freqs_cis, adaln_input)
+
+        unified = self.all_final_layer[f"{patch_size}-{f_patch_size}"](unified, adaln_input)
+        unified = list(unified.unbind(dim=0))
+        x = self.unpatchify(unified, x_size, patch_size, f_patch_size)
+
+        return x, {}
+
+    def _embed_and_refine_noise(
+        self, x, x_pos_ids, x_inner_pad_mask, t, patch_size, f_patch_size
+    ):
+        """Embed x items and return them split with their rope freqs."""
         x_item_seqlens = [len(_) for _ in x]
         assert all(_ % SEQ_MULTI_OF == 0 for _ in x_item_seqlens)
-        x_max_item_seqlen = max(x_item_seqlens)
 
         x = torch.cat(x, dim=0)
         x = self.all_x_embedder[f"{patch_size}-{f_patch_size}"](x)
@@ -615,21 +717,32 @@ class ZImageTransformer2DModel(ModelMixin, ConfigMixin, PeftAdapterMixin, FromOr
         x[torch.cat(x_inner_pad_mask)] = self.x_pad_token
         x = list(x.split(x_item_seqlens, dim=0))
         x_freqs_cis = list(self.rope_embedder(torch.cat(x_pos_ids, dim=0)).split(x_item_seqlens, dim=0))
+        return x, x_freqs_cis, adaln_input
 
+    def _pad_noise_sequences(self, x, x_freqs_cis, x_item_seqlens, bsz, device):
+        """Pad x sequences and build their attention mask."""
+        x_max_item_seqlen = max(x_item_seqlens)
         x = pad_sequence(x, batch_first=True, padding_value=0.0)
         x_freqs_cis = pad_sequence(x_freqs_cis, batch_first=True, padding_value=0.0)
         x_attn_mask = torch.zeros((bsz, x_max_item_seqlen), dtype=torch.bool, device=device)
         for i, seq_len in enumerate(x_item_seqlens):
             x_attn_mask[i, :seq_len] = 1
+        return x, x_freqs_cis, x_attn_mask
 
+    def _run_noise_layers(self, x, x_attn_mask, x_freqs_cis, adaln_input):
+        """Run the noise-refiner transformer blocks."""
         if torch.is_grad_enabled() and self.gradient_checkpointing:
             for layer in self.noise_refiner:
                 x = self._gradient_checkpointing_func(layer, x, x_attn_mask, x_freqs_cis, adaln_input)
         else:
             for layer in self.noise_refiner:
                 x = layer(x, x_attn_mask, x_freqs_cis, adaln_input)
+        return x
 
-        # cap embed & refine
+    def _embed_and_refine_context(
+        self, cap_feats, cap_pos_ids, cap_inner_pad_mask, bsz, device
+    ):
+        """Embed cap items, pad them, and build their attention mask."""
         cap_item_seqlens = [len(_) for _ in cap_feats]
         assert all(_ % SEQ_MULTI_OF == 0 for _ in cap_item_seqlens)
         cap_max_item_seqlen = max(cap_item_seqlens)
@@ -652,8 +765,13 @@ class ZImageTransformer2DModel(ModelMixin, ConfigMixin, PeftAdapterMixin, FromOr
         else:
             for layer in self.context_refiner:
                 cap_feats = layer(cap_feats, cap_attn_mask, cap_freqs_cis)
+        return cap_feats, cap_freqs_cis, cap_attn_mask
 
-        # unified
+    def _unify_sequences(
+        self, x, x_freqs_cis, x_item_seqlens, cap_feats, cap_freqs_cis,
+        cap_item_seqlens, bsz, device,
+    ):
+        """Concatenate x and cap sequences and build the shared mask."""
         unified = []
         unified_freqs_cis = []
         for i in range(bsz):
@@ -670,18 +788,4 @@ class ZImageTransformer2DModel(ModelMixin, ConfigMixin, PeftAdapterMixin, FromOr
         unified_attn_mask = torch.zeros((bsz, unified_max_item_seqlen), dtype=torch.bool, device=device)
         for i, seq_len in enumerate(unified_item_seqlens):
             unified_attn_mask[i, :seq_len] = 1
-
-        if torch.is_grad_enabled() and self.gradient_checkpointing:
-            for layer in self.layers:
-                unified = self._gradient_checkpointing_func(
-                    layer, unified, unified_attn_mask, unified_freqs_cis, adaln_input
-                )
-        else:
-            for layer in self.layers:
-                unified = layer(unified, unified_attn_mask, unified_freqs_cis, adaln_input)
-
-        unified = self.all_final_layer[f"{patch_size}-{f_patch_size}"](unified, adaln_input)
-        unified = list(unified.unbind(dim=0))
-        x = self.unpatchify(unified, x_size, patch_size, f_patch_size)
-
-        return x, {}
+        return unified, unified_freqs_cis, unified_attn_mask

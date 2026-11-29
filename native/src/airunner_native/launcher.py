@@ -141,7 +141,7 @@ def _parse_launcher_args(
     requested = os.environ.get("AIRUNNER_HEADLESS", "0")
     headless_requested = requested.strip().lower() in _HEADLESS_VALUES
     sanitized_args: list[str] = []
-    for arg in argv or sys.argv[1:]:
+    for arg in (sys.argv[1:] if argv is None else argv):
         if arg == "--headless":
             headless_requested = True
             continue

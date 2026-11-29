@@ -168,44 +168,19 @@ def generate_image(
     """Generate an image based on prompts and current model settings."""
     # Get current generator capabilities
     caps, generator_name = _get_current_generator_capabilities(api)
-    
-    # Normalize dimensions to multiples of the step size
-    step = caps.dimension_step
-    width = (width // step) * step
-    height = (height // step) * step
-
-    # Clamp to valid range for this generator
-    width = max(caps.min_width, min(caps.max_width, width))
-    height = max(caps.min_height, min(caps.max_height, height))
-    
-    # Handle second_prompt based on model capabilities
-    effective_second_prompt = ""
-    if caps.supports_second_prompt and second_prompt:
-        effective_second_prompt = second_prompt
-    elif not caps.supports_second_prompt and second_prompt:
-        # Model doesn't support second prompt - merge into main prompt
-        logger.info(f"Model '{generator_name}' doesn't support second_prompt, merging into main prompt")
-        prompt = f"{prompt}. {second_prompt}"
+    width, height, prompt, effective_second_prompt = (
+        _adjust_generation_params(
+            caps, generator_name, prompt, second_prompt, width, height
+        )
+    )
 
     # Content-safety input gate: fail closed before the (potentially
     # expensive) prompt-enhancement call and before dispatching to the
     # daemon generation path. This is a defense-in-depth pre-check; the
     # authoritative gate is the in-pipeline choke point.
-    gate_result = evaluate_prompt_fields(
-        {
-            "prompt": prompt,
-            "second_prompt": effective_second_prompt,
-        }
-    )
-    if not gate_result.allowed:
-        logger.warning(
-            "Image generation tool request rejected by content safety "
-            "policy (reason=%s)",
-            gate_result.reason,
-        )
-        return json.dumps(
-            {"status": "rejected", "message": GENERIC_REJECTION_MESSAGE}
-        )
+    rejection = _content_safety_rejection(prompt, effective_second_prompt)
+    if rejection is not None:
+        return rejection
 
     # Enhance prompts using specialized model
     logger.info(f"Generating image with {generator_name} ({width}x{height})")
@@ -213,7 +188,29 @@ def generate_image(
         prompt, effective_second_prompt
     )
 
-    # Trigger image generation - no preset parameter needed
+    return _dispatch_image_generation(
+        api,
+        generator_name,
+        enhanced_prompt,
+        enhanced_second,
+        caps,
+        prompt,
+        width,
+        height,
+    )
+
+
+def _dispatch_image_generation(
+    api,
+    generator_name,
+    enhanced_prompt,
+    enhanced_second,
+    caps,
+    prompt,
+    width,
+    height,
+) -> str:
+    """Dispatch generation and build the tool result payload."""
     api.art.llm_image_generated(
         prompt=enhanced_prompt,
         second_prompt=enhanced_second,
@@ -238,6 +235,54 @@ def generate_image(
         }
     )
 
+def _adjust_generation_params(
+    caps, generator_name, prompt, second_prompt, width, height
+):
+    """Normalize dimensions and resolve the second-prompt behavior.
+
+    Returns:
+        The adjusted (width, height, prompt, effective second prompt).
+    """
+    # Normalize dimensions to multiples of the step size
+    step = caps.dimension_step
+    width = (width // step) * step
+    height = (height // step) * step
+
+    # Clamp to valid range for this generator
+    width = max(caps.min_width, min(caps.max_width, width))
+    height = max(caps.min_height, min(caps.max_height, height))
+
+    # Handle second_prompt based on model capabilities
+    effective_second_prompt = ""
+    if caps.supports_second_prompt and second_prompt:
+        effective_second_prompt = second_prompt
+    elif not caps.supports_second_prompt and second_prompt:
+        # Model doesn't support second prompt - merge into main prompt
+        logger.info(f"Model '{generator_name}' doesn't support second_prompt, merging into main prompt")
+        prompt = f"{prompt}. {second_prompt}"
+    return width, height, prompt, effective_second_prompt
+
+
+def _content_safety_rejection(prompt, effective_second_prompt):
+    """Evaluate the pre-check gate, returning the JSON rejection if denied."""
+    gate_result = evaluate_prompt_fields(
+        {
+            "prompt": prompt,
+            "second_prompt": effective_second_prompt,
+        }
+    )
+    if gate_result.allowed:
+        return None
+    logger.warning(
+        "Image generation tool request rejected by content safety "
+        "policy (reason=%s)",
+        gate_result.reason,
+    )
+    return json.dumps(
+        {"status": "rejected", "message": GENERIC_REJECTION_MESSAGE}
+    )
+
+    # Trigger image generation - no preset parameter needed
 
 @tool(
     name="set_image_dimensions",

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import torch
 
@@ -38,11 +38,11 @@ from airunner_services.llm.managers.request_preparation import extract_request_i
 
 
 def run_generation_stream(
-    owner,
+    owner: Any,
     prompt: str,
     llm_request: Optional[Any],
-    complete_response,
-    sequence_counter,
+    complete_response: List[str],
+    sequence_counter: List[int],
     rag_document_scope: Optional[tuple[str, ...]] = None,
 ) -> Dict[str, Any]:
     """Run the generation stream and return the captured workflow result."""
@@ -248,7 +248,7 @@ def _stream_messages(owner, prompt: str, generation_kwargs: dict, images, rag_do
 
 
 def do_generate(
-    owner,
+    owner: Any,
     prompt: str,
     action: LLMActionType,
     system_prompt: Optional[str] = None,
@@ -280,12 +280,37 @@ def do_generate(
         skip_tool_setup,
         llm_request,
     )
-    complete_response = [""]
-    sequence_counter = [0]
-    owner._interrupted = False
     workflow_error = ensure_workflow_manager_ready(owner)
     if workflow_error:
         return workflow_error
+    result, complete_response, sequence_counter = _run_stream_once(
+        owner, prompt, llm_request, rag_document_scope
+    )
+    executed_tools = _publish_generation_completion(
+        owner,
+        prompt,
+        llm_request,
+        result,
+        complete_response,
+        sequence_counter,
+    )
+    if not getattr(llm_request, "raw_mode", False):
+        # Ollama/OpenAI-compat callers get exactly what they asked for
+        # and nothing else — no hidden side-effect LLM call they never
+        # requested. (This extra call also reuses the just-generated
+        # llama.cpp context without a reset, so the model tends to
+        # continue its previous turn's reasoning instead of producing
+        # an actual title — corrupting what should be a small,
+        # unrelated completion.)
+        maybe_generate_conversation_title(owner)
+    return {"response": complete_response[0], "tools": executed_tools}
+
+
+def _run_stream_once(owner, prompt, llm_request, rag_document_scope):
+    """Run one generation stream; return result and mutable accumulators."""
+    complete_response = [""]
+    sequence_counter = [0]
+    owner._interrupted = False
     result = run_generation_stream(
         owner,
         prompt,
@@ -294,6 +319,18 @@ def do_generate(
         sequence_counter,
         rag_document_scope,
     )
+    return result, complete_response, sequence_counter
+
+
+def _publish_generation_completion(
+    owner,
+    prompt,
+    llm_request,
+    result,
+    complete_response,
+    sequence_counter,
+):
+    """Finalize visibility, usage, and end-of-message for one request."""
     prompt_tokens, completion_tokens, total_tokens = extract_usage_tokens(result)
     executed_tools = executed_tools_from_workflow(owner._workflow_manager)
     _finalize_visible_response(
@@ -325,16 +362,7 @@ def do_generate(
         final_visible_message,
         client_tool_calls,
     )
-    if not getattr(llm_request, "raw_mode", False):
-        # Ollama/OpenAI-compat callers get exactly what they asked for
-        # and nothing else — no hidden side-effect LLM call they never
-        # requested. (This extra call also reuses the just-generated
-        # llama.cpp context without a reset, so the model tends to
-        # continue its previous turn's reasoning instead of producing
-        # an actual title — corrupting what should be a small,
-        # unrelated completion.)
-        maybe_generate_conversation_title(owner)
-    return {"response": complete_response[0], "tools": executed_tools}
+    return executed_tools
 
 
 def _final_visible_message(

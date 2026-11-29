@@ -152,22 +152,7 @@ class EspeakCliRenderer:
         self, argv: list[str], input_bytes: bytes, output_limit: int
     ) -> bytes:
         """Run one fixed-executable process, killing it on deadline or output cap."""
-        try:
-            with tempfile.TemporaryFile(mode="w+b") as stdin_file:
-                stdin_file.write(input_bytes)
-                stdin_file.seek(0)
-                process = self._popen(
-                    argv,
-                    stdin=stdin_file,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    shell=False,
-                    close_fds=True,
-                    cwd="/",
-                    env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
-                )
-        except OSError as exc:
-            raise EspeakRenderError("tts_backend_unavailable") from exc
+        process = self._spawn_render_process(argv, input_bytes)
 
         chunks: list[bytes] = []
         total_bytes = 0
@@ -175,6 +160,7 @@ class EspeakCliRenderer:
         read_error: list[BaseException] = []
 
         def collect_stdout() -> None:
+            """Read bounded stdout while recording overflow or errors."""
             nonlocal total_bytes
             try:
                 remaining = output_limit + 1
@@ -194,25 +180,9 @@ class EspeakCliRenderer:
         reader = threading.Thread(target=collect_stdout, daemon=True)
         reader.start()
         try:
-            try:
-                process.wait(timeout=PROCESS_TIMEOUT_SECONDS)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-                reader.join(timeout=1.0)
-                raise EspeakRenderError("tts_timeout")
-            reader.join(timeout=1.0)
-            if reader.is_alive():
-                process.kill()
-                process.wait()
-                raise EspeakRenderError("tts_render_failed")
-            if overflow.is_set():
-                raise EspeakRenderError("tts_render_failed")
-            if read_error:
-                raise EspeakRenderError("tts_render_failed") from read_error[0]
-            if process.returncode != 0:
-                raise EspeakRenderError("tts_render_failed")
-            return b"".join(chunks)
+            return self._await_render_process(
+                process, reader, chunks, overflow, read_error
+            )
         finally:
             if process.poll() is None:
                 process.kill()
@@ -223,6 +193,48 @@ class EspeakCliRenderer:
             if process.stdout:
                 process.stdout.close()
 
+    def _spawn_render_process(self, argv: list[str], input_bytes: bytes):
+        """Spawn the render process with stdin/tempfile and a clean env."""
+        try:
+            with tempfile.TemporaryFile(mode="w+b") as stdin_file:
+                stdin_file.write(input_bytes)
+                stdin_file.seek(0)
+                return self._popen(
+                    argv,
+                    stdin=stdin_file,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    shell=False,
+                    close_fds=True,
+                    cwd="/",
+                    env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+                )
+        except OSError as exc:
+            raise EspeakRenderError("tts_backend_unavailable") from exc
+
+    @staticmethod
+    def _await_render_process(process, reader, chunks, overflow, read_error):
+        """Wait for process and reader, enforcing deadline and output checks."""
+        try:
+            process.wait(timeout=PROCESS_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            reader.join(timeout=1.0)
+            raise EspeakRenderError("tts_timeout")
+        reader.join(timeout=1.0)
+        if reader.is_alive():
+            process.kill()
+            process.wait()
+            raise EspeakRenderError("tts_render_failed")
+        if overflow.is_set():
+            raise EspeakRenderError("tts_render_failed")
+        if read_error:
+            raise EspeakRenderError("tts_render_failed") from read_error[0]
+        if process.returncode != 0:
+            raise EspeakRenderError("tts_render_failed")
+        return b"".join(chunks)
+
     @staticmethod
     def _normalize_wav(output: bytes) -> bytes:
         """Validate bounded PCM WAV data and fix streaming-size placeholders."""
@@ -230,6 +242,39 @@ class EspeakCliRenderer:
             raise EspeakRenderError("tts_render_failed")
         normalized = bytearray(output)
         struct.pack_into("<I", normalized, 4, len(normalized) - 8)
+        format_params, data_size = EspeakCliRenderer._scan_wav_chunks(
+            normalized
+        )
+        if format_params is None or data_size is None or data_size <= 0:
+            raise EspeakRenderError("tts_render_failed")
+        channels, sample_rate, sample_width = (
+            EspeakCliRenderer._validate_wav_format(
+                format_params, data_size
+            )
+        )
+        try:
+            with wave.open(io.BytesIO(normalized), "rb") as wav_file:
+                if (
+                    wav_file.getcomptype() != "NONE"
+                    or wav_file.getnchannels() != channels
+                    or wav_file.getsampwidth() != sample_width
+                    or wav_file.getframerate() != sample_rate
+                ):
+                    raise EspeakRenderError("tts_render_failed")
+                frames = wav_file.readframes(wav_file.getnframes())
+        except (wave.Error, EOFError) as exc:
+            raise EspeakRenderError("tts_render_failed") from exc
+        if len(frames) != data_size:
+            raise EspeakRenderError("tts_render_failed")
+        return bytes(normalized)
+
+    @staticmethod
+    def _scan_wav_chunks(normalized: bytearray):
+        """Walk RIFF chunks, repairing the data size and reading fmt/data.
+
+        Returns:
+            The parsed format params and the data chunk size.
+        """
         cursor = 12
         format_params = None
         data_size = None
@@ -254,8 +299,15 @@ class EspeakCliRenderer:
                 data_size = chunk_size
                 break
             cursor = payload_start + chunk_size + (chunk_size & 1)
-        if format_params is None or data_size is None or data_size <= 0:
-            raise EspeakRenderError("tts_render_failed")
+        return format_params, data_size
+
+    @staticmethod
+    def _validate_wav_format(format_params, data_size: int) -> tuple:
+        """Validate fmt parameters against the data size.
+
+        Returns:
+            The channel count, sample rate, and sample width.
+        """
         (
             audio_format,
             channels,
@@ -275,18 +327,4 @@ class EspeakCliRenderer:
             or data_size % block_align != 0
         ):
             raise EspeakRenderError("tts_render_failed")
-        try:
-            with wave.open(io.BytesIO(normalized), "rb") as wav_file:
-                if (
-                    wav_file.getcomptype() != "NONE"
-                    or wav_file.getnchannels() != channels
-                    or wav_file.getsampwidth() != sample_width
-                    or wav_file.getframerate() != sample_rate
-                ):
-                    raise EspeakRenderError("tts_render_failed")
-                frames = wav_file.readframes(wav_file.getnframes())
-        except (wave.Error, EOFError) as exc:
-            raise EspeakRenderError("tts_render_failed") from exc
-        if len(frames) != data_size:
-            raise EspeakRenderError("tts_render_failed")
-        return bytes(normalized)
+        return channels, sample_rate, sample_width

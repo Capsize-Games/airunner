@@ -49,6 +49,11 @@ class _Harness:
     ) -> None:
         self._mixin = mixin
         self.logger = logger
+        # Bind the extracted settings helper so the migration path
+        # runs against this host (the helper queries the stub session).
+        self._ensure_migration_settings = types.MethodType(
+            mixin.HeadlessRuntimeMixin._ensure_migration_settings, self
+        )
 
     def run_migration(self) -> None:
         """Run the worktree migration check on this host."""

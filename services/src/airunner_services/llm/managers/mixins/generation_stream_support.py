@@ -38,11 +38,11 @@ from airunner_services.llm.managers.mixins.generation_signal_support import (
 
 
 def create_streaming_callback(
-    owner,
+    owner: Any,
     llm_request: Optional[Any],
     complete_response: List[str],
     sequence_counter: List[int],
-):
+) -> Any:
     """Stream tokens immediately unless whole-output enforcement is enabled."""
 
     policy_enforced = content_policy_is_enforced()
@@ -59,6 +59,7 @@ def create_streaming_callback(
         )
 
         def handle_unrestricted_token(token_text: str) -> None:
+            """Forward one token immediately when review is disabled."""
             if getattr(owner, "_interrupted", False):
                 return
             previous_text = complete_response[0]
@@ -84,7 +85,7 @@ def create_streaming_callback(
 
 
 def emit_visible_response(
-    owner,
+    owner: Any,
     llm_request: Optional[Any],
     message: str,
     complete_response: List[str],
@@ -123,7 +124,7 @@ def emit_visible_response(
 
 
 def send_end_of_message(
-    owner,
+    owner: Any,
     llm_request: Optional[Any],
     sequence_counter: List[int],
     executed_tools: list[str],
@@ -149,9 +150,7 @@ def send_end_of_message(
         return
     text = final_visible_message or ""
     if not _publication_policy_is_enforced(owner):
-        if text and not getattr(owner, "_publication_flushed", False):
-            _emit_allowed_visible_text(owner, llm_request, text, sequence_counter)
-            owner._publication_flushed = True
+        _maybe_flush_visible_text(owner, llm_request, text, sequence_counter)
         _send_end_of_message_ungated(
             owner,
             llm_request,
@@ -164,6 +163,42 @@ def send_end_of_message(
             tool_calls,
         )
         return
+    _publish_final_or_denial(
+        owner,
+        llm_request,
+        sequence_counter,
+        executed_tools,
+        prompt_tokens,
+        completion_tokens,
+        total_tokens,
+        final_visible_message,
+        tool_calls,
+        text,
+    )
+
+
+def _maybe_flush_visible_text(
+    owner, llm_request, text, sequence_counter
+) -> None:
+    """Emit the reviewed visible text once when enforcement is off or allowed."""
+    if text and not getattr(owner, "_publication_flushed", False):
+        _emit_allowed_visible_text(owner, llm_request, text, sequence_counter)
+        owner._publication_flushed = True
+
+
+def _publish_final_or_denial(
+    owner,
+    llm_request,
+    sequence_counter,
+    executed_tools,
+    prompt_tokens,
+    completion_tokens,
+    total_tokens,
+    final_visible_message,
+    tool_calls,
+    text,
+) -> None:
+    """Run the enforced-mode denial check and final publication."""
     denied = bool(getattr(owner, "_publication_denied", False))
     if (
         not denied

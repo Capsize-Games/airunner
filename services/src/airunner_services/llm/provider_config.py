@@ -4,14 +4,53 @@ import os
 from typing import Any, Dict, List, Optional
 
 
+#: Local model ids served by the local runtime.
+_SUPPORTED_LOCAL_MODEL_IDS = (
+    "qwen3.5-9b",
+    "gpt-oss-20b",
+    "custom",
+)
+
+#: OpenRouter model ids.
+_OPENROUTER_MODELS = [
+    "anthropic/claude-3.5-sonnet",
+    "anthropic/claude-3-opus",
+    "openai/gpt-4-turbo",
+    "openai/gpt-4",
+    "openai/gpt-3.5-turbo",
+    "meta-llama/llama-3.1-70b-instruct",
+    "meta-llama/llama-3.1-8b-instruct",
+    "google/gemini-pro-1.5",
+    "mistralai/mistral-large",
+    "custom",
+]
+
+#: Ollama model ids.
+_OLLAMA_MODELS = [
+    "llama3.2",
+    "llama3.1",
+    "llama3",
+    "mistral",
+    "mixtral",
+    "phi3",
+    "qwen2.5",
+    "qwen3",
+    "qwen3:8b",
+    "qwen3:14b",
+    "qwen3:30b-a3b",
+    "qwen3:32b",
+    "qwen3-coder:30b-a3b",
+    "codellama",
+    "custom",
+]
+
+
 class LLMProviderConfig:
     """Available models for each LLM provider."""
 
-    _SUPPORTED_LOCAL_MODEL_IDS = (
-        "qwen3.5-9b",
-        "gpt-oss-20b",
-        "custom",
-    )
+    _SUPPORTED_LOCAL_MODEL_IDS = _SUPPORTED_LOCAL_MODEL_IDS
+    OPENROUTER_MODELS = _OPENROUTER_MODELS
+    OLLAMA_MODELS = _OLLAMA_MODELS
 
     LOCAL_MODELS = {
         "qwen2.5-7b": {
@@ -239,37 +278,6 @@ class LLMProviderConfig:
         },
     }
 
-    OPENROUTER_MODELS = [
-        "anthropic/claude-3.5-sonnet",
-        "anthropic/claude-3-opus",
-        "openai/gpt-4-turbo",
-        "openai/gpt-4",
-        "openai/gpt-3.5-turbo",
-        "meta-llama/llama-3.1-70b-instruct",
-        "meta-llama/llama-3.1-8b-instruct",
-        "google/gemini-pro-1.5",
-        "mistralai/mistral-large",
-        "custom",
-    ]
-
-    OLLAMA_MODELS = [
-        "llama3.2",
-        "llama3.1",
-        "llama3",
-        "mistral",
-        "mixtral",
-        "phi3",
-        "qwen2.5",
-        "qwen3",
-        "qwen3:8b",
-        "qwen3:14b",
-        "qwen3:30b-a3b",
-        "qwen3:32b",
-        "qwen3-coder:30b-a3b",
-        "codellama",
-        "custom",
-    ]
-
     @staticmethod
     def _normalize_identifier(identifier: str) -> str:
         return "".join(
@@ -311,6 +319,7 @@ class LLMProviderConfig:
 
     @classmethod
     def get_models_for_provider(cls, provider: str) -> List[str]:
+        """Return the supported model ids for one provider."""
         if provider == "local":
             return [
                 model_id
@@ -325,6 +334,7 @@ class LLMProviderConfig:
 
     @classmethod
     def get_model_display_name(cls, provider: str, model_id: str) -> str:
+        """Return the display name for one model."""
         if provider == "local" and model_id in cls.LOCAL_MODELS:
             model_info = cls.LOCAL_MODELS[model_id]
             if model_info["function_calling"]:
@@ -334,12 +344,14 @@ class LLMProviderConfig:
 
     @classmethod
     def get_model_info(cls, provider: str, model_id: str) -> Dict:
+        """Return metadata for one local model, or an empty dict."""
         if provider == "local" and model_id in cls.LOCAL_MODELS:
             return cls.LOCAL_MODELS[model_id]
         return {}
 
     @classmethod
     def get_model_id_for_name(cls, provider: str, model_name: str) -> str:
+        """Return the local model id matching one display name or alias."""
         target = cls._normalize_identifier(model_name)
         if provider != "local" or not target:
             return ""
@@ -352,6 +364,7 @@ class LLMProviderConfig:
 
     @classmethod
     def resolve_model_id(cls, provider: str, identifier: str) -> str:
+        """Resolve one model identifier to a local model id."""
         if provider != "local" or not identifier:
             return ""
 
@@ -368,6 +381,7 @@ class LLMProviderConfig:
 
     @classmethod
     def get_model_id_for_repo_id(cls, provider: str, repo_id: str) -> str:
+        """Return the local model id for one Hugging Face repo id."""
         if provider != "local" or not repo_id:
             return ""
 
@@ -390,6 +404,7 @@ class LLMProviderConfig:
         repo_id: Optional[str] = None,
         prefer_pre_quantized: bool = True,
     ) -> Optional[Dict[str, Any]]:
+        """Resolve the download target for one local model."""
         if provider != "local":
             return None
 
@@ -440,6 +455,7 @@ class LLMProviderConfig:
         repo_id: Optional[str] = None,
         prefer_pre_quantized: bool = True,
     ) -> str:
+        """Return the local storage path for one model download."""
         base_dir = os.path.join(
             os.path.expanduser(base_path),
             "text/models/llm/causallm",
@@ -481,6 +497,7 @@ class LLMProviderConfig:
         repo_id: Optional[str] = None,
         prefer_pre_quantized: bool = True,
     ) -> str:
+        """Return the expected on-disk artifact path for one model."""
         storage_path = cls.get_local_storage_path(
             base_path,
             provider,
@@ -507,6 +524,7 @@ class LLMProviderConfig:
         model_id: str,
         quantization_bits: int,
     ) -> int:
+        """Return the VRAM estimate in GB for one quantization level."""
         if provider == "local" and model_id in cls.LOCAL_MODELS:
             model_info = cls.LOCAL_MODELS[model_id]
             vram_key = f"vram_{quantization_bits}bit_gb"
@@ -515,10 +533,12 @@ class LLMProviderConfig:
 
     @classmethod
     def requires_download(cls, provider: str, model_id: str) -> bool:
+        """Return whether one model needs a download before use."""
         return provider == "local" and model_id != "custom"
 
     @classmethod
     def has_gguf_support(cls, provider: str, model_id: str) -> bool:
+        """Return whether one model has a pre-quantized GGUF variant."""
         if provider == "local" and model_id in cls.LOCAL_MODELS:
             model_info = cls.LOCAL_MODELS[model_id]
             return bool(
@@ -529,6 +549,7 @@ class LLMProviderConfig:
 
     @classmethod
     def has_gguf_variant(cls, model_id: str) -> bool:
+        """Return whether one local model has a GGUF variant."""
         if model_id in cls.LOCAL_MODELS:
             model_info = cls.LOCAL_MODELS[model_id]
             return bool(
@@ -543,6 +564,7 @@ class LLMProviderConfig:
         provider: str,
         model_id: str,
     ) -> Optional[Dict[str, str]]:
+        """Return GGUF repo and filename info for one local model."""
         if provider == "local" and model_id in cls.LOCAL_MODELS:
             model_info = cls.LOCAL_MODELS[model_id]
             repo_id = model_info.get("gguf_repo_id")

@@ -23,7 +23,8 @@ then the packaged ``data/policy_terms.dat``. The variable is a
 development and test hook only; when the explicit signed-policy
 requirement (see :func:`is_packaged_mode`) is enabled, the path is
 locked and only the packaged set is considered.
-Unusable data yields an empty set plus one content-free warning;
+Unusable data yields an empty set plus one content-free warning; the
+matcher denies in enforce mode until a policy set is generated.
 :func:`parse_policy_artifact` raises instead.
 
 Pass ``verify_signature=True`` to :func:`load_policy_hashes` to verify
@@ -353,6 +354,9 @@ def load_policy_hashes(
 ) -> frozenset[str]:
     """Return the cached policy hash set; unusable data yields empty.
 
+    Unusable data also emits a content-free warning; the matcher denies
+    in enforce mode until a policy set is generated.
+
     With ``verify_signature``, the sidecar signature is verified
     over the exact artifact bytes before decoding or parsing, and
     any failure fails closed to the empty set. ``trusted_keys``
@@ -381,7 +385,7 @@ def load_policy_hashes(
         _warned_empty = True
         logger.warning(
             "Content safety policy data unavailable or empty; 0 hashes "
-            "loaded; checks pass until a policy set is generated"
+            "loaded; the matcher denies in enforce mode until a policy set is generated"
         )
     return _cache
 

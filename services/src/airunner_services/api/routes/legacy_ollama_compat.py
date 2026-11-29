@@ -361,8 +361,8 @@ def _ollama_chat_request(
 # ---------------------------------------------------------------------------
 
 
-@router.post("/api/chat")
-def ollama_chat(body: dict, req: Request):
+@router.post("/api/chat", response_model=None)
+def ollama_chat(body: dict, req: Request) -> StreamingResponse | dict[str, Any]:
     """Handle the Ollama /api/chat endpoint."""
     app = ensure_llm_model_loaded(req)
     messages = body.get("messages", [])
@@ -394,86 +394,16 @@ def _ollama_chat_stream(app, prompt: str, model: str, llm_request: LLMRequest, r
     """Yield one streaming Ollama chat response."""
     start_time = time.monotonic()
     accumulated_response: List[str] = []
-
-    def error_frame(reason: str) -> bytes:
-        error = "Request timeout" if reason == "timeout" else (
-            "Response exceeded the configured output limit"
-            if reason == "overflow"
-            else "LLM generation failed"
-        )
-        return _ndjson_line(
-            _ollama_chat_error(model, {"role": "assistant", "content": ""}, error)
-        )
+    error_frame = lambda reason: _ollama_chat_stream_error_frame(model, reason)
 
     observer = LegacyCompletionObserver(
         request_id,
         error_frame,
         cancel=lambda: cancel_owned_llm_request(app, request_id),
     )
-
-    def callback(data: dict[str, Any]) -> None:
-        response = data.get("response")
-        if not response:
-            return
-        if failed_runtime_response(response):
-            observer.publish(
-                payload=error_frame("backend_error"),
-                terminal=True,
-                failed=True,
-                failure_reason="backend_error",
-            )
-            return
-        if getattr(response, "is_system_message", False):
-            return
-        # "thinking"-type events carry the model's chain-of-thought, not
-        # the visible reply — including them (and, worse, treating a
-        # thinking-phase is_end_of_message as the whole response being
-        # done) truncates the reply right at the thinking/answer
-        # boundary, before the actual answer has even been generated.
-        if getattr(response, "message_type", None) == "thinking":
-            return
-        is_final = response.is_end_of_message
-        if is_final:
-            # Ollama's streaming protocol treats every chunk's
-            # "content" as an incremental delta — the terminal
-            # done:true line carries an EMPTY content field, since
-            # everything was already delivered by prior chunks.
-            # Consumers that concatenate deltas (e.g. LangChain's
-            # ChatOllama) duplicate the whole answer if this line
-            # repeats it. final_visible_message is only used as a
-            # fallback when nothing was actually streamed.
-            content = (
-                "" if accumulated_response
-                else (getattr(response, "final_visible_message", None) or "")
-            )
-        else:
-            content = response.message
-            if content:
-                accumulated_response.append(content)
-        message: dict[str, Any] = {
-            "role": "assistant",
-            "content": content,
-        }
-        if getattr(response, "tool_calls", None):
-            message["tool_calls"] = response.tool_calls
-            message["content"] = ""
-        payload = {
-            "model": model,
-            "created_at": _created_at(),
-            "message": message,
-            "done": is_final,
-        }
-        if is_final:
-            full_text = "".join(accumulated_response)
-            payload.update(
-                _ollama_chat_timings(start_time, response_usage(response))
-            )
-            payload["done_reason"] = "stop"
-        observer.publish(
-            payload=_ndjson_line(payload),
-            text=content,
-            terminal=is_final,
-        )
+    callback = _make_ollama_chat_stream_callback(
+        observer, error_frame, accumulated_response, start_time, model
+    )
 
     observer.start_dispatch(
         lambda cb: _collect_text(app, prompt, llm_request, request_id, cb),
@@ -507,8 +437,139 @@ def _ollama_chat_non_stream(app, prompt: str, model: str, llm_request: LLMReques
         ),
         cancel=lambda: cancel_owned_llm_request(app, request_id),
     )
+    callback = _make_ollama_chat_callback(observer, final_usage)
+
+    observer.start_dispatch(
+        lambda cb: _collect_text(app, prompt, llm_request, request_id, cb),
+        callback,
+    )
+    try:
+        events = observer.collect()
+    finally:
+        observer.close()
+    if events[-1].failed:
+        if events[-1].failure_reason == "timeout":
+            raise HTTPException(status_code=504, detail="Request timeout")
+        raise HTTPException(status_code=500, detail="LLM generation failed")
+
+    return _assemble_ollama_completion(model, events, start_time, final_usage)
+
+
+def _ollama_chat_stream_error_frame(model: str, reason: str) -> bytes:
+    """Return one NDJSON chat error payload for a stream failure."""
+    error = "Request timeout" if reason == "timeout" else (
+        "Response exceeded the configured output limit"
+        if reason == "overflow"
+        else "LLM generation failed"
+    )
+    return _ndjson_line(
+        _ollama_chat_error(model, {"role": "assistant", "content": ""}, error)
+    )
+
+
+def _make_ollama_chat_stream_callback(
+    observer, error_frame, accumulated_response, start_time, model
+):
+    """Build the callback that publishes one streaming chat update."""
 
     def callback(data: dict[str, Any]) -> None:
+        """Publish one streaming Ollama chat update."""
+        response = data.get("response")
+        if not response:
+            return
+        if failed_runtime_response(response):
+            _publish_stream_backend_error(observer, error_frame)
+            return
+        if _skips_stream_response(response):
+            return
+        is_final = response.is_end_of_message
+        content = _stream_delta_content(
+            response, is_final, accumulated_response
+        )
+        observer.publish(
+            payload=_ndjson_line(
+                _build_stream_chunk_payload(
+                    model, response, content, is_final, start_time
+                )
+            ),
+            text=content,
+            terminal=is_final,
+        )
+
+    return callback
+
+
+def _publish_stream_backend_error(observer, error_frame) -> None:
+    """Publish the terminal backend-error event for one stream."""
+    observer.publish(
+        payload=error_frame("backend_error"),
+        terminal=True,
+        failed=True,
+        failure_reason="backend_error",
+    )
+
+
+def _skips_stream_response(response) -> bool:
+    """Return whether one response event carries no visible reply."""
+    if getattr(response, "is_system_message", False):
+        return True
+    # "thinking"-type events carry the model's chain-of-thought, not
+    # the visible reply — including them (and, worse, treating a
+    # thinking-phase is_end_of_message as the whole response being
+    # done) truncates the reply right at the thinking/answer
+    # boundary, before the actual answer has even been generated.
+    return getattr(response, "message_type", None) == "thinking"
+
+
+def _stream_delta_content(response, is_final: bool, accumulated_response) -> str:
+    """Return the incremental delta for one streaming chunk."""
+    if not is_final:
+        content = response.message
+        if content:
+            accumulated_response.append(content)
+        return content
+    # Ollama's streaming protocol treats every chunk's
+    # "content" as an incremental delta — the terminal
+    # done:true line carries an EMPTY content field, since
+    # everything was already delivered by prior chunks.
+    # Consumers that concatenate deltas (e.g. LangChain's
+    # ChatOllama) duplicate the whole answer if this line
+    # repeats it. final_visible_message is only used as a
+    # fallback when nothing was actually streamed.
+    return (
+        "" if accumulated_response
+        else (getattr(response, "final_visible_message", None) or "")
+    )
+
+
+def _build_stream_chunk_payload(model, response, content, is_final, start_time):
+    """Build one Ollama streaming chunk payload."""
+    message: dict[str, Any] = {
+        "role": "assistant",
+        "content": content,
+    }
+    if getattr(response, "tool_calls", None):
+        message["tool_calls"] = response.tool_calls
+        message["content"] = ""
+    payload = {
+        "model": model,
+        "created_at": _created_at(),
+        "message": message,
+        "done": is_final,
+    }
+    if is_final:
+        payload.update(
+            _ollama_chat_timings(start_time, response_usage(response))
+        )
+        payload["done_reason"] = "stop"
+    return payload
+
+
+def _make_ollama_chat_callback(observer, final_usage):
+    """Build the callback that publishes one non-streaming chat update."""
+
+    def callback(data: dict[str, Any]) -> None:
+        """Publish one non-streaming Ollama chat update."""
         response = data.get("response")
         if not response:
             return
@@ -539,19 +600,11 @@ def _ollama_chat_non_stream(app, prompt: str, model: str, llm_request: LLMReques
             replace_text=bool(final_visible),
         )
 
-    observer.start_dispatch(
-        lambda cb: _collect_text(app, prompt, llm_request, request_id, cb),
-        callback,
-    )
-    try:
-        events = observer.collect()
-    finally:
-        observer.close()
-    if events[-1].failed:
-        if events[-1].failure_reason == "timeout":
-            raise HTTPException(status_code=504, detail="Request timeout")
-        raise HTTPException(status_code=500, detail="LLM generation failed")
+    return callback
 
+
+def _assemble_ollama_completion(model, events, start_time, final_usage):
+    """Assemble collected events into the non-streaming completion body."""
     complete_message: List[str] = []
     tool_calls_result: List[Any] = []
     for event in events:
@@ -618,8 +671,8 @@ def _ollama_generate_request(data: dict[str, Any]) -> LLMRequest:
     return llm_request
 
 
-@router.post("/api/generate")
-def ollama_generate(body: dict, req: Request):
+@router.post("/api/generate", response_model=None)
+def ollama_generate(body: dict, req: Request) -> StreamingResponse | dict[str, Any]:
     """Handle the Ollama /api/generate endpoint."""
     app = ensure_llm_model_loaded(req)
     prompt = body.get("prompt", "")
@@ -639,25 +692,11 @@ def ollama_generate(body: dict, req: Request):
     )
 
 
-def _ollama_generate_stream(app, prompt: str, model: str, llm_request: LLMRequest, request_id: str):
-    """Yield one streaming Ollama generate response."""
-    start_time = time.monotonic()
-
-    def error_frame(reason: str) -> bytes:
-        error = "Request timeout" if reason == "timeout" else (
-            "Response exceeded the configured output limit"
-            if reason == "overflow"
-            else "LLM generation failed"
-        )
-        return _ndjson_line(_ollama_generate_error(model, error))
-
-    observer = LegacyCompletionObserver(
-        request_id,
-        error_frame,
-        cancel=lambda: cancel_owned_llm_request(app, request_id),
-    )
+def _ollama_generate_stream_callback(observer: LegacyCompletionObserver, error_frame, model: str, start_time: float) -> Callable[[dict[str, Any]], None]:
+    """Return one streaming Ollama generate update callback."""
 
     def callback(data: dict[str, Any]) -> None:
+        """Publish one streaming Ollama generate update."""
         response = data.get("response")
         if not response:
             return
@@ -685,6 +724,30 @@ def _ollama_generate_stream(app, prompt: str, model: str, llm_request: LLMReques
             terminal=bool(response.is_end_of_message),
         )
 
+    return callback
+
+
+def _ollama_generate_stream(app, prompt: str, model: str, llm_request: LLMRequest, request_id: str):
+    """Yield one streaming Ollama generate response."""
+    start_time = time.monotonic()
+
+    def error_frame(reason: str) -> bytes:
+        """Return one NDJSON generate error payload for a stream failure."""
+        error = "Request timeout" if reason == "timeout" else (
+            "Response exceeded the configured output limit"
+            if reason == "overflow"
+            else "LLM generation failed"
+        )
+        return _ndjson_line(_ollama_generate_error(model, error))
+
+    observer = LegacyCompletionObserver(
+        request_id,
+        error_frame,
+        cancel=lambda: cancel_owned_llm_request(app, request_id),
+    )
+
+    callback = _ollama_generate_stream_callback(observer, error_frame, model, start_time)
+
     observer.start_dispatch(
         lambda cb: _collect_text(app, prompt, llm_request, request_id, cb),
         callback,
@@ -702,22 +765,11 @@ def _ollama_generate_stream(app, prompt: str, model: str, llm_request: LLMReques
         observer.close()
 
 
-def _ollama_generate_non_stream(app, prompt: str, model: str, llm_request: LLMRequest, request_id: str):
-    """Return one non-streaming Ollama generate response."""
-    start_time = time.monotonic()
-    final_usage: list[dict[str, Any] | None] = [None]
-    observer = LegacyCompletionObserver(
-        request_id,
-        lambda reason: _ndjson_line(
-            _ollama_generate_error(
-                model,
-                "Request timeout" if reason == "timeout" else "LLM generation failed",
-            )
-        ),
-        cancel=lambda: cancel_owned_llm_request(app, request_id),
-    )
+def _ollama_generate_non_stream_callback(observer: LegacyCompletionObserver, final_usage: list) -> Callable[[dict[str, Any]], None]:
+    """Return one non-streaming Ollama generate update callback."""
 
     def callback(data: dict[str, Any]) -> None:
+        """Publish one non-streaming Ollama generate update."""
         response = data.get("response")
         if not response:
             return
@@ -737,14 +789,11 @@ def _ollama_generate_non_stream(app, prompt: str, model: str, llm_request: LLMRe
             terminal=bool(response.is_end_of_message),
         )
 
-    observer.start_dispatch(
-        lambda cb: _collect_text(app, prompt, llm_request, request_id, cb),
-        callback,
-    )
-    try:
-        events = observer.collect()
-    finally:
-        observer.close()
+    return callback
+
+
+def _ollama_generate_non_stream_result(model: str, start_time: float, events: list, final_usage: list) -> dict[str, Any]:
+    """Return one non-streaming generate payload or raise on failure."""
     if events[-1].failed:
         if events[-1].failure_reason == "timeout":
             raise HTTPException(status_code=504, detail="Request timeout")
@@ -758,6 +807,32 @@ def _ollama_generate_non_stream(app, prompt: str, model: str, llm_request: LLMRe
         "done": True,
         **_ollama_timings(start_time, final_usage[0]),
     }
+
+
+def _ollama_generate_non_stream(app, prompt: str, model: str, llm_request: LLMRequest, request_id: str):
+    """Return one non-streaming Ollama generate response."""
+    start_time = time.monotonic()
+    final_usage: list[dict[str, Any] | None] = [None]
+    observer = LegacyCompletionObserver(
+        request_id,
+        lambda reason: _ndjson_line(
+            _ollama_generate_error(
+                model,
+                "Request timeout" if reason == "timeout" else "LLM generation failed",
+            )
+        ),
+        cancel=lambda: cancel_owned_llm_request(app, request_id),
+    )
+    callback = _ollama_generate_non_stream_callback(observer, final_usage)
+    observer.start_dispatch(
+        lambda cb: _collect_text(app, prompt, llm_request, request_id, cb),
+        callback,
+    )
+    try:
+        events = observer.collect()
+    finally:
+        observer.close()
+    return _ollama_generate_non_stream_result(model, start_time, events, final_usage)
 
 
 def _ollama_generate_error(model: str, message: str) -> dict[str, Any]:
@@ -788,8 +863,8 @@ async def ollama_embeddings(body: dict[str, Any], req: Request) -> dict[str, Any
     return await handle_ollama_embedding_async(body, req, legacy=True)
 
 
-@router.post("/api/pull")
-async def ollama_pull(body: dict[str, Any], req: Request):
+@router.post("/api/pull", response_model=None)
+async def ollama_pull(body: dict[str, Any], req: Request) -> StreamingResponse | dict[str, str]:
     """Pull one supported catalog model through the shared download service."""
     model_name = body.get("model") or body.get("name")
     if not isinstance(model_name, str) or not model_name.strip():

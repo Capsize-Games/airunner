@@ -130,6 +130,17 @@ async def create_generation_job(
     req: Request,
 ) -> str:
     """Create one tracked generation job and start its worker task."""
+    _validate_generation_request(request)
+    job_id, client, tracker, art_request, is_muse = await _admit_generation_job(
+        request, req
+    )
+    return await _start_generation_runner(
+        job_id, client, tracker, art_request, is_muse, req
+    )
+
+
+def _validate_generation_request(request: GenerationRequest) -> None:
+    """Run the content-safety, input-image, and provider gates (400s)."""
     # Content-safety input gate: reject policy-matching prompt text before
     # any side effect (LLM unload, job/tracker creation, model loading).
     # This early public-HTTP pre-check shares its validator with the
@@ -157,6 +168,9 @@ async def create_generation_job(
     _screen_request_input_image(request)
     _reject_muse_incompatible(request)
 
+
+async def _admit_generation_job(request: GenerationRequest, req: Request):
+    """Resolve model/client/tracker and create the art job (503 if full)."""
     # Model resolution runs before any side effect: a version with no
     # model resolves to an installed checkpoint, and a model that is
     # not available locally is rejected, so a bad request never
@@ -184,6 +198,13 @@ async def create_generation_job(
             headers={"Retry-After": "1"},
         )
     tracker.bind_art_client(job_id, client)
+    return job_id, client, tracker, art_request, is_muse
+
+
+async def _start_generation_runner(
+    job_id: str, client, tracker, art_request, is_muse: bool, req: Request
+) -> str:
+    """Register, unload the LLM, and attach the runner task for one job."""
     register_request = getattr(client, "register_request", None)
     request_registered = False
     runner_owns_reservation = False
@@ -242,7 +263,7 @@ async def create_generation_job(
 
 
 @router.post("/generate", response_model=GenerationResponse)
-async def generate_image(request: GenerationRequest, req: Request):
+async def generate_image(request: GenerationRequest, req: Request) -> GenerationResponse:
     """Start image generation and return the tracked job id."""
     # The route stays intentionally thin; the helper above owns the tracker,
     # runtime client, and task bootstrap so the API surface remains stable.

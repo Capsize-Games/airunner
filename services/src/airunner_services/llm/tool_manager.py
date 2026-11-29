@@ -53,6 +53,7 @@ def _build_tracked_tool(
     timeout = normalize_timeout_ms(getattr(tool_record, "timeout_ms", None))
 
     def tracked_tool(*args: Any, **kwargs: Any) -> Any:
+        """Invoke one worker-backed tool record."""
         return _invoke_worker_tool(
             logger, tool_record, name, caps, timeout, args, kwargs)
 
@@ -108,30 +109,15 @@ class ToolManager(
 
     def _wrap_tool_with_dependencies(self, tool_info):
         """Wrap one tool function with dependency injection for LangChain."""
-        from airunner_services.api.runtime import get_api
         from functools import wraps
 
-        sig = None
-        accepted_kwargs = set()
-        accepts_var_kwargs = False
-        visible_parameters = []
-        try:
-            sig = inspect.signature(tool_info.func)
-            for param in sig.parameters.values():
-                if param.kind == inspect.Parameter.VAR_KEYWORD:
-                    accepts_var_kwargs = True
-                elif param.kind in (
-                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                    inspect.Parameter.KEYWORD_ONLY,
-                ):
-                    accepted_kwargs.add(param.name)
-                    if param.name != "api":
-                        visible_parameters.append(param)
-        except Exception:
-            sig = None
+        sig, accepted_kwargs, accepts_var_kwargs, visible_parameters = (
+            self._inspect_tool_signature(tool_info)
+        )
 
         @wraps(tool_info.func)
-        def wrapped(*args, **kwargs):
+        def wrapped(*args, **kwargs) -> Any:
+            """Invoke one tool with injected API and request defaults."""
             try:
                 self.logger.debug(
                     f"[TOOL WRAPPER] Invoking tool: {tool_info.name} "
@@ -145,31 +131,13 @@ class ToolManager(
                     list(kwargs.keys()),
                 )
 
-            if tool_info.requires_api:
-                kwargs.pop("api", None)
-                if tool_info.category == ToolCategory.RAG and self.rag_manager:
-                    api = self.rag_manager
-                elif (
-                    self.rag_manager
-                    and hasattr(self.rag_manager, "api")
-                    and self.rag_manager.api
-                ):
-                    api = self.rag_manager.api
-                else:
-                    api = get_api()
+            api_error = self._inject_tool_api(tool_info, kwargs)
+            if api_error is not None:
+                return api_error
 
-                if api is None:
-                    return (
-                        f"Error: API not available for tool {tool_info.name}"
-                    )
-                kwargs["api"] = api
-
-            if self._request_tool_defaults and (accepts_var_kwargs or sig):
-                for key, value in self._request_tool_defaults.items():
-                    if value is None or key in kwargs:
-                        continue
-                    if accepts_var_kwargs or key in accepted_kwargs:
-                        kwargs[key] = value
+            self._merge_request_defaults(
+                sig, accepts_var_kwargs, accepted_kwargs, kwargs
+            )
 
             try:
                 result = tool_info.func(*args, **kwargs)
@@ -199,6 +167,62 @@ class ToolManager(
             )
 
         return wrapped
+
+    @staticmethod
+    def _inspect_tool_signature(tool_info):
+        """Introspect one tool function for the wrapper's signature data."""
+        sig = None
+        accepted_kwargs = set()
+        accepts_var_kwargs = False
+        visible_parameters = []
+        try:
+            sig = inspect.signature(tool_info.func)
+            for param in sig.parameters.values():
+                if param.kind == inspect.Parameter.VAR_KEYWORD:
+                    accepts_var_kwargs = True
+                elif param.kind in (
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    inspect.Parameter.KEYWORD_ONLY,
+                ):
+                    accepted_kwargs.add(param.name)
+                    if param.name != "api":
+                        visible_parameters.append(param)
+        except Exception:
+            sig = None
+        return sig, accepted_kwargs, accepts_var_kwargs, visible_parameters
+
+    def _merge_request_defaults(
+        self, sig, accepts_var_kwargs, accepted_kwargs, kwargs
+    ) -> None:
+        """Merge request-scoped defaults into kwargs where accepted."""
+        if self._request_tool_defaults and (accepts_var_kwargs or sig):
+            for key, value in self._request_tool_defaults.items():
+                if value is None or key in kwargs:
+                    continue
+                if accepts_var_kwargs or key in accepted_kwargs:
+                    kwargs[key] = value
+
+    def _inject_tool_api(self, tool_info, kwargs: dict) -> Optional[str]:
+        """Inject the tool API dependency or return an error message."""
+        from airunner_services.api.runtime import get_api
+
+        if not tool_info.requires_api:
+            return None
+        kwargs.pop("api", None)
+        if tool_info.category == ToolCategory.RAG and self.rag_manager:
+            api = self.rag_manager
+        elif (
+            self.rag_manager
+            and hasattr(self.rag_manager, "api")
+            and self.rag_manager.api
+        ):
+            api = self.rag_manager.api
+        else:
+            api = get_api()
+        if api is None:
+            return f"Error: API not available for tool {tool_info.name}"
+        kwargs["api"] = api
+        return None
 
     def get_all_tools(self, include_deferred: bool = True) -> List[Callable]:
         """Return all available tools for the current request."""
@@ -252,7 +276,9 @@ class ToolManager(
             from airunner_services.database.models.llm_tool import LLMTool
 
             custom_tools = []
-            enabled_tools = LLMTool.objects.filter_by(enabled=True) or []
+            enabled_tools = (
+                LLMTool.objects.filter_by(enabled=True, limit=None) or []
+            )
 
             for tool_record in enabled_tools:
                 try:
@@ -297,78 +323,81 @@ class ToolManager(
 
     def get_tools_for_action(self, action: Any) -> List[Callable]:
         """Return the tools appropriate for one action type."""
-        common_tools = []
-        for tool_name in ["store_user_data", "get_user_data", "update_mood"]:
-            tool = self._get_tool_by_name(tool_name)
-            if tool:
-                common_tools.append(tool)
+        common_tools = self._collect_named_tools(
+            ["store_user_data", "get_user_data", "update_mood"]
+        )
 
         if action == LLMActionType.CHAT:
-            additional_tools = []
-            for tool_name in ["clear_conversation", "toggle_tts"]:
-                tool = self._get_tool_by_name(tool_name)
-                if tool:
-                    additional_tools.append(tool)
-            return common_tools + additional_tools
+            return common_tools + self._collect_named_tools(
+                ["clear_conversation", "toggle_tts"]
+            )
 
         if action == LLMActionType.GENERATE_IMAGE:
-            additional_tools = []
-            for tool_name in ["generate_image", "clear_canvas", "open_image"]:
-                tool = self._get_tool_by_name(tool_name)
-                if tool:
-                    additional_tools.append(tool)
-            return common_tools + additional_tools
+            return common_tools + self._collect_named_tools(
+                ["generate_image", "clear_canvas", "open_image"]
+            )
 
         if action == LLMActionType.PERFORM_RAG_SEARCH:
-            additional_tools = []
-            try:
-                from airunner_services.llm.core.tool_registry import (
-                    ToolRegistry,
-                )
-
-                for tool_info in ToolRegistry.all().values():
-                    name_lower = (tool_info.name or "").lower()
-                    category_lower = str(
-                        getattr(tool_info, "category", "")
-                    ).lower()
-
-                    if (
-                        "search" in name_lower
-                        or "rag" in name_lower
-                        or "knowledge" in name_lower
-                        or "search" in category_lower
-                    ):
-                        wrapped = self._wrap_tool_with_dependencies(tool_info)
-                        wrapped.name = tool_info.name
-                        wrapped.description = tool_info.description
-                        wrapped.return_direct = tool_info.return_direct
-                        wrapped.category = getattr(
-                            tool_info,
-                            "category",
-                            None,
-                        )
-                        additional_tools.append(wrapped)
-            except Exception:
-                self.logger.debug(
-                    "ToolRegistry unavailable while filtering search tools; "
-                    "falling back to hardcoded names"
-                )
-
-            for tool_name in [
-                "rag_search",
-                "search_web",
-                "search_knowledge_base_documents",
-            ]:
-                tool = self._get_tool_by_name(tool_name)
-                if tool:
-                    additional_tools.append(tool)
-
+            additional_tools = self._collect_registry_search_tools()
+            additional_tools += self._collect_named_tools(
+                [
+                    "rag_search",
+                    "search_web",
+                    "search_knowledge_base_documents",
+                ]
+            )
             return common_tools + additional_tools
 
         if action == LLMActionType.APPLICATION_COMMAND:
             return self.get_all_tools()
 
         return common_tools
+
+    def _collect_named_tools(self, tool_names) -> List[Callable]:
+        """Resolve registry tools by name, skipping missing entries."""
+        tools = []
+        for tool_name in tool_names:
+            tool = self._get_tool_by_name(tool_name)
+            if tool:
+                tools.append(tool)
+        return tools
+
+    def _collect_registry_search_tools(self) -> List[Callable]:
+        """Collect wrapped search/knowledge tools from the registry."""
+        additional_tools = []
+        try:
+            from airunner_services.llm.core.tool_registry import (
+                ToolRegistry,
+            )
+
+            for tool_info in ToolRegistry.all().values():
+                name_lower = (tool_info.name or "").lower()
+                category_lower = str(
+                    getattr(tool_info, "category", "")
+                ).lower()
+
+                if (
+                    "search" in name_lower
+                    or "rag" in name_lower
+                    or "knowledge" in name_lower
+                    or "search" in category_lower
+                ):
+                    wrapped = self._wrap_tool_with_dependencies(tool_info)
+                    wrapped.name = tool_info.name
+                    wrapped.description = tool_info.description
+                    wrapped.return_direct = tool_info.return_direct
+                    wrapped.category = getattr(
+                        tool_info,
+                        "category",
+                        None,
+                    )
+                    additional_tools.append(wrapped)
+        except Exception:
+            self.logger.debug(
+                "ToolRegistry unavailable while filtering search tools; "
+                "falling back to hardcoded names"
+            )
+        return additional_tools
 
     def get_tools_by_categories(
         self,

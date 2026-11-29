@@ -91,90 +91,9 @@ class DatabaseCheckpointSaver(BaseCheckpointSaver):
                 f"🔵 DatabaseCheckpointSaver.put() called for conversation {self.conversation_id}"
             )
 
-            # Extract messages from checkpoint
-            if "messages" in checkpoint.get("channel_values", {}):
-                messages = checkpoint["channel_values"]["messages"]
-
-                self.logger.info(f"🔵 Checkpoint has {len(messages)} messages")
-                if messages:
-                    last_msg = messages[-1]
-                    last_msg_type = type(last_msg).__name__
-                    last_msg_content = getattr(last_msg, "content", "")[:100]
-                    self.logger.debug(
-                        "Checkpoint persistence preview - type=%s, content=%r",
-                        last_msg_type,
-                        last_msg_content,
-                    )
-
-                # CRITICAL FIX: Only append NEW messages, don't clear existing ones.
-                # The database stores rich message format (blocks, metadata, etc.)
-                # that gets lost when we clear and re-save LangChain messages.
-                # 
-                # Strategy: Count existing LangChain-compatible messages (user/assistant)
-                # and only add messages beyond that count.
-                
-                # Refresh conversation from database to ensure we have latest state
-                self.message_history._load_conversation()
-                if not self.message_history.conversation_id:
-                    # If we still don't have a conversation_id, DB persistence isn't available.
-                    # Fall back to stateless semantics for this put() call.
-                    self.logger.warning(
-                        "⚠️ No conversation_id available; skipping DB message persistence for this checkpoint"
-                    )
-                    checkpoint_id = checkpoint.get("id") or str(uuid.uuid4())
-                    return {
-                        "configurable": {
-                            "thread_id": str(uuid.uuid4()),
-                            "checkpoint_id": checkpoint_id,
-                        }
-                    }
-                raw_conv = self.message_history._conversation
-                existing_value = raw_conv.value if raw_conv and raw_conv.value else []
-                
-                # Count only user/assistant messages (what LangGraph sees)
-                existing_langchain_count = sum(
-                    1 for msg in existing_value 
-                    if msg.get("role") in ("user", "assistant", "bot")
-                    and msg.get("metadata_type") not in ("tool_calls", "tool_result")
-                )
-                checkpoint_count = len(messages)
-                
-                self.logger.info(
-                    f"🔵 Comparing: DB has {existing_langchain_count} user/assistant msgs, "
-                    f"checkpoint has {checkpoint_count} messages"
-                )
-                
-                # Only add messages that are NEW (beyond what's already in DB)
-                if checkpoint_count > existing_langchain_count:
-                    new_messages = messages[existing_langchain_count:]
-                    self.logger.info(
-                        f"🔵 Adding {len(new_messages)} new messages to conversation"
-                    )
-                    for msg in new_messages:
-                        self.message_history.add_message(msg)
-                    self.logger.info(
-                        f"✅ Appended {len(new_messages)} new messages to conversation {self.message_history.conversation_id}"
-                    )
-                elif checkpoint_count == existing_langchain_count:
-                    self.logger.info(
-                        f"✅ No new messages to save (checkpoint matches DB count)"
-                    )
-                # CRITICAL: Use conversation_id as thread_id to prevent contamination
-                # between different conversations (e.g., in tests)
-                if messages:
-                    thread_id = str(self.message_history.conversation_id)
-                    self._checkpoint_state[thread_id] = {
-                        "checkpoint": checkpoint,
-                        "metadata": metadata,
-                        "messages": messages,
-                    }
-                    self.logger.info(
-                        f"💾 Stored full checkpoint state with {len(messages)} messages for thread {thread_id}"
-                    )
-                else:
-                    self.logger.warning(
-                        f"⚠️ Skipping checkpoint save - no changes detected ({len(messages)} messages)"
-                    )
+            early = self._persist_checkpoint_messages(checkpoint, metadata)
+            if early is not None:
+                return early
 
             # Generate a proper UUID for the checkpoint if not present
             checkpoint_id = checkpoint.get("id")
@@ -192,6 +111,130 @@ class DatabaseCheckpointSaver(BaseCheckpointSaver):
         except Exception as e:
             self.logger.error(f"Error saving checkpoint: {e}", exc_info=True)
             return config
+
+    def _persist_checkpoint_messages(
+        self, checkpoint: Checkpoint, metadata: CheckpointMetadata
+    ) -> Optional[RunnableConfig]:
+        """Append new checkpoint messages and cache durable state.
+
+        Returns an early-return config when DB persistence is unavailable,
+        or None to continue the parent put() flow.
+        """
+        # Extract messages from checkpoint
+        if "messages" not in checkpoint.get("channel_values", {}):
+            return None
+        messages = checkpoint["channel_values"]["messages"]
+
+        self._preview_checkpoint_messages(messages)
+
+        early = self._refresh_conversation_or_early(checkpoint)
+        if early is not None:
+            return early
+
+        existing_langchain_count = self._count_existing_langchain_messages()
+        self._append_new_checkpoint_messages(
+            messages, existing_langchain_count
+        )
+        self._store_checkpoint_state(checkpoint, metadata, messages)
+        return None
+
+    def _preview_checkpoint_messages(self, messages) -> None:
+        """Log one preview line for a checkpoint's message batch."""
+        self.logger.info(f"🔵 Checkpoint has {len(messages)} messages")
+        if messages:
+            last_msg = messages[-1]
+            last_msg_type = type(last_msg).__name__
+            last_msg_content = getattr(last_msg, "content", "")[:100]
+            self.logger.debug(
+                "Checkpoint persistence preview - type=%s, content=%r",
+                last_msg_type,
+                last_msg_content,
+            )
+
+    def _refresh_conversation_or_early(
+        self, checkpoint: Checkpoint
+    ) -> Optional[RunnableConfig]:
+        """Reload the conversation; return a stateless config if unavailable."""
+        # Refresh conversation from database to ensure we have latest state
+        self.message_history._load_conversation()
+        if not self.message_history.conversation_id:
+            # If we still don't have a conversation_id, DB persistence isn't available.
+            # Fall back to stateless semantics for this put() call.
+            self.logger.warning(
+                "⚠️ No conversation_id available; skipping DB message persistence for this checkpoint"
+            )
+            checkpoint_id = checkpoint.get("id") or str(uuid.uuid4())
+            return {
+                "configurable": {
+                    "thread_id": str(uuid.uuid4()),
+                    "checkpoint_id": checkpoint_id,
+                }
+            }
+        return None
+
+    def _count_existing_langchain_messages(self) -> int:
+        """Count stored user/assistant messages LangGraph can reason over."""
+        raw_conv = self.message_history._conversation
+        existing_value = raw_conv.value if raw_conv and raw_conv.value else []
+
+        # Count only user/assistant messages (what LangGraph sees)
+        return sum(
+            1 for msg in existing_value
+            if msg.get("role") in ("user", "assistant", "bot")
+            and msg.get("metadata_type") not in ("tool_calls", "tool_result")
+        )
+
+    def _append_new_checkpoint_messages(self, messages, existing_langchain_count: int) -> None:
+        """Append checkpoint messages that are not yet in the database."""
+        # CRITICAL FIX: Only append NEW messages, don't clear existing ones.
+        # The database stores rich message format (blocks, metadata, etc.)
+        # that gets lost when we clear and re-save LangChain messages.
+        #
+        # Strategy: Count existing LangChain-compatible messages (user/assistant)
+        # and only add messages beyond that count.
+        checkpoint_count = len(messages)
+
+        self.logger.info(
+            f"🔵 Comparing: DB has {existing_langchain_count} user/assistant msgs, "
+            f"checkpoint has {checkpoint_count} messages"
+        )
+
+        # Only add messages that are NEW (beyond what's already in DB)
+        if checkpoint_count > existing_langchain_count:
+            new_messages = messages[existing_langchain_count:]
+            self.logger.info(
+                f"🔵 Adding {len(new_messages)} new messages to conversation"
+            )
+            for msg in new_messages:
+                self.message_history.add_message(msg)
+            self.logger.info(
+                f"✅ Appended {len(new_messages)} new messages to conversation {self.message_history.conversation_id}"
+            )
+        elif checkpoint_count == existing_langchain_count:
+            self.logger.info(
+                f"✅ No new messages to save (checkpoint matches DB count)"
+            )
+
+    def _store_checkpoint_state(
+        self, checkpoint: Checkpoint, metadata: CheckpointMetadata, messages
+    ) -> None:
+        """Cache one checkpoint's durable message state under its thread."""
+        # CRITICAL: Use conversation_id as thread_id to prevent contamination
+        # between different conversations (e.g., in tests)
+        if messages:
+            thread_id = str(self.message_history.conversation_id)
+            self._checkpoint_state[thread_id] = {
+                "checkpoint": checkpoint,
+                "metadata": metadata,
+                "messages": messages,
+            }
+            self.logger.info(
+                f"💾 Stored full checkpoint state with {len(messages)} messages for thread {thread_id}"
+            )
+        else:
+            self.logger.warning(
+                f"⚠️ Skipping checkpoint save - no changes detected ({len(messages)} messages)"
+            )
 
     def get_tuple(self, config: RunnableConfig) -> Optional[CheckpointTuple]:
         """Fetch a checkpoint tuple using the given configuration.
@@ -223,18 +266,9 @@ class DatabaseCheckpointSaver(BaseCheckpointSaver):
                 )
                 sys.stdout.flush()
 
-            if thread_id and thread_id in self._checkpoint_state:
-                state = self._checkpoint_state[thread_id]
-                with open("/tmp/checkpoint_debug.log", "a") as f:
-                    f.write(
-                        f"[GET] ✅ FOUND in memory: {len(state['messages'])} messages\n"
-                    )
-                return CheckpointTuple(
-                    config=config,
-                    checkpoint=state["checkpoint"],
-                    metadata=state["metadata"],
-                    parent_config=None,
-                )
+            cached = self._cached_checkpoint(thread_id, config)
+            if cached is not None:
+                return cached
 
             # Fallback: Load from database (may not have ToolMessages)
             messages = self.message_history.messages
@@ -253,36 +287,56 @@ class DatabaseCheckpointSaver(BaseCheckpointSaver):
                     f"[GET] ✅ Building checkpoint from DB: {len(messages)} messages\n"
                 )
 
-            checkpoint: Checkpoint = {
-                "v": 1,
-                "id": str(uuid.uuid4()),
-                "ts": "",
-                "channel_values": {
-                    "messages": messages,
-                },
-                "channel_versions": {},
-                "versions_seen": {},
-                "updated_channels": None,
-            }
-
-            metadata: CheckpointMetadata = {
-                "source": "update",
-                "step": len(messages),
-                "parents": {},
-            }
-
-            return CheckpointTuple(
-                config=config,
-                checkpoint=checkpoint,
-                metadata=metadata,
-                parent_config=None,
-            )
+            return self._build_db_checkpoint(config, messages)
 
         except Exception as e:
             self.logger.error(
                 f"Error retrieving checkpoint: {e}", exc_info=True
             )
             return None
+
+    def _cached_checkpoint(self, thread_id, config):
+        """Return the in-memory checkpoint tuple for one thread, if any."""
+        if thread_id and thread_id in self._checkpoint_state:
+            state = self._checkpoint_state[thread_id]
+            with open("/tmp/checkpoint_debug.log", "a") as f:
+                f.write(
+                    f"[GET] ✅ FOUND in memory: {len(state['messages'])} messages\n"
+                )
+            return CheckpointTuple(
+                config=config,
+                checkpoint=state["checkpoint"],
+                metadata=state["metadata"],
+                parent_config=None,
+            )
+        return None
+
+    def _build_db_checkpoint(self, config, messages):
+        """Build a fresh checkpoint tuple from DB message history."""
+        checkpoint: Checkpoint = {
+            "v": 1,
+            "id": str(uuid.uuid4()),
+            "ts": "",
+            "channel_values": {
+                "messages": messages,
+            },
+            "channel_versions": {},
+            "versions_seen": {},
+            "updated_channels": None,
+        }
+
+        metadata: CheckpointMetadata = {
+            "source": "update",
+            "step": len(messages),
+            "parents": {},
+        }
+
+        return CheckpointTuple(
+            config=config,
+            checkpoint=checkpoint,
+            metadata=metadata,
+            parent_config=None,
+        )
 
     def get(self, config: RunnableConfig) -> Optional[Checkpoint]:
         """Retrieve a checkpoint payload from the database.

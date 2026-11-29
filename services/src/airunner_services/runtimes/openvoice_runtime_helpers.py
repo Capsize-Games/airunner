@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import librosa
 import torch
@@ -58,17 +58,24 @@ class StreamingToneColorConverter(ToneColorConverter):
 
     def convert(
         self,
-        audio_src_path,
-        src_se,
-        tgt_se,
-        output_path=None,
-        tau=0.3,
-        message="default",
-    ):
+        audio_src_path: str,
+        src_se: Any,
+        tgt_se: Any,
+        output_path: Optional[str] = None,
+        tau: float = 0.3,
+        message: str = "default",
+    ) -> Any:
         """Convert audio tone color using the specified parameters."""
+        audio = self._load_reference_audio(audio_src_path)
+        if audio is None:
+            return None
+        return self._convert_spectrogram(audio, src_se, tgt_se, tau)
+
+    def _load_reference_audio(self, audio_src_path: str):
+        """Load reference audio, returning None on failure or empty audio."""
         hps = self.hps
         try:
-            audio, sample_rate = librosa.load(
+            audio, _sample_rate = librosa.load(
                 audio_src_path,
                 sr=hps.data.sampling_rate,
                 mono=True,
@@ -87,7 +94,11 @@ class StreamingToneColorConverter(ToneColorConverter):
                 audio_src_path,
             )
             return None
+        return audio
 
+    def _convert_spectrogram(self, audio, src_se, tgt_se, tau: float):
+        """Run spectrogram-based voice conversion, returning None on error."""
+        hps = self.hps
         audio = torch.tensor(audio).float()
         with torch.no_grad():
             y = torch.FloatTensor(audio).to(self.device).unsqueeze(0)
@@ -179,7 +190,7 @@ def ensure_reference_speaker_embedding(
     converter: StreamingToneColorConverter,
     *,
     target_dir: Optional[str] = None,
-):
+) -> Any:
     """Return one cached or newly extracted speaker embedding."""
     if not os.path.isfile(reference_speaker_path):
         raise FileMissing(reference_speaker_path)

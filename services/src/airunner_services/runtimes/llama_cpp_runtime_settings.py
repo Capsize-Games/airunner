@@ -268,6 +268,48 @@ def resolve_llama_cpp_runtime_settings(
     defer_backend_selection: bool = False,
 ) -> LlamaCppRuntimeSettings:
     """Resolve sidecar settings from environment and optional persisted state."""
+    (
+        resolved_llm_settings,
+        base_path,
+        model_id,
+        selected_profile,
+        default_ctx,
+    ) = _resolve_llama_model_identity(
+        llm_settings, path_settings, runtime_profile, selected_model_id
+    )
+    sidecar_profile = _resolve_llama_sidecar_profile(
+        model_id, selected_profile
+    )
+    backend, backend_deferred, selected_layers = _select_llama_backend(
+        resolved_llm_settings,
+        model_id,
+        selected_profile,
+        selected_n_gpu_layers,
+        backend_override,
+        defer_backend_selection,
+    )
+    return _build_llama_runtime_settings(
+        resolved_llm_settings,
+        base_path,
+        model_id,
+        selected_profile,
+        default_ctx,
+        sidecar_profile,
+        selected_n_ctx,
+        selected_layers,
+        backend,
+        backend_deferred,
+        selected_model_path,
+    )
+
+
+def _resolve_llama_model_identity(
+    llm_settings: Any,
+    path_settings: Any,
+    runtime_profile: Optional[str],
+    selected_model_id: Optional[str],
+) -> tuple[Any, str, Optional[str], str, int]:
+    """Resolve settings, base path, model id, and profile defaults."""
     resolved_llm_settings = (
         llm_settings if llm_settings is not None else _load_llm_settings()
     )
@@ -282,6 +324,19 @@ def resolve_llama_cpp_runtime_settings(
     model_id = selected_model_id or _candidate_model_id(resolved_llm_settings) or None
     selected_profile = str(runtime_profile or "default").strip() or "default"
     default_ctx = _context_length(model_id or "", selected_profile)
+    return (
+        resolved_llm_settings,
+        base_path,
+        model_id,
+        selected_profile,
+        default_ctx,
+    )
+
+
+def _resolve_llama_sidecar_profile(
+    model_id: Optional[str], selected_profile: str
+) -> dict[str, Any]:
+    """Return the provider's llama_server profile section, if any."""
     provider_config = _load_provider_config()
     profile = (
         provider_config.get_gguf_runtime_profile(
@@ -293,7 +348,18 @@ def resolve_llama_cpp_runtime_settings(
     sidecar_profile = profile.get("llama_server")
     if not isinstance(sidecar_profile, dict):
         sidecar_profile = {}
+    return sidecar_profile
 
+
+def _select_llama_backend(
+    resolved_llm_settings: Any,
+    model_id: Optional[str],
+    selected_profile: str,
+    selected_n_gpu_layers: Optional[int],
+    backend_override: Optional[str],
+    defer_backend_selection: bool,
+) -> tuple[Any, bool, int]:
+    """Select the native backend and the effective GPU layer count."""
     configured_gpu_layers = (
         int(selected_n_gpu_layers)
         if selected_n_gpu_layers is not None
@@ -322,24 +388,7 @@ def resolve_llama_cpp_runtime_settings(
         )
     )
     if backend_deferred:
-        pending_profile = (
-            "cuda-sm120a"
-            if requested_backend.strip().lower() == "auto"
-            else requested_backend.strip().lower()
-        )
-        from airunner_services.runtimes.native_backend_profiles import (
-            NativeBackendSelection,
-        )
-
-        backend = NativeBackendSelection(
-            profile=pending_profile,
-            executable="",
-            artifact_id="not-selected",
-            manifest_sha256=None,
-            verified=False,
-            device="CUDA0" if pending_profile == "cuda-sm120a" else None,
-            fit="off" if pending_profile == "cuda-sm120a" else None,
-        )
+        backend = _pending_llama_backend(requested_backend)
     else:
         backend = select_native_backend(
             n_gpu_layers=configured_gpu_layers,
@@ -354,7 +403,45 @@ def resolve_llama_cpp_runtime_settings(
         selected_layers = 0
     else:
         selected_layers = configured_gpu_layers
+    return backend, backend_deferred, selected_layers
 
+
+def _pending_llama_backend(requested_backend: str):
+    """Build the not-selected placeholder backend for a deferred choice."""
+    pending_profile = (
+        "cuda-sm120a"
+        if requested_backend.strip().lower() == "auto"
+        else requested_backend.strip().lower()
+    )
+    from airunner_services.runtimes.native_backend_profiles import (
+        NativeBackendSelection,
+    )
+
+    return NativeBackendSelection(
+        profile=pending_profile,
+        executable="",
+        artifact_id="not-selected",
+        manifest_sha256=None,
+        verified=False,
+        device="CUDA0" if pending_profile == "cuda-sm120a" else None,
+        fit="off" if pending_profile == "cuda-sm120a" else None,
+    )
+
+
+def _build_llama_runtime_settings(
+    resolved_llm_settings: Any,
+    base_path: str,
+    model_id: Optional[str],
+    selected_profile: str,
+    default_ctx: int,
+    sidecar_profile: dict[str, Any],
+    selected_n_ctx: Optional[int],
+    selected_layers: int,
+    backend: Any,
+    backend_deferred: bool,
+    selected_model_path: Optional[str],
+) -> LlamaCppRuntimeSettings:
+    """Assemble the final runtime settings from resolved pieces."""
     return LlamaCppRuntimeSettings(
         executable=backend.executable,
         host=resolve_runtime_bind_host(

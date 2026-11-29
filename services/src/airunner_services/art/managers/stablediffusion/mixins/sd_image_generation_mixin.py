@@ -156,6 +156,17 @@ class SDImageGenerationMixin:
         Raises :class:`ContentSafetyDenied` with only the generic
         message before any pipeline, embedding, or inference work.
         """
+        data = self._prepare_generation()
+
+        try:
+            self._run_generation_loop(data)
+        except InterruptedException:
+            self._handle_generation_interrupt()
+
+        clear_memory()
+
+    def _prepare_generation(self):
+        """Run the input gate and stage generation data."""
         enforce_prompt_fields(
             prompt_fields_from_request(self.image_request)
         )
@@ -167,127 +178,151 @@ class SDImageGenerationMixin:
         clear_memory()
         data = self._prepare_data(self.active_rect)
         self._current_state = HandlerState.GENERATING
+        return data
 
-        try:
-            for results in self._get_results(data):
+    def _run_generation_loop(self, data) -> None:
+        """Process pipeline results until one batch withholds generation."""
+        for results in self._get_results(data):
+            if not self._handle_generation_results(data, results):
+                break
 
-                # Benchmark getting images from results
-                images = results.get("images", [])
+    def _handle_generation_results(self, data, results) -> bool:
+        """Process one pipeline result; False stops the generation loop."""
+        # Benchmark getting images from results
+        images = results.get("images", [])
 
-                nsfw_flags = []
+        nsfw_flags = []
 
-                if images is not None:
-                    if images:
-                        gated_images = self._apply_mandatory_output_gate(
-                            images
-                        )
-                        if gated_images is None:
-                            if self.image_request.callback:
-                                self.image_request.callback(
-                                    OUTPUT_WITHHELD_MESSAGE
-                                )
-                            self.api.worker_response(
-                                code=EngineResponseCode.ERROR,
-                                message=OUTPUT_WITHHELD_MESSAGE,
-                            )
-                            break
-                        images = gated_images
-                        processed_images, nsfw_flags = (
-                            self._check_and_mark_nsfw_images(images)
-                        )
-                        if any(nsfw_flags):
-                            self.logger.info(
-                                "NSFW content detected in generated batch; marked images will be returned"
-                            )
-                        images = processed_images
-                    else:
-                        nsfw_flags = []
+        if images is not None:
+            if images:
+                gated_images = self._apply_mandatory_output_gate(
+                    images
+                )
+                if gated_images is None:
+                    self._withhold_generation_batch()
+                    return False
+                images = gated_images
+                images, nsfw_flags = self._gate_nsfw_images(images)
 
-                    self.api.art.final_progress_update(
-                        total=self.image_request.steps
-                    )
-
-                    data.update(
-                        {
-                            "current_prompt": self._current_prompt,
-                            "current_prompt_2": self._current_prompt_2,
-                            "current_negative_prompt": self._current_negative_prompt,
-                            "current_negative_prompt_2": self._current_negative_prompt_2,
-                            "image_request": self.image_request,
-                            "model_path": self.model_path,
-                            "version": self.version,
-                            "scheduler_name": self.scheduler_name,
-                            "loaded_embeddings": self._loaded_embeddings,
-                            "is_txt2img": self.is_txt2img,
-                            "is_img2img": self.is_img2img,
-                            "is_inpaint": self.is_inpaint,
-                            "is_outpaint": self.is_outpaint,
-                            "mask_blur": self.mask_blur,
-                            "memory_settings_flags": self._memory_settings_flags,
-                            "application_settings": self.application_settings,
-                            "path_settings": self.path_settings,
-                            "metadata_settings": self.metadata_settings,
-                            "nsfw_detected": nsfw_flags,
-                            "nsfw_filter_active": self.use_safety_checker,
-                        }
-                    )
-
-                    self.image_export_worker.add_to_queue(
-                        {
-                            "images": images,
-                            "data": data,
-                        }
-                    )
-                else:
-                    images = images or []
-                    nsfw_flags = [False] * len(images)
-
-                self._current_state = HandlerState.PREPARING_TO_GENERATE
-                response = None
-                code = EngineResponseCode.NONE
-                try:
-                    response = ImageResponse(
-                        images=images,
-                        data=data,
-                        active_rect=self.active_rect,
-                        is_outpaint=self.is_outpaint,
-                        node_id=self.image_request.node_id,
-                    )
-                    code = EngineResponseCode.IMAGE_GENERATED
-
-                    # Send image to canvas for layer support (if not a node-based generation)
-                    if response.node_id is None and hasattr(self.api, "art"):
-                        try:
-                            self.api.art.canvas.send_image_to_canvas(response)
-                        except Exception as e:
-                            self.logger.debug(
-                                f"Failed to send image to canvas: {e}"
-                            )
-                except PipeNotLoadedException as e:
-                    self.logger.error(e)
-                except InterruptedException:
-                    code = EngineResponseCode.INTERRUPTED
-                except Exception as e:
-                    code = EngineResponseCode.ERROR
-                    error_message = f"Error generating image: {e}"
-                    response = error_message
-                    if _is_out_of_memory_error(e):
-                        code = EngineResponseCode.INSUFFICIENT_GPU_MEMORY
-                        response = AIRUNNER_CUDA_OUT_OF_MEMORY_MESSAGE
-                    self.logger.error(error_message)
-                if self.image_request.callback:
-                    self.image_request.callback(response)
-                self.api.worker_response(code=code, message=response)
-        except InterruptedException:
-            self.logger.debug("Image generation interrupted")
-            self._current_state = HandlerState.READY
-            self.api.worker_response(
-                code=EngineResponseCode.INTERRUPTED,
-                message="Image generation interrupted",
+            self.api.art.final_progress_update(
+                total=self.image_request.steps
             )
-            self.do_interrupt_image_generation = False
 
-        clear_memory()
+            data.update(self._build_export_data(nsfw_flags))
+
+            self.image_export_worker.add_to_queue(
+                {
+                    "images": images,
+                    "data": data,
+                }
+            )
+        else:
+            images = images or []
+            nsfw_flags = [False] * len(images)
+
+        self._current_state = HandlerState.PREPARING_TO_GENERATE
+        response, code = self._build_image_response(data, images)
+        if self.image_request.callback:
+            self.image_request.callback(response)
+        self.api.worker_response(code=code, message=response)
+        return True
+
+    def _withhold_generation_batch(self) -> None:
+        """Report one withheld batch on the callback and response channels."""
+        if self.image_request.callback:
+            self.image_request.callback(
+                OUTPUT_WITHHELD_MESSAGE
+            )
+        self.api.worker_response(
+            code=EngineResponseCode.ERROR,
+            message=OUTPUT_WITHHELD_MESSAGE,
+        )
+
+    def _gate_nsfw_images(self, images):
+        """Mark NSFW images and log when any flag was raised."""
+        processed_images, nsfw_flags = (
+            self._check_and_mark_nsfw_images(images)
+        )
+        if any(nsfw_flags):
+            self.logger.info(
+                "NSFW content detected in generated batch; marked images will be returned"
+            )
+        return processed_images, nsfw_flags
+
+    def _build_export_data(self, nsfw_flags) -> dict:
+        """Assemble the export metadata dict for one generated batch."""
+        return {
+            "current_prompt": self._current_prompt,
+            "current_prompt_2": self._current_prompt_2,
+            "current_negative_prompt": self._current_negative_prompt,
+            "current_negative_prompt_2": self._current_negative_prompt_2,
+            "image_request": self.image_request,
+            "model_path": self.model_path,
+            "version": self.version,
+            "scheduler_name": self.scheduler_name,
+            "loaded_embeddings": self._loaded_embeddings,
+            "is_txt2img": self.is_txt2img,
+            "is_img2img": self.is_img2img,
+            "is_inpaint": self.is_inpaint,
+            "is_outpaint": self.is_outpaint,
+            "mask_blur": self.mask_blur,
+            "memory_settings_flags": self._memory_settings_flags,
+            "application_settings": self.application_settings,
+            "path_settings": self.path_settings,
+            "metadata_settings": self.metadata_settings,
+            "nsfw_detected": nsfw_flags,
+            "nsfw_filter_active": self.use_safety_checker,
+        }
+
+    def _build_image_response(self, data, images):
+        """Build one result response and its status code."""
+        response = None
+        code = EngineResponseCode.NONE
+        try:
+            response = ImageResponse(
+                images=images,
+                data=data,
+                active_rect=self.active_rect,
+                is_outpaint=self.is_outpaint,
+                node_id=self.image_request.node_id,
+            )
+            code = EngineResponseCode.IMAGE_GENERATED
+
+            # Send image to canvas for layer support (if not a node-based generation)
+            self._send_response_to_canvas(response)
+        except PipeNotLoadedException as e:
+            self.logger.error(e)
+        except InterruptedException:
+            code = EngineResponseCode.INTERRUPTED
+        except Exception as e:
+            code = EngineResponseCode.ERROR
+            error_message = f"Error generating image: {e}"
+            response = error_message
+            if _is_out_of_memory_error(e):
+                code = EngineResponseCode.INSUFFICIENT_GPU_MEMORY
+                response = AIRUNNER_CUDA_OUT_OF_MEMORY_MESSAGE
+            self.logger.error(error_message)
+        return response, code
+
+    def _send_response_to_canvas(self, response) -> None:
+        """Send one response to the canvas when art support is available."""
+        if response.node_id is None and hasattr(self.api, "art"):
+            try:
+                self.api.art.canvas.send_image_to_canvas(response)
+            except Exception as e:
+                self.logger.debug(
+                    f"Failed to send image to canvas: {e}"
+                )
+
+    def _handle_generation_interrupt(self) -> None:
+        """Report interruption and reset generation state."""
+        self.logger.debug("Image generation interrupted")
+        self._current_state = HandlerState.READY
+        self.api.worker_response(
+            code=EngineResponseCode.INTERRUPTED,
+            message="Image generation interrupted",
+        )
+        self.do_interrupt_image_generation = False
 
     def _apply_mandatory_output_gate(self, images):
         """

@@ -98,6 +98,7 @@ class E5ModelIdentity:
     normalized_outputs: bool = E5_NORMALIZED_OUTPUTS
 
     def matches(self, other: object) -> bool:
+        """Return whether one value is the exact same E5 identity."""
         return isinstance(other, E5ModelIdentity) and self == other
 
     def to_embedding_model_identity(self) -> EmbeddingModelIdentity:
@@ -110,6 +111,7 @@ class E5ModelIdentity:
         )
 
     def to_dict(self) -> dict[str, object]:
+        """Return this identity as a JSON-serializable mapping."""
         return {
             "schema_version": 1,
             "model_id": self.model_id,
@@ -124,6 +126,7 @@ class E5ModelIdentity:
 
     @classmethod
     def from_dict(cls, value: Mapping[str, object]) -> "E5ModelIdentity":
+        """Validate and reconstruct one E5 identity mapping."""
         try:
             if type(value.get("schema_version")) is not int or value.get("schema_version") != 1:
                 raise ValueError("unsupported identity schema")
@@ -193,11 +196,13 @@ class VerifiedE5Embedder:
         self.model_name = getattr(embedder, "model_name", E5_LARGE_MODEL_ID)
 
     def embed_query(self, text: str) -> list[float]:
+        """Embed one query with the E5 query prefix."""
         guard = self._activity_lock or nullcontext()
         with guard:
             return self._embedder.embed_query(_with_prefix(text, "query: "))
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        """Embed documents with the E5 passage prefix."""
         guard = self._activity_lock or nullcontext()
         with guard:
             prefixed = [_with_prefix(text, "passage: ") for text in texts]
@@ -231,6 +236,22 @@ def verify_e5_model_directory(
     if not root.is_dir():
         raise E5ModelIdentityError("E5 model path is not a directory")
 
+    actual_files = _inventory_model_files(root, required, optional)
+    _verify_reviewed_metadata(root, actual_files)
+    file_hashes = _hash_runtime_files(root, required, optional, actual_files)
+
+    immutable_files = tuple(file_hashes)
+    return E5ModelIdentity(
+        model_id=E5_LARGE_MODEL_ID,
+        revision=E5_LARGE_REVISION,
+        dimension=E5_LARGE_DIMENSION,
+        manifest_sha256=_manifest_digest(immutable_files),
+        file_sha256=immutable_files,
+    )
+
+
+def _inventory_model_files(root: Path, required, optional) -> set:
+    """Collect actual files, rejecting symlinks, missing, and unexpected entries."""
     allowed = (
         set(required)
         | set(optional)
@@ -257,10 +278,11 @@ def verify_e5_model_directory(
         raise E5ModelIdentityError(
             "unexpected E5 files: " + ", ".join(unexpected)
         )
+    return actual_files
 
-    # Validate narrowly reviewed loader metadata without adding it to the
-    # runtime file identity below. This preserves the same identity for the
-    # canonical nine runtime files whether or not the stub is present.
+
+def _verify_reviewed_metadata(root: Path, actual_files: set) -> None:
+    """Validate narrowly reviewed loader metadata when present."""
     for relative in sorted(set(_REVIEWED_NON_RUNTIME_FILES) & actual_files):
         expected_size, expected_sha256 = _REVIEWED_NON_RUNTIME_FILES[relative]
         digest, actual_size = _hash_regular_file(root / relative)
@@ -272,6 +294,9 @@ def verify_e5_model_directory(
         if digest != expected_sha256:
             raise E5ModelIdentityError(f"E5 file digest mismatch: {relative}")
 
+
+def _hash_runtime_files(root: Path, required, optional, actual_files: set) -> list:
+    """Hash each required and present-optional runtime file."""
     file_hashes: list[tuple[str, str]] = []
     for relative in sorted(set(required) | (set(optional) & actual_files)):
         expected_size, expected_sha256 = (required if relative in required else optional)[relative]
@@ -284,15 +309,7 @@ def verify_e5_model_directory(
         if digest != expected_sha256:
             raise E5ModelIdentityError(f"E5 file digest mismatch: {relative}")
         file_hashes.append((relative, digest))
-
-    immutable_files = tuple(file_hashes)
-    return E5ModelIdentity(
-        model_id=E5_LARGE_MODEL_ID,
-        revision=E5_LARGE_REVISION,
-        dimension=E5_LARGE_DIMENSION,
-        manifest_sha256=_manifest_digest(immutable_files),
-        file_sha256=immutable_files,
-    )
+    return file_hashes
 
 
 def _hash_regular_file(path: Path) -> tuple[str, int]:

@@ -139,22 +139,8 @@ class HeadlessDownloadProgress:
 class ModelDownloadMixin:
     """Handle LLM model download requests for GUI and headless flows."""
 
-    def on_llm_model_download_required_signal(self, data: Dict) -> None:
-        """Start a model download through the headless or GUI flow."""
-        model_type = data.get("model_type", "llm")
-        if model_type == "embedding":
-            self.logger.debug(
-                "Ignoring embedding model download request - "
-                "handled by RAG system"
-            )
-            return
-
-        if self._download_dialog_showing:
-            self.logger.debug(
-                "Download dialog already showing, ignoring duplicate signal"
-            )
-            return
-
+    def _resolve_download_context(self, data: Dict, model_type):
+        """Resolve the download target, upgrading to GGUF when resolved."""
         model_path = data.get("model_path", "")
         model_name = data.get("model_name", "Unknown Model")
         repo_id = data.get("repo_id", "")
@@ -186,15 +172,47 @@ class ModelDownloadMixin:
 
         self._pending_convert_to_gguf = convert_to_gguf
 
-        is_gguf = model_type == "gguf" or gguf_filename is not None
-
         self.logger.info(
             "Model download required: %s at %s (GGUF: %s, convert_after: %s)",
             model_name,
             model_path,
-            is_gguf,
+            model_type == "gguf" or gguf_filename is not None,
             convert_to_gguf,
         )
+        return (
+            model_type,
+            model_name,
+            repo_id,
+            gguf_filename,
+            convert_to_gguf,
+        )
+
+    def on_llm_model_download_required_signal(self, data: Dict) -> None:
+        """Start a model download through the headless or GUI flow."""
+        model_type = data.get("model_type", "llm")
+        if model_type == "embedding":
+            self.logger.debug(
+                "Ignoring embedding model download request - "
+                "handled by RAG system"
+            )
+            return
+
+        if self._download_dialog_showing:
+            self.logger.debug(
+                "Download dialog already showing, ignoring duplicate signal"
+            )
+            return
+
+        model_path = data.get("model_path", "")
+        (
+            model_type,
+            model_name,
+            repo_id,
+            gguf_filename,
+            convert_to_gguf,
+        ) = self._resolve_download_context(data, model_type)
+
+        is_gguf = model_type == "gguf" or gguf_filename is not None
 
         if not repo_id:
             self.logger.error("No repo_id provided in download request")
@@ -209,12 +227,27 @@ class ModelDownloadMixin:
             model_info["is_gguf"] = True
             model_info["gguf_filename"] = gguf_filename
 
+        self._dispatch_model_download(
+            model_info,
+            model_path,
+            repo_id,
+            data.get("missing_files"),
+        )
+
+    def _dispatch_model_download(
+        self,
+        model_info,
+        model_path,
+        repo_id,
+        missing_files,
+    ) -> None:
+        """Route one resolved download to the GUI or headless flow."""
         if self._has_download_ui_delegate():
             if self._request_gui_download(
                 model_info,
                 model_path,
                 repo_id,
-                data.get("missing_files"),
+                missing_files,
             ):
                 return
             self.logger.error("Unable to show GUI download dialog")
@@ -231,7 +264,7 @@ class ModelDownloadMixin:
                 model_info,
                 model_path,
                 repo_id,
-                data.get("missing_files"),
+                missing_files,
             ),
             daemon=True,
             name="llm-headless-download",
@@ -281,8 +314,49 @@ class ModelDownloadMixin:
         missing_files: Optional[list] = None,
     ) -> bool:
         """Download one model in headless mode with progress output."""
+        (
+            progress,
+            job_service,
+            download_model_type,
+            output_dir,
+            is_gguf,
+            gguf_filename,
+        ) = self._prepare_headless_download(model_info, model_path, repo_id)
+
+        try:
+            progress.on_log_updated(
+                {"message": f"Starting download: {repo_id}"}
+            )
+            job_id = job_service.start_huggingface_download_sync(
+                repo_id=repo_id,
+                model_type=download_model_type,
+                output_dir=output_dir,
+                missing_files=None if is_gguf else missing_files,
+                gguf_filename=gguf_filename if is_gguf else None,
+            )
+            return self._poll_headless_download(
+                progress,
+                job_service,
+                job_id,
+                repo_id,
+                model_path,
+                download_model_type,
+            )
+
+        except Exception as exc:
+            self.logger.error(f"Error during headless download: {exc}")
+            self._download_dialog_showing = False
+            self.add_to_queue(
+                {
+                    "_message_type": "download_failed",
+                    "data": {"error": str(exc) or "Download failed"},
+                }
+            )
+            return False
+
+    def _prepare_headless_download(self, model_info, model_path, repo_id):
+        """Name the model and build its progress/job-service context."""
         from airunner_services.downloads.job_service import DownloadJobService
-        from airunner_services.utils.job_tracker import JobStatus
 
         self._download_dialog_showing = True
 
@@ -304,77 +378,74 @@ class ModelDownloadMixin:
             model_info.get("model_type", "llm")
         )
         output_dir = model_path if is_gguf else os.path.dirname(model_path)
+        return (
+            progress,
+            job_service,
+            download_model_type,
+            output_dir,
+            is_gguf,
+            gguf_filename,
+        )
 
-        try:
-            progress.on_log_updated(
-                {"message": f"Starting download: {repo_id}"}
-            )
-            job_id = job_service.start_huggingface_download_sync(
-                repo_id=repo_id,
-                model_type=download_model_type,
-                output_dir=output_dir,
-                missing_files=None if is_gguf else missing_files,
-                gguf_filename=gguf_filename if is_gguf else None,
-            )
+    def _poll_headless_download(
+        self,
+        progress,
+        job_service,
+        job_id,
+        repo_id,
+        model_path,
+        download_model_type,
+    ) -> bool:
+        """Poll one download job until it completes, fails, or cancels."""
+        from airunner_services.utils.job_tracker import JobStatus
 
-            while True:
-                job = job_service.get_status_sync(job_id)
-                if job is None:
-                    raise RuntimeError("Download job not found")
+        while True:
+            job = job_service.get_status_sync(job_id)
+            if job is None:
+                raise RuntimeError("Download job not found")
 
-                progress.on_progress_updated({"progress": job.progress})
+            progress.on_progress_updated({"progress": job.progress})
 
-                if job.status is JobStatus.COMPLETED:
-                    result = job.result or {}
-                    paths = result.get("paths") or []
-                    complete_data = {
-                        "repo_id": repo_id,
-                        "model_path": paths[0] if paths else model_path,
-                        "model_type": download_model_type,
-                    }
-                    progress.on_download_complete(complete_data)
-                    self.on_huggingface_download_complete_signal(complete_data)
-                    self._download_dialog_showing = False
-                    return True
-
-                if job.status is JobStatus.FAILED:
-                    error = job.error or "Download failed"
-                    progress.on_download_failed({"error": error})
-                    self.logger.error(f"Download failed: {error}")
-                    self._download_dialog_showing = False
-                    self.add_to_queue(
-                        {
-                            "_message_type": "download_failed",
-                            "data": {"error": error},
-                        }
-                    )
-                    return False
-
-                if job.status is JobStatus.CANCELLED:
-                    progress.on_download_failed(
-                        {"error": "Download cancelled"}
-                    )
-                    self._download_dialog_showing = False
-                    self.add_to_queue(
-                        {
-                            "_message_type": "download_failed",
-                            "data": {"error": "Download cancelled"},
-                        }
-                    )
-                    return False
-
-                time.sleep(0.1)
-
-        except Exception as exc:
-            self.logger.error(f"Error during headless download: {exc}")
-            self._download_dialog_showing = False
-            self.add_to_queue(
-                {
-                    "_message_type": "download_failed",
-                    "data": {"error": str(exc) or "Download failed"},
+            if job.status is JobStatus.COMPLETED:
+                result = job.result or {}
+                paths = result.get("paths") or []
+                complete_data = {
+                    "repo_id": repo_id,
+                    "model_path": paths[0] if paths else model_path,
+                    "model_type": download_model_type,
                 }
-            )
-            return False
+                progress.on_download_complete(complete_data)
+                self.on_huggingface_download_complete_signal(complete_data)
+                self._download_dialog_showing = False
+                return True
+
+            if job.status is JobStatus.FAILED:
+                error = job.error or "Download failed"
+                progress.on_download_failed({"error": error})
+                self.logger.error(f"Download failed: {error}")
+                self._download_dialog_showing = False
+                self.add_to_queue(
+                    {
+                        "_message_type": "download_failed",
+                        "data": {"error": error},
+                    }
+                )
+                return False
+
+            if job.status is JobStatus.CANCELLED:
+                progress.on_download_failed(
+                    {"error": "Download cancelled"}
+                )
+                self._download_dialog_showing = False
+                self.add_to_queue(
+                    {
+                        "_message_type": "download_failed",
+                        "data": {"error": "Download cancelled"},
+                    }
+                )
+                return False
+
+            time.sleep(0.1)
 
     def _get_model_info(self, repo_id: str) -> Optional[Dict]:
         """Return model metadata for one repository id."""

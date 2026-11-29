@@ -45,10 +45,16 @@ from airunner_services.runtimes.local_fallback_art_helpers import (
     _resolve_art_request_strength,
     _resolve_art_request_version,
 )
+from airunner_services.runtimes.local_fallback_art_unload import (
+    LocalFallbackArtUnloadMixin,
+)
 from airunner_services.runtimes.local_fallback_stt_client import (
     MAX_LOCAL_FALLBACK_AUDIO_BYTES,
     LocalFallbackSTTClient,
     _build_stt_service,
+)
+from airunner_services.runtimes.local_fallback_tts_health import (
+    LocalFallbackTTSHealthMixin,
 )
 from airunner_services.runtimes.signal_runtime_client import (
     DEFAULT_TIMEOUT_SECONDS,
@@ -470,7 +476,7 @@ class LocalFallbackLLMClient(_SignalRuntimeClient):
 
 
 
-class LocalFallbackTTSClient(_SignalRuntimeClient):
+class LocalFallbackTTSClient(LocalFallbackTTSHealthMixin, _SignalRuntimeClient):
     """Use configured headless TTS backends with opt-in legacy playback."""
 
     def __init__(
@@ -495,89 +501,6 @@ class LocalFallbackTTSClient(_SignalRuntimeClient):
         self._espeak_cli_ready = False
         self._allow_legacy_playback = bool(allow_legacy_playback)
 
-    def healthcheck(self):
-        """Report loaded TTS identity without creating a worker or model."""
-        health = super().healthcheck()
-        if self._espeak_cli_ready:
-            return health.model_copy(
-                update={
-                    "status": RuntimeHealthStatus.READY,
-                    "details": "eSpeak NG command-line renderer is ready",
-                    "metadata": {
-                        **health.metadata,
-                        "model_type": "espeak",
-                        "model_id": "espeak-ng-cli",
-                        "model_name": "eSpeak NG CLI",
-                        "voice_ids": list(
-                            self._espeak_cli_renderer.voice_ids or ()
-                        ),
-                    },
-                }
-            )
-        worker = self._existing_tts_worker()
-        status_getter = getattr(worker, "_current_tts_status", None)
-        if worker is None or not callable(status_getter):
-            configured_model = os.environ.get("AIRUNNER_TTS_MODEL_TYPE")
-            if is_deferred_tts_model_type(configured_model):
-                metadata = {
-                    **health.metadata,
-                    **deferred_tts_metadata(configured_model),
-                }
-                return health.model_copy(
-                    update={
-                        "status": RuntimeHealthStatus.FAILED,
-                        "details": OPENVOICE_DEFERRED_DETAILS,
-                        "metadata": metadata,
-                    }
-                )
-            return health
-
-        from airunner_common.contract_enums import ModelStatus
-
-        model_status = status_getter()
-        status_map = {
-            ModelStatus.LOADING: RuntimeHealthStatus.STARTING,
-            ModelStatus.LOADED: RuntimeHealthStatus.READY,
-            ModelStatus.READY: RuntimeHealthStatus.READY,
-            ModelStatus.FAILED: RuntimeHealthStatus.FAILED,
-            ModelStatus.UNLOADED: RuntimeHealthStatus.STOPPED,
-        }
-        runtime_status = status_map.get(model_status)
-        if runtime_status is None:
-            return health
-
-        metadata = dict(health.metadata)
-        metadata["model_status"] = _model_status_value(model_status)
-        model_resolver = getattr(worker, "_active_tts_model", None)
-        try:
-            model_type = model_resolver() if callable(model_resolver) else None
-        except Exception:
-            model_type = None
-        normalized_model = str(
-            getattr(model_type, "value", model_type) or ""
-        ).strip().lower().split(".")[-1]
-        if normalized_model:
-            metadata["model_type"] = normalized_model
-        if is_deferred_tts_model_type(normalized_model):
-            metadata.update(deferred_tts_metadata(normalized_model))
-            return health.model_copy(
-                update={
-                    "status": RuntimeHealthStatus.FAILED,
-                    "details": OPENVOICE_DEFERRED_DETAILS,
-                    "metadata": metadata,
-                }
-            )
-        if (
-            runtime_status is RuntimeHealthStatus.READY
-            and normalized_model == "openvoice"
-        ):
-            metadata["voice_ids"] = ["default"]
-        else:
-            metadata.pop("voice_ids", None)
-        return health.model_copy(
-            update={"status": runtime_status, "metadata": metadata}
-        )
-
     def _existing_tts_worker(self) -> Any:
         """Return an instantiated worker without triggering its lazy property."""
         worker_manager = getattr(
@@ -598,10 +521,10 @@ class LocalFallbackTTSClient(_SignalRuntimeClient):
             raise EspeakRenderError("tts_invalid_request")
         return self._espeak_cli_renderer.catalogue()
 
-    def invoke(self, request: RequestEnvelope) -> ResponseEnvelope:
-        """Synthesize with a configured backend or honor explicit playback opt-in."""
-        if request.runtime is not RuntimeKind.TTS:
-            raise ValueError("LocalFallbackTTSClient only supports TTS")
+    def _route_action(
+        self, request: RequestEnvelope
+    ) -> Optional[ResponseEnvelope]:
+        """Handle non-invoke actions, returning None for the invoke route."""
         if request.action is RuntimeAction.STATUS:
             return self._status_response(request.request_id)
         if request.action is RuntimeAction.LOAD_MODEL:
@@ -613,7 +536,35 @@ class LocalFallbackTTSClient(_SignalRuntimeClient):
             return self._unload_model(request.request_id)
         if request.action is not RuntimeAction.INVOKE:
             raise ValueError("LocalFallbackTTSClient only supports invoke")
-        invocation = TTSInvocationRequest.model_validate(request.payload)
+        return None
+
+    def _select_tts_worker_or_failure(
+        self,
+        request_id: str,
+        requested_model: Optional[str],
+        configured_model: Optional[str],
+    ):
+        """Return (worker, None) or (None, failure_response)."""
+        if self._is_espeak_model_type(requested_model or configured_model):
+            return None, None
+        worker = self._headless_tts_worker()
+        active_model = getattr(worker, "_active_tts_model", None)
+        try:
+            active_model_type = active_model() if callable(active_model) else None
+        except Exception:
+            active_model_type = None
+        if is_deferred_tts_model_type(active_model_type):
+            return worker, self._failure_response(
+                request_id,
+                TTS_BACKEND_UNAVAILABLE_CODE,
+                OPENVOICE_DEFERRED_DETAILS,
+            )
+        return worker, None
+
+    def _invoke_tts_route(
+        self, request: RequestEnvelope, invocation: TTSInvocationRequest
+    ) -> ResponseEnvelope:
+        """Run the invoke route: deferred checks, worker, playback, failure."""
         configured_model = os.environ.get("AIRUNNER_TTS_MODEL_TYPE")
         requested_model = (invocation.metadata or {}).get("model_type")
         if is_deferred_tts_model_type(
@@ -624,33 +575,19 @@ class LocalFallbackTTSClient(_SignalRuntimeClient):
                 TTS_BACKEND_UNAVAILABLE_CODE,
                 OPENVOICE_DEFERRED_DETAILS,
             )
-
-        if self._is_espeak_model_type(requested_model or configured_model):
-            return self._invoke_headless_runtime(
-                request.request_id,
-                invocation,
-                worker=None,
-            )
-
-        worker = self._headless_tts_worker()
-        active_model = getattr(worker, "_active_tts_model", None)
-        try:
-            active_model_type = active_model() if callable(active_model) else None
-        except Exception:
-            active_model_type = None
-        if is_deferred_tts_model_type(active_model_type):
-            return self._failure_response(
-                request.request_id,
-                TTS_BACKEND_UNAVAILABLE_CODE,
-                OPENVOICE_DEFERRED_DETAILS,
-            )
-        if worker is not None:
+        worker, failure = self._select_tts_worker_or_failure(
+            request.request_id, requested_model, configured_model
+        )
+        if failure is not None:
+            return failure
+        if worker is not None or self._is_espeak_model_type(
+            requested_model or configured_model
+        ):
             return self._invoke_headless_runtime(
                 request.request_id,
                 invocation,
                 worker=worker,
             )
-
         if self._allow_legacy_playback:
             return self._invoke_playback_runtime(request.request_id, invocation)
         return self._failure_response(
@@ -658,6 +595,16 @@ class LocalFallbackTTSClient(_SignalRuntimeClient):
             TTS_BACKEND_UNAVAILABLE_CODE,
             "No headless TTS backend is configured",
         )
+
+    def invoke(self, request: RequestEnvelope) -> ResponseEnvelope:
+        """Synthesize with a configured backend or honor explicit playback opt-in."""
+        if request.runtime is not RuntimeKind.TTS:
+            raise ValueError("LocalFallbackTTSClient only supports TTS")
+        routed = self._route_action(request)
+        if routed is not None:
+            return routed
+        invocation = TTSInvocationRequest.model_validate(request.payload)
+        return self._invoke_tts_route(request, invocation)
 
     def _invoke_headless_runtime(
         self,
@@ -768,7 +715,6 @@ class LocalFallbackTTSClient(_SignalRuntimeClient):
         requested_model_type: Optional[str] = None,
     ) -> ResponseEnvelope:
         """Enable and load the local TTS model."""
-        from airunner_common.contract_enums import ModelStatus, SignalCode
 
         if is_deferred_tts_model_type(
             requested_model_type or os.environ.get("AIRUNNER_TTS_MODEL_TYPE")
@@ -781,50 +727,64 @@ class LocalFallbackTTSClient(_SignalRuntimeClient):
 
         worker = self._headless_tts_worker()
         if worker is not None:
-            active_model = getattr(worker, "_active_tts_model", None)
-            try:
-                active_model_type = (
-                    active_model() if callable(active_model) else None
-                )
-            except Exception:
-                active_model_type = None
-            if is_deferred_tts_model_type(active_model_type):
-                return self._failure_response(
-                    request_id,
-                    TTS_BACKEND_UNAVAILABLE_CODE,
-                    OPENVOICE_DEFERRED_DETAILS,
-                )
-            load_tts = getattr(worker, "_load_tts", None)
-            current_status = getattr(worker, "_current_tts_status", None)
-            if not callable(load_tts) or not callable(current_status):
-                return self._failure_response(
-                    request_id,
-                    "tts_load_failed",
-                    "Headless TTS worker is unavailable",
-                )
+            return self._load_model_on_worker(request_id, worker)
 
-            load_tts()
-            status = current_status()
-            self._cache_status(status)
-            if status in (ModelStatus.LOADED, ModelStatus.READY):
-                return ResponseEnvelope(
-                    request_id=request_id,
-                    status=EnvelopeStatus.SUCCEEDED,
-                    payload={"model_status": _model_status_value(status)},
-                    metadata=self._status_metadata(),
-                )
-            if status is ModelStatus.FAILED:
-                return self._failure_response(
-                    request_id,
-                    "tts_load_failed",
-                    "TTS load failed",
-                )
+        return self._wait_for_tts_load(request_id)
+
+    def _load_model_on_worker(
+        self, request_id: str, worker
+    ) -> ResponseEnvelope:
+        """Drive an existing headless worker through its model load."""
+        from airunner_common.contract_enums import ModelStatus
+
+        active_model = getattr(worker, "_active_tts_model", None)
+        try:
+            active_model_type = (
+                active_model() if callable(active_model) else None
+            )
+        except Exception:
+            active_model_type = None
+        if is_deferred_tts_model_type(active_model_type):
+            return self._failure_response(
+                request_id,
+                TTS_BACKEND_UNAVAILABLE_CODE,
+                OPENVOICE_DEFERRED_DETAILS,
+            )
+        load_tts = getattr(worker, "_load_tts", None)
+        current_status = getattr(worker, "_current_tts_status", None)
+        if not callable(load_tts) or not callable(current_status):
             return self._failure_response(
                 request_id,
                 "tts_load_failed",
-                "TTS did not reach a loaded state",
-                retryable=True,
+                "Headless TTS worker is unavailable",
             )
+
+        load_tts()
+        status = current_status()
+        self._cache_status(status)
+        if status in (ModelStatus.LOADED, ModelStatus.READY):
+            return ResponseEnvelope(
+                request_id=request_id,
+                status=EnvelopeStatus.SUCCEEDED,
+                payload={"model_status": _model_status_value(status)},
+                metadata=self._status_metadata(),
+            )
+        if status is ModelStatus.FAILED:
+            return self._failure_response(
+                request_id,
+                "tts_load_failed",
+                "TTS load failed",
+            )
+        return self._failure_response(
+            request_id,
+            "tts_load_failed",
+            "TTS did not reach a loaded state",
+            retryable=True,
+        )
+
+    def _wait_for_tts_load(self, request_id: str) -> ResponseEnvelope:
+        """Emit the enable signal and wait for the loaded status."""
+        from airunner_common.contract_enums import ModelStatus, SignalCode
 
         return self._wait_for_model_status(
             request_id,
@@ -1061,7 +1021,7 @@ class LocalFallbackTTSClient(_SignalRuntimeClient):
         self._emit_signal(SignalCode.TTS_QUEUE_SIGNAL, payload)
 
 
-class LocalFallbackArtClient(_SignalRuntimeClient):
+class LocalFallbackArtClient(LocalFallbackArtUnloadMixin, _SignalRuntimeClient):
     """Bridge art runtime requests to the current callback-based pipeline."""
 
     def __init__(
@@ -1181,70 +1141,6 @@ class LocalFallbackArtClient(_SignalRuntimeClient):
         with self._art_request_lock:
             self._owned_art_request_ids.add(request_id)
 
-    def _unload_model(self, request: RequestEnvelope) -> ResponseEnvelope:
-        """Unload the current art pipeline or one supported component."""
-        from airunner_common.contract_enums import ModelStatus, SignalCode
-
-        component = self._art_component(request)
-        if component == "rmbg":
-            manager = self._rmbg_model_manager
-            if manager is not None:
-                manager.unload()
-            return ResponseEnvelope(
-                request_id=request.request_id,
-                status=EnvelopeStatus.SUCCEEDED,
-                payload={"accepted": True, "component": component},
-            )
-
-        if component == "safety_checker":
-            return self._unload_safety_checker_component(request.request_id)
-
-        # Fast-path when nothing is loaded: emitting SD_UNLOAD_SIGNAL and
-        # waiting 120s for an UNLOADED that never comes is what hung the
-        # 60s HTTP client in the port-collision state.
-        manager = self._art_model_manager(create=False)
-        if manager is None or (
-            not getattr(manager, "model_is_loaded", False)
-            and getattr(manager, "_pipe", None) is None
-        ):
-            self._art_model_metadata = {}
-            return ResponseEnvelope(
-                request_id=request.request_id,
-                status=EnvelopeStatus.SUCCEEDED,
-                payload={"accepted": True, "model_status": "unloaded"},
-            )
-
-        self._art_model_metadata = {}
-        import os as _os
-
-        try:
-            unload_timeout = float(
-                _os.environ.get("AIRUNNER_ART_UNLOAD_TIMEOUT_SECONDS", "30")
-            )
-        except ValueError:
-            unload_timeout = 30.0
-        response = self._wait_for_model_status(
-            request.request_id,
-            emit_code=SignalCode.SD_UNLOAD_SIGNAL,
-            emit_data={},
-            success_statuses=(ModelStatus.UNLOADED,),
-            timeout_code="art_unload_timeout",
-            failure_code="art_unload_failed",
-            action_name="Art unload",
-            timeout_seconds=max(1.0, unload_timeout),
-        )
-        if response.status is not EnvelopeStatus.SUCCEEDED:
-            return response
-        payload = {"accepted": True}
-        if response.payload is not None:
-            payload.update(response.payload)
-        return ResponseEnvelope(
-            request_id=request.request_id,
-            status=EnvelopeStatus.SUCCEEDED,
-            payload=payload,
-            metadata=response.metadata,
-        )
-    
     def _load_model(self, request: RequestEnvelope) -> ResponseEnvelope:
         """Load one explicit art component when supported."""
         component = self._art_component(request)
@@ -1352,20 +1248,32 @@ class LocalFallbackArtClient(_SignalRuntimeClient):
         progress_callback: Optional[ProgressCallback] = None,
     ) -> ResponseEnvelope:
         """Generate art through the current callback-based worker flow."""
-        from airunner_services.art.managers.stablediffusion.image_request import (
-            ImageRequest,
+        image_queue: Queue[Any] = Queue()
+        image_request, metadata = self._build_owned_image_request(
+            request, image_queue, progress_callback
         )
-        from airunner_common.contract_enums import SignalCode
+        self._cache_art_model_metadata(image_request)
+        signal_payload = self._signal_payload_for_art(
+            request, image_request, metadata
+        )
+        if self._ensure_art_worker(image_request) is None:
+            return self._failure_response(
+                request.request_id,
+                "art_worker_unavailable",
+                "Local art worker is unavailable",
+                retryable=True,
+            )
+        result, timed_out = self._wait_owned_art_result(
+            request, image_queue, signal_payload, progress_callback
+        )
+        return self._owned_art_response(request, result, timed_out)
 
+    def _build_owned_image_request(
+        self, request: RequestEnvelope, image_queue, progress_callback
+    ):
+        """Validate the invocation and build its callback image request."""
         invocation = ArtInvocationRequest.model_validate(request.payload)
         metadata = invocation.metadata
-        image_queue: Queue[Any] = Queue()
-        pipeline_action = _resolve_art_pipeline_action(metadata)
-        generator_section = _resolve_art_generator_section(metadata)
-
-        def on_complete(result: Any) -> None:
-            image_queue.put(result)
-
         if progress_callback is not None:
             progress_callback(
                 {
@@ -1374,9 +1282,20 @@ class LocalFallbackArtClient(_SignalRuntimeClient):
                     "phase": "dispatch",
                 }
             )
+        return self._construct_image_request(invocation, metadata, image_queue), metadata
 
-        image_request = ImageRequest(
-            pipeline_action=pipeline_action,
+    def _construct_image_request(self, invocation, metadata, image_queue):
+        """Construct one callback-bound ImageRequest from an invocation."""
+        from airunner_services.art.managers.stablediffusion.image_request import (
+            ImageRequest,
+        )
+
+        def on_complete(result: Any) -> None:
+            """Queue one completed art result for this invocation."""
+            image_queue.put(result)
+
+        return ImageRequest(
+            pipeline_action=_resolve_art_pipeline_action(metadata),
             prompt=invocation.prompt,
             negative_prompt=invocation.negative_prompt,
             model_path=invocation.model or "",
@@ -1397,12 +1316,16 @@ class LocalFallbackArtClient(_SignalRuntimeClient):
             callback=on_complete,
             image=_resolve_art_request_image(metadata),
             mask=_resolve_art_request_mask(metadata),
-            generator_section=generator_section,
+            generator_section=_resolve_art_generator_section(metadata),
             outpaint_mask_blur=_resolve_art_request_outpaint_mask_blur(
                 metadata,
             ),
         )
-        self._cache_art_model_metadata(image_request)
+
+    def _signal_payload_for_art(
+        self, request: RequestEnvelope, image_request, metadata
+    ) -> dict:
+        """Assemble the DO_GENERATE payload for one art request."""
         signal_payload = {
             "image_request": image_request,
             "request_id": request.request_id,
@@ -1410,7 +1333,10 @@ class LocalFallbackArtClient(_SignalRuntimeClient):
         active_rect = _resolve_art_active_rect(metadata)
         if active_rect is not None:
             signal_payload["active_rect"] = active_rect
+        return signal_payload
 
+    def _ensure_art_worker(self, image_request):
+        """Create the SD worker; None (with a log) when unavailable."""
         # Ensure the SD worker is created and registered for signals
         # before we emit DO_GENERATE_SIGNAL.  The worker is lazily
         # instantiated by ServiceWorkerManager; accessing it here
@@ -1427,17 +1353,18 @@ class LocalFallbackArtClient(_SignalRuntimeClient):
                 "[LocalFallbackArtClient] ERROR: SD worker could not "
                 "be created (worker_manager not found on signal_source)"
             )
-            return self._failure_response(
-                request.request_id,
-                "art_worker_unavailable",
-                "Local art worker is unavailable",
-                retryable=True,
-            )
-        else:
-            logger.info(
-                "[LocalFallbackArtClient] SD worker created: "
-                f"type={type(sd_worker).__name__}"
-            )
+            return None
+        logger.info(
+            "[LocalFallbackArtClient] SD worker created: "
+            f"type={type(sd_worker).__name__}"
+        )
+        return sd_worker
+
+    def _wait_owned_art_result(
+        self, request: RequestEnvelope, image_queue, signal_payload, progress_callback
+    ):
+        """Emit DO_GENERATE and wait for the callback result."""
+        from airunner_common.contract_enums import SignalCode
 
         progress_handler = None
         if progress_callback is not None:
@@ -1468,6 +1395,12 @@ class LocalFallbackArtClient(_SignalRuntimeClient):
                     SignalCode.SD_PROGRESS_SIGNAL,
                     progress_handler,
                 )
+        return result, timed_out
+
+    def _owned_art_response(
+        self, request: RequestEnvelope, result: Any, timed_out: bool
+    ) -> ResponseEnvelope:
+        """Map one waited result to its terminal response envelope."""
         if timed_out:
             return self._failure_response(
                 request.request_id,
@@ -1494,6 +1427,7 @@ class LocalFallbackArtClient(_SignalRuntimeClient):
         """Return a progress handler that normalizes SD progress events."""
 
         def on_progress(data: dict[str, Any]) -> None:
+            """Forward one normalized SD progress event."""
             step = int(data.get("step") or 0)
             total = int(data.get("total") or 0)
             progress = 0.0
