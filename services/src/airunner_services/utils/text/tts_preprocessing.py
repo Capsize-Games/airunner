@@ -102,24 +102,41 @@ def replace_misc_with_words(text: str) -> str:
     return text
 
 
+_ROMAN_NUMERAL_VALUES = {
+    "I": 1,
+    "V": 5,
+    "X": 10,
+    "L": 50,
+    "C": 100,
+    "D": 500,
+    "M": 1000,
+}
+
+# The canonical spelling of every value from 1 to 3999. Symbol groups may
+# only appear in descending order, with the standard subtractive pairs, and
+# no symbol repeats more than three times -- so malformed runs such as
+# ``IIII`` or ``VX``, and ordinary words such as ``CIVIC`` or ``DID``, do
+# not match. (``MIX`` does: it is the canonical spelling of 1009.)
+_CANONICAL_ROMAN_NUMERAL = re.compile(
+    r"M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})"
+)
+
+
 def roman_to_int(text: str) -> str:
-    """Convert Roman numeral tokens to integers."""
-    roman_numerals = {
-        "I": 1,
-        "V": 5,
-        "X": 10,
-        "L": 50,
-        "C": 100,
-        "D": 500,
-        "M": 1000,
-    }
+    """Convert canonical Roman numeral tokens to integers.
+
+    Only runs of two or more Roman-numeral letters that spell a value
+    between 1 and 3999 canonically are converted. A single letter is far
+    more often an ordinary word (``I am happy``), and non-canonical runs
+    are usually words too (``CIVIC``, ``DID``), so both are left alone.
+    """
 
     def convert_roman_to_int(roman: str) -> str:
         """Return one Roman numeral token as a decimal string."""
         total = 0
         previous_value = 0
         for char in reversed(roman):
-            value = roman_numerals[char]
+            value = _ROMAN_NUMERAL_VALUES[char]
             if value < previous_value:
                 total -= value
             else:
@@ -127,11 +144,13 @@ def roman_to_int(text: str) -> str:
             previous_value = value
         return str(total)
 
-    return re.sub(
-        r"\b[IVXLCDM]+\b",
-        lambda match: convert_roman_to_int(match.group(0)),
-        text,
-    )
+    def replace(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if len(token) < 2 or _CANONICAL_ROMAN_NUMERAL.fullmatch(token) is None:
+            return token
+        return convert_roman_to_int(token)
+
+    return re.sub(r"\b[IVXLCDM]+\b", replace, text)
 
 
 __all__ = [
