@@ -15,7 +15,7 @@ GENERATION_PATHS = frozenset({
     "/art", "/api/v1/art/generate", "/api/v1/art/png/validate",
     "/api/v1/tts/synthesize", "/api/v1/stt/transcribe",
     "/api/v1/llm/rag/index", "/api/v1/llm/rag/reindex",
-    "/api/v1/llm/rag/backfill",
+    "/api/v1/llm/rag/backfill", "/api/v1/llm/rag/backfill/vectors",
 })
 
 
