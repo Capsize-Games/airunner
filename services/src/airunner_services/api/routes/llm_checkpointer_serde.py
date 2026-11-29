@@ -4,25 +4,31 @@ from __future__ import annotations
 
 from typing import Any
 
-from langchain_core.messages import (
-    AIMessage,
-    ChatMessage,
-    FunctionMessage,
-    HumanMessage,
-    SystemMessage,
-    ToolMessage,
-    message_to_dict,
-    messages_from_dict,
-)
 
-_BUILDERS = {
-    "human": HumanMessage,
-    "ai": AIMessage,
-    "system": SystemMessage,
-    "tool": ToolMessage,
-    "function": FunctionMessage,
-    "chat": ChatMessage,
-}
+def _builders() -> dict[str, Any]:
+    """Message-class map, built lazily: langchain_core is OPTIONAL.
+
+    The no-ML boundary gate imports this module to verify the daemon
+    boots without the ml extra, so the langchain import must not run
+    at module scope.
+    """
+    from langchain_core.messages import (
+        AIMessage,
+        ChatMessage,
+        FunctionMessage,
+        HumanMessage,
+        SystemMessage,
+        ToolMessage,
+    )
+
+    return {
+        "human": HumanMessage,
+        "ai": AIMessage,
+        "system": SystemMessage,
+        "tool": ToolMessage,
+        "function": FunctionMessage,
+        "chat": ChatMessage,
+    }
 _OPTIONAL = (
     "tool_call_id",
     "tool_calls",
@@ -64,7 +70,7 @@ def _build_message(entry: Any) -> Any:
     if not isinstance(entry, dict):
         raise SerdeError("message entry must be an object")
     msg_type = entry.get("type")
-    builder = _BUILDERS.get(str(msg_type or ""))
+    builder = _builders().get(str(msg_type or ""))
     if builder is None:
         raise SerdeError(f"unsupported message type: {msg_type!r}")
     content = _content_of(entry)
@@ -95,6 +101,8 @@ def _build_message(entry: Any) -> Any:
 
 def serialize_messages(entries: list[Any]) -> list[dict[str, Any]]:
     """Map minimal or canonical entries to canonical dicts."""
+    from langchain_core.messages import message_to_dict
+
     if not isinstance(entries, list):
         raise SerdeError("messages must be a list")
     return [message_to_dict(_build_message(e)) for e in entries]
@@ -115,6 +123,8 @@ def _minimal_from(obj: Any) -> dict[str, Any]:
 
 def deserialize_messages(entries: list[Any]) -> list[dict[str, Any]]:
     """Map canonical dicts to minimal dicts preserving type+content."""
+    from langchain_core.messages import messages_from_dict
+
     if not isinstance(entries, list):
         raise SerdeError("messages must be a list")
     for entry in entries:
