@@ -21,6 +21,7 @@ Contract v1 covers every router registered in
 | `/api/v1/art` | `art` (generation, management, catalog, +catalog bootstrap) | `POST /generate`, `GET /status/{job_id}`, `GET /result/{job_id}[/{index}]`, `DELETE /cancel/{job_id}`, `POST /remove-background`, component `{load,unload}`, `DELETE /unload`, `GET /vram-estimate`, `GET /models`, `GET /models/registry`, `GET /bootstrap` |
 | `/api/v1/video` | `video` | `POST /generate`, `GET /status/{job_id}`, `GET /result/{job_id}`, `DELETE /cancel/{job_id}`, `GET /models` |
 | `/api/v1/downloads` | `downloads` | `POST /{huggingface,huggingface/file,url,nltk,civitai/file,civitai/info,civitai/models,civitai/model,civitai/image}`, `GET /status/{job_id}`, `DELETE /cancel/{job_id}` |
+| `/api/v1/stream` | `pii_stream` | `POST /pii` (buffered streaming placeholder restore, caller-supplied vault) |
 | `/api/v1` | `setup` | `POST /install` |
 | `/api/v1/tts` | `tts`, `tts_ws` | `POST /synthesize` (JSON in, WAV bytes out), `GET /models`, `GET /voices`, `WS /ws` |
 | `/api/v1/stt` | `stt` | `POST /transcribe` (multipart file in, `{text, language?}` out), `GET /models`, `WS /stream` |

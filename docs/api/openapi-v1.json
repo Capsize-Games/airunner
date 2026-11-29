@@ -5378,6 +5378,48 @@
         }
       }
     },
+    "/api/v1/stream/pii": {
+      "post": {
+        "tags": [
+          "stream"
+        ],
+        "summary": "Stream Pii",
+        "description": "Restore vault placeholders across the given chunks.",
+        "operationId": "stream_pii_api_v1_stream_pii_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StreamPiiRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StreamPiiResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/downloads/huggingface": {
       "post": {
         "tags": [
@@ -10199,6 +10241,50 @@
         "type": "object",
         "title": "SetupInstallRequest",
         "description": "Declarative setup install configuration."
+      },
+      "StreamPiiRequest": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Chunks"
+          },
+          "vault": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "maxProperties": 200,
+            "title": "Vault"
+          }
+        },
+        "type": "object",
+        "title": "StreamPiiRequest",
+        "description": "Buffered streaming placeholder restore (de-mask) over chunks.\n\nStdlib port of the fork's ``StreamingRestorer`` rules: the\ncaller supplies the vault as an explicit placeholder to\noriginal mapping (no storage on this side, one caller map\nper request). Restored text replaces the longest mapped\nplaceholders first (``[PERSON_10]`` before ``[PERSON_1]``)\nand leaves unknown placeholders untouched. Chunk splits\nnever emit half placeholders: content from the first\nunmatched ``[`` to the stream end stays buffered, and an\nunmatched ``[`` at the end flushes as literal text."
+      },
+      "StreamPiiResponse": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Chunks"
+          },
+          "restored": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Restored",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "StreamPiiResponse",
+        "description": "Restored chunks plus the placeholder occurrence count."
       },
       "TTSHTTPRequest": {
         "properties": {

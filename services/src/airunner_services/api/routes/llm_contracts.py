@@ -595,6 +595,45 @@ class WorldScheduleResponse(BaseModel):
     interval_seconds: float
 
 
+class StreamPiiRequest(BaseModel):
+    """Buffered streaming placeholder restore (de-mask) over chunks.
+
+    Stdlib port of the fork's ``StreamingRestorer`` rules: the
+    caller supplies the vault as an explicit placeholder to
+    original mapping (no storage on this side, one caller map
+    per request). Restored text replaces the longest mapped
+    placeholders first (``[PERSON_10]`` before ``[PERSON_1]``)
+    and leaves unknown placeholders untouched. Chunk splits
+    never emit half placeholders: content from the first
+    unmatched ``[`` to the stream end stays buffered, and an
+    unmatched ``[`` at the end flushes as literal text.
+    """
+
+    chunks: List[str] = Field(default_factory=list, max_length=100)
+    vault: Dict[str, str] = Field(default_factory=dict, max_length=200)
+
+    @model_validator(mode="after")
+    def _validate_bounds(self) -> "StreamPiiRequest":
+        for chunk in self.chunks:
+            if len(chunk) > 8000:
+                raise ValueError("chunk exceeds 8000 characters")
+        for key, value in self.vault.items():
+            if not 1 <= len(key) <= 64:
+                raise ValueError("vault keys must be 1..64 characters")
+            if not 1 <= len(value) <= 1000:
+                raise ValueError(
+                    "vault values must be 1..1000 characters"
+                )
+        return self
+
+
+class StreamPiiResponse(BaseModel):
+    """Restored chunks plus the placeholder occurrence count."""
+
+    chunks: List[str] = Field(default_factory=list, max_length=200)
+    restored: int = Field(default=0, ge=0)
+
+
 def max_ws_message_chars() -> int:
     """Maximum characters allowed in one inbound LLM WebSocket message.
 
@@ -789,6 +828,8 @@ __all__ = [
     "WorldTickChatbotContext",
     "WorldTickRequest",
     "WorldTickResponse",
+    "StreamPiiRequest",
+    "StreamPiiResponse",
     "WorldTickResultItem",
     "ToolCategoriesResponse",
     "ToolClassifierEvaluateRequest",

@@ -71,6 +71,7 @@ POST_ROUTES = (
     "/api/v1/llm/turns/retrieve",
     "/api/v1/world/tick",
     "/api/v1/world/schedule",
+    "/api/v1/stream/pii",
     "/api/v1/llm/rag/backfill",
     "/api/v1/llm/load",
     "/api/v1/llm/unload",
