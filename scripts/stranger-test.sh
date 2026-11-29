@@ -119,6 +119,35 @@ assert swapped, "docopt pin not found in lock"
 open(dst, "w", encoding="utf-8").write("".join(out))
 PY
 
+# llama-cpp-python is the second pin resolved from public sources:
+# the reviewed OSS build ships as a CI-built wheel (Actions artifact
+# for staging), but PyPI carries only the sdist, so the stranger
+# resolves the public version and builds it. Hash-guarded: refuses
+# unless the committed lock matches the reviewed wheel first.
+LLAMA_SHA="533636e23953d1efcf16ddf5862d963405e4bc0bccfc04ba90e9ee7afefefa75"
+LLAMA_SHA="$LLAMA_SHA" python3 - "$WORK_DIR/lock-public.txt" "$WORK_DIR/lock-public-final.txt" <<'PY'
+import os
+import sys
+
+src, dst = sys.argv[1], sys.argv[2]
+sha = os.environ["LLAMA_SHA"]
+lines = open(src, encoding="utf-8").read().splitlines(keepends=True)
+out, swapped, i = [], False, 0
+while i < len(lines):
+    if not swapped and lines[i].startswith("llama-cpp-python=="):
+        assert "ae7e4d77" in lines[i + 1], "llama lock hash drifted; refusing to rewrite"
+        out.append("llama-cpp-python==0.3.21 \\\n")
+        out.append(f"    --hash=sha256:{sha}\n")
+        i += 2  # consume pin line and its single hash line
+        swapped = True
+        continue
+    out.append(lines[i])
+    i += 1
+assert swapped, "llama-cpp-python pin not found in lock"
+open(dst, "w", encoding="utf-8").write("".join(out))
+PY
+mv "$WORK_DIR/lock-public-final.txt" "$WORK_DIR/lock-public.txt"
+
 
 log "creating venv (python ${PYTHON_REV})"
 if ! command -v uv >/dev/null; then

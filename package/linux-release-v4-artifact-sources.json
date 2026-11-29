@@ -1677,19 +1677,29 @@
    ]
   },
   {
-   "filename": "llama_cpp_python-0.3.21.tar.gz",
+   "filename": "llama_cpp_python-0.3.21+capsize.3-py3-none-linux_x86_64.whl",
    "name": "llama-cpp-python",
-   "sha256": "533636e23953d1efcf16ddf5862d963405e4bc0bccfc04ba90e9ee7afefefa75",
-   "size_bytes": 67604365,
+   "sha256": "ae7e4d77cdaba651bdbda4f1728f5d0f66a571df470914f11fe2fa4ea29442a6",
+   "size_bytes": 154412859,
    "source": {
-    "filename": "llama_cpp_python-0.3.21.tar.gz",
-    "kind": "https",
-    "sha256": "533636e23953d1efcf16ddf5862d963405e4bc0bccfc04ba90e9ee7afefefa75",
-    "size_bytes": 67604365,
-    "url": "https://files.pythonhosted.org/packages/e6/0f/17c0e400ed17094b360e3bcc07e7fbca890e0042a5a1e9dabb056693d57f/llama_cpp_python-0.3.21.tar.gz"
+    "archive_sha256": "ac050c5efbd29d5b28b99b4029ee8cab22dd09a82e6f7fb9e3199996b8df9bb3",
+    "artifact_created_at": "2026-11-27T15:26:24Z",
+    "artifact_expires_at": "2027-02-25T15:25:36Z",
+    "artifact_id": 15210548568,
+    "artifact_name": "llama-cpp-python-capsize3-notice-complete",
+    "kind": "actions_artifact",
+    "max_archive_bytes": 1073741824,
+    "observed_archive_size_bytes": 153731682,
+    "repo": "Capsize-Games/airunner",
+    "run_id": 46024800678,
+    "source_revision": "e4012e618dee1ee0456683193bca3f1c345c576a",
+    "workflow": "/.github/workflows/cuda-notice-complete-candidate.yml",
+    "durable_release_url": "https://github.com/Capsize-Games/airunner/releases/download/v6.1.9/llama_cpp_python-0.3.21+capsize.3-py3-none-linux_x86_64.whl"
    },
-   "version": "0.3.21",
-   "wheel_tags": []
+   "version": "0.3.21+capsize.3",
+   "wheel_tags": [
+    "py3-none-linux_x86_64"
+   ]
   },
   {
    "filename": "llvmlite-0.50.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
@@ -4267,7 +4277,7 @@
  ],
  "schema_version": 1,
  "selected_count": 245,
- "selected_lock_sha256": "89039a90f519178579d5e0eea7b9344df82e359aca85d58128aa7962ea00c637",
+ "selected_lock_sha256": "8d842ad1d622bbc64a43cff6680be4386f0363daa2fad659edae281e750eca3b",
  "status": "candidate-only; not activated",
  "target": {
   "architecture": "x86_64",

@@ -113,7 +113,7 @@ _REVIEWED_RAG = [
 
 #: Reviewed llm-native runtime pins (services/setup.py:168-190).
 _REVIEWED_LLM_NATIVE = [
-    "llama-cpp-python==0.3.21",
+    "llama-cpp-python==0.3.21+capsize.3",
     "bitsandbytes==0.46.1",
     "cryptography==50.0.2",
     "sumy==0.11.0",

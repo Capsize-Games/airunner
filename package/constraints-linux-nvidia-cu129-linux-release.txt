@@ -196,8 +196,8 @@ lingua-language-detector==2.1.0 \
     --hash=sha256:f154830ed190a0b0cdb5983a3a92b7456a4b097eca96843352d26d86ade5fb12
 llama-cloud==0.1.23 \
     --hash=sha256:ce95b0705d85c99b3b27b0af0d16a17d9a81b14c96bf13c1063a1bd13d8d0446
-llama-cpp-python==0.3.21 \
-    --hash=sha256:533636e23953d1efcf16ddf5862d963405e4bc0bccfc04ba90e9ee7afefefa75
+llama-cpp-python==0.3.21+capsize.3 \
+    --hash=sha256:ae7e4d77cdaba651bdbda4f1728f5d0f66a571df470914f11fe2fa4ea29442a6
 llvmlite==0.50.0 \
     --hash=sha256:425845f415a06dc50db08db033c6b568e0d85c4937e932c605a4d49e1514b2da
 loguru==0.7.3 \
