@@ -10,10 +10,12 @@ from .admission_budget import AdmissionBudget
 GENERATION_PATHS = frozenset({
     "/api/chat", "/api/generate", "/api/embed", "/api/embeddings",
     "/v1/chat/completions", "/llm/generate", "/llm/generate_batch",
-    "/api/v1/llm/chat", "/api/v1/llm/completion", "/art",
-    "/api/v1/art/generate", "/api/v1/tts/synthesize",
-    "/api/v1/stt/transcribe", "/api/v1/llm/rag/index",
-    "/api/v1/llm/rag/reindex",
+    "/api/v1/llm/chat", "/api/v1/llm/completion",
+    "/api/v1/llm/dialogue", "/api/v1/llm/tools/execute",
+    "/art", "/api/v1/art/generate", "/api/v1/art/png/validate",
+    "/api/v1/tts/synthesize", "/api/v1/stt/transcribe",
+    "/api/v1/llm/rag/index", "/api/v1/llm/rag/reindex",
+    "/api/v1/llm/rag/backfill",
 })
 
 

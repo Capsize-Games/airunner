@@ -3,7 +3,7 @@
 import base64
 import io
 import os
-from typing import List, Literal, Optional
+from typing import Any, List, Literal, Optional
 
 from PIL import Image
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -92,6 +92,13 @@ class GenerationRequest(BaseModel):
     negative_prompt: Optional[str] = Field(
         default="", max_length=_max_prompt_chars()
     )
+    # Full generation params surface (additive): checkpoint selection
+    # aliases ``model`` — a web caller may send either. Scheduler and
+    # generation dims above complete the set; all fields are optional
+    # so existing prompt-only callers are unaffected.
+    checkpoint: Optional[str] = Field(
+        default=None, max_length=1024
+    )
     width: int = Field(
         default=_DEFAULT_CAPABILITIES.default_width,
         ge=_DEFAULT_CAPABILITIES.min_width,
@@ -120,6 +127,17 @@ class GenerationRequest(BaseModel):
     )
     image_b64: Optional[str] = None
     skip_auto_export: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fold_checkpoint_into_model(cls, data: Any) -> Any:
+        """Alias ``checkpoint`` to ``model`` (additive, v1)."""
+        if isinstance(data, dict):
+            checkpoint = data.get("checkpoint")
+            if checkpoint and not data.get("model"):
+                data = dict(data)
+                data["model"] = checkpoint
+        return data
 
     @field_validator("image_b64")
     @classmethod

@@ -113,6 +113,69 @@ class ModelInfo(BaseModel):
     size_mb: Optional[int] = None
 
 
+class DialogueRequest(BaseModel):
+    """Single-turn dialogue request (ChatModelFactory delegate).
+
+    Either ``prompt`` or ``messages`` must be provided.
+    """
+
+    prompt: Optional[str] = Field(default=None, max_length=16000)
+    messages: Optional[List[ChatMessage]] = None
+    model: Optional[str] = None
+    gguf_runtime_profile: Optional[str] = None
+    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+    max_tokens: Optional[int] = Field(default=None, ge=1, le=8192)
+    enable_thinking: Optional[bool] = None
+
+    @model_validator(mode="after")
+    def _require_input(self) -> "DialogueRequest":
+        has_prompt = bool(self.prompt and self.prompt.strip())
+        has_messages = bool(self.messages)
+        if not has_prompt and not has_messages:
+            raise ValueError("prompt or messages is required")
+        if has_prompt and len(self.prompt) > 16000:
+            raise ValueError("prompt too long")
+        return self
+
+
+class DialogueResponse(BaseModel):
+    """Single-turn dialogue response with usage."""
+
+    text: str
+    finish_reason: str
+    usage: Dict[str, Any] = Field(default_factory=dict)
+    model: str = "default"
+
+
+class ToolExecuteRequest(BaseModel):
+    """Cheap-model tool-loop request (bound tools + seeded categories)."""
+
+    prompt: str = Field(..., min_length=1, max_length=16000)
+    selected_categories: Optional[List[str]] = Field(
+        default=None, max_length=32
+    )
+    conversation_id: Optional[int] = None
+    max_iterations: int = Field(default=6, ge=1, le=12)
+    bound_tools: Optional[List[str]] = Field(default=None, max_length=32)
+
+
+class ToolExecuteResponse(BaseModel):
+    """Result of one cheap-model tool loop."""
+
+    tools_executed: bool = False
+    clarification_note: Optional[str] = None
+    executed_categories: List[str] = Field(default_factory=list)
+    tool_results: List[str] = Field(default_factory=list)
+    attempted_categories: List[str] = Field(default_factory=list)
+
+
+class ToolCategoriesResponse(BaseModel):
+    """Catalog of tool categories and seeded cheap-stage categories."""
+
+    categories: List[str] = Field(default_factory=list)
+    seeded_categories: List[str] = Field(default_factory=list)
+
+
 class ModelLoadRequest(BaseModel):
     """Model load request."""
 
@@ -292,11 +355,16 @@ __all__ = [
     "ChatMessage",
     "CompletionRequest",
     "CompletionResponse",
+    "DialogueRequest",
+    "DialogueResponse",
     "LLMStreamMessage",
     "LLMStreamValidationError",
     "ModelInfo",
     "ModelLoadRequest",
     "RagIndexRequest",
+    "ToolCategoriesResponse",
+    "ToolExecuteRequest",
+    "ToolExecuteResponse",
     "WebSocketRateLimiter",
     "default_connection_rate_limit_max_requests",
     "default_rate_limit_max_requests",

@@ -10,15 +10,23 @@ from .llm_contracts import (
     ChatMessage,
     CompletionRequest,
     CompletionResponse,
+    DialogueRequest,
+    DialogueResponse,
     ModelInfo,
     ModelLoadRequest,
     RagIndexRequest,
+    ToolCategoriesResponse,
+    ToolExecuteRequest,
+    ToolExecuteResponse,
 )
 from .llm_generation_routes import router as generation_router
 from .llm_local_routes import router as local_router
 from .llm_model_routes import router as model_router
 from .llm_rag_routes import router as rag_router
 from .llm_stream_routes import router as stream_router
+from .llm_dialogue_routes import router as dialogue_router
+from .llm_tool_execution_routes import router as tool_router
+from .llm_backfill_routes import router as backfill_router
 
 router = APIRouter()
 router.include_router(generation_router)
@@ -26,6 +34,9 @@ router.include_router(local_router)
 router.include_router(model_router)
 router.include_router(rag_router)
 router.include_router(stream_router)
+router.include_router(dialogue_router)
+router.include_router(tool_router)
+router.include_router(backfill_router)
 
 __all__ = [
     "ChatCompletionRequest",
@@ -33,8 +44,13 @@ __all__ = [
     "ChatMessage",
     "CompletionRequest",
     "CompletionResponse",
+    "DialogueRequest",
+    "DialogueResponse",
     "ModelInfo",
     "ModelLoadRequest",
     "RagIndexRequest",
+    "ToolCategoriesResponse",
+    "ToolExecuteRequest",
+    "ToolExecuteResponse",
     "router",
 ]

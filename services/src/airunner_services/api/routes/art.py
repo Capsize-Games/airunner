@@ -22,12 +22,14 @@ from .art_contracts import (
 )
 from .art_generation_routes import router as generation_router
 from .art_management_routes import router as management_router
+from .art_validation_routes import router as validation_router
 
 router = APIRouter()
 router.include_router(generation_router)
 router.include_router(management_router)
 router.include_router(catalog_router)
 router.include_router(catalog_bootstrap_router)
+router.include_router(validation_router)
 # The vram route module imports torch at module import time; the API server
 # must be importable (and testable) in torch-free installs, so the router is
 # attached lazily here (issue #2054).
