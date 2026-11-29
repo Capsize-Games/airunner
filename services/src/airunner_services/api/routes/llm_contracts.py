@@ -522,6 +522,79 @@ class RagIndexRequest(BaseModel):
     file_paths: Optional[List[str]] = Field(default=None, max_length=64)
 
 
+class WorldTickChatbotContext(BaseModel):
+    """Tier context for one chatbot in a tick request."""
+
+    chatbot_id: int = Field(..., ge=0)
+    tier: str = Field(..., min_length=1, max_length=32)
+
+
+class WorldTickRequest(BaseModel):
+    """Advance one world tick with caller-supplied tier context."""
+
+    chatbots: List[WorldTickChatbotContext] = Field(
+        default_factory=list, max_length=100
+    )
+    tick_seconds: Optional[float] = Field(
+        default=None, ge=0, le=86400.0
+    )
+
+
+class WorldTickResultItem(BaseModel):
+    """Per-chatbot outcome of one tick advance."""
+
+    chatbot_id: int
+    tier: str
+    ticked: bool
+    skipped_reason: Optional[str] = Field(default=None, max_length=64)
+
+
+class WorldTickResponse(BaseModel):
+    """Result of one world tick advance."""
+
+    tick: int
+    clock_seconds: float
+    num_bots: int
+    num_ticked: int
+    results: List[WorldTickResultItem] = Field(
+        default_factory=list, max_length=100
+    )
+
+
+class WorldStatusResponse(BaseModel):
+    """Current world-tick tier/state summary."""
+
+    tick: int
+    clock_seconds: float
+    num_scheduled: int
+    tiers: Dict[str, int] = Field(default_factory=dict)
+    last_tick_by_bot: Dict[str, float] = Field(
+        default_factory=dict
+    )
+
+
+class WorldScheduleRequest(BaseModel):
+    """Register one scheduled world update."""
+
+    schedule_id: Optional[str] = Field(
+        default=None, min_length=1, max_length=128
+    )
+    chatbot_id: int = Field(..., ge=0)
+    tier: str = Field(default="active", min_length=1, max_length=32)
+    interval_seconds: Optional[float] = Field(
+        default=None, ge=1.0, le=604800.0
+    )
+
+
+class WorldScheduleResponse(BaseModel):
+    """One registered scheduled world update."""
+
+    schedule_id: str
+    chatbot_id: int
+    tier: str
+    interval_seconds: float
+
+
 def max_ws_message_chars() -> int:
     """Maximum characters allowed in one inbound LLM WebSocket message.
 
@@ -710,6 +783,13 @@ __all__ = [
     "ModelInfo",
     "ModelLoadRequest",
     "RagIndexRequest",
+    "WorldScheduleRequest",
+    "WorldScheduleResponse",
+    "WorldStatusResponse",
+    "WorldTickChatbotContext",
+    "WorldTickRequest",
+    "WorldTickResponse",
+    "WorldTickResultItem",
     "ToolCategoriesResponse",
     "ToolClassifierEvaluateRequest",
     "ToolClassifierEvaluateResponse",

@@ -48,6 +48,7 @@ GET_ROUTES = (
     "/api/v1/video/result/{job_id}",
     "/api/v1/catalog/bootstrap",
     "/api/v1/downloads/status/{job_id}",
+    "/api/v1/world/status",
 )
 
 POST_ROUTES = (
@@ -68,6 +69,8 @@ POST_ROUTES = (
     "/api/v1/llm/checkpoint/messages/deserialize",
     "/api/v1/llm/turns/accumulate",
     "/api/v1/llm/turns/retrieve",
+    "/api/v1/world/tick",
+    "/api/v1/world/schedule",
     "/api/v1/llm/rag/backfill",
     "/api/v1/llm/load",
     "/api/v1/llm/unload",

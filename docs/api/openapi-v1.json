@@ -5272,6 +5272,112 @@
         }
       }
     },
+    "/api/v1/world/tick": {
+      "post": {
+        "tags": [
+          "world"
+        ],
+        "summary": "Tick World",
+        "description": "Advance one tick; tick due bots per tier gating.",
+        "operationId": "tick_world_api_v1_world_tick_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorldTickRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorldTickResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/world/status": {
+      "get": {
+        "tags": [
+          "world"
+        ],
+        "summary": "World Status",
+        "description": "Report the current tick count and per-tier schedule counts.",
+        "operationId": "world_status_api_v1_world_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorldStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/world/schedule": {
+      "post": {
+        "tags": [
+          "world"
+        ],
+        "summary": "Schedule World Update",
+        "description": "Register a scheduled update; re-registering replaces.",
+        "operationId": "schedule_world_update_api_v1_world_schedule_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorldScheduleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorldScheduleResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/downloads/huggingface": {
       "post": {
         "tags": [
@@ -11269,6 +11375,244 @@
         ],
         "title": "VoiceCatalogResponse",
         "description": "Real voice identifiers exposed by a configured TTS catalog."
+      },
+      "WorldScheduleRequest": {
+        "properties": {
+          "schedule_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule Id"
+          },
+          "chatbot_id": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Chatbot Id"
+          },
+          "tier": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Tier",
+            "default": "active"
+          },
+          "interval_seconds": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 604800.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "chatbot_id"
+        ],
+        "title": "WorldScheduleRequest",
+        "description": "Register one scheduled world update."
+      },
+      "WorldScheduleResponse": {
+        "properties": {
+          "schedule_id": {
+            "type": "string",
+            "title": "Schedule Id"
+          },
+          "chatbot_id": {
+            "type": "integer",
+            "title": "Chatbot Id"
+          },
+          "tier": {
+            "type": "string",
+            "title": "Tier"
+          },
+          "interval_seconds": {
+            "type": "number",
+            "title": "Interval Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "schedule_id",
+          "chatbot_id",
+          "tier",
+          "interval_seconds"
+        ],
+        "title": "WorldScheduleResponse",
+        "description": "One registered scheduled world update."
+      },
+      "WorldStatusResponse": {
+        "properties": {
+          "tick": {
+            "type": "integer",
+            "title": "Tick"
+          },
+          "clock_seconds": {
+            "type": "number",
+            "title": "Clock Seconds"
+          },
+          "num_scheduled": {
+            "type": "integer",
+            "title": "Num Scheduled"
+          },
+          "tiers": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Tiers"
+          },
+          "last_tick_by_bot": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Last Tick By Bot"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tick",
+          "clock_seconds",
+          "num_scheduled"
+        ],
+        "title": "WorldStatusResponse",
+        "description": "Current world-tick tier/state summary."
+      },
+      "WorldTickChatbotContext": {
+        "properties": {
+          "chatbot_id": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Chatbot Id"
+          },
+          "tier": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Tier"
+          }
+        },
+        "type": "object",
+        "required": [
+          "chatbot_id",
+          "tier"
+        ],
+        "title": "WorldTickChatbotContext",
+        "description": "Tier context for one chatbot in a tick request."
+      },
+      "WorldTickRequest": {
+        "properties": {
+          "chatbots": {
+            "items": {
+              "$ref": "#/components/schemas/WorldTickChatbotContext"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Chatbots"
+          },
+          "tick_seconds": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tick Seconds"
+          }
+        },
+        "type": "object",
+        "title": "WorldTickRequest",
+        "description": "Advance one world tick with caller-supplied tier context."
+      },
+      "WorldTickResponse": {
+        "properties": {
+          "tick": {
+            "type": "integer",
+            "title": "Tick"
+          },
+          "clock_seconds": {
+            "type": "number",
+            "title": "Clock Seconds"
+          },
+          "num_bots": {
+            "type": "integer",
+            "title": "Num Bots"
+          },
+          "num_ticked": {
+            "type": "integer",
+            "title": "Num Ticked"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/WorldTickResultItem"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Results"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tick",
+          "clock_seconds",
+          "num_bots",
+          "num_ticked"
+        ],
+        "title": "WorldTickResponse",
+        "description": "Result of one world tick advance."
+      },
+      "WorldTickResultItem": {
+        "properties": {
+          "chatbot_id": {
+            "type": "integer",
+            "title": "Chatbot Id"
+          },
+          "tier": {
+            "type": "string",
+            "title": "Tier"
+          },
+          "ticked": {
+            "type": "boolean",
+            "title": "Ticked"
+          },
+          "skipped_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skipped Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "chatbot_id",
+          "tier",
+          "ticked"
+        ],
+        "title": "WorldTickResultItem",
+        "description": "Per-chatbot outcome of one tick advance."
       },
       "airunner_services__api__routes__art_contracts__ModelInfo": {
         "properties": {

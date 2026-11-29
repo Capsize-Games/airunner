@@ -40,6 +40,7 @@ from airunner_services.api.routes import (
     tts,
     tts_ws,
     video,
+    world_tick_routes,
 )
 from airunner_services.api.routes.client_bundle import mount_client_bundle
 from airunner_services.api.routes import legacy as legacy_routes
@@ -343,6 +344,7 @@ _ROUTER_REGISTRATIONS = (
     (domain_resources.workspace_router, "/api/v1/workspace", ["workspace"]),
     (art.router, "/api/v1/art", ["art"]),
     (video.router, "/api/v1/video", ["video"]),
+    (world_tick_routes.router, "/api/v1/world", ["world"]),
     (downloads.router, "/api/v1/downloads", ["downloads"]),
     (setup.router, "/api/v1", ["setup"]),
     (tts.router, "/api/v1/tts", ["tts"]),
