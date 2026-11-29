@@ -711,20 +711,21 @@
    ]
   },
   {
-   "filename": "docopt-0.6.2.tar.gz",
+   "filename": "docopt-0.6.2-py2.py3-none-any.whl",
    "name": "docopt",
-   "sha256": "49b3a825280bd66b3aa83585ef59c4a8c82f2c8a522dbe754a8bc8d08c85c491",
-   "size_bytes": 25901,
+   "sha256": "8423591f153f451e5ef653763edd922b9298e06071e0bcdfbc42bec8181a0d06",
+   "size_bytes": 13781,
    "source": {
-    "filename": "docopt-0.6.2.tar.gz",
-    "kind": "https",
-    "sha256": "49b3a825280bd66b3aa83585ef59c4a8c82f2c8a522dbe754a8bc8d08c85c491",
-    "size_bytes": 25901,
-    "url": "https://files.pythonhosted.org/packages/a2/55/8f8cab2afd404cf578136ef2cc5dfb50baa1761b68c9da1fb1e4eed343c9/docopt-0.6.2.tar.gz"
+    "filename": "docopt-0.6.2-py2.py3-none-any.whl",
+    "kind": "repo_wheelhouse",
+    "path": "package/wheelhouse/docopt-0.6.2-py2.py3-none-any.whl",
+    "sha256": "8423591f153f451e5ef653763edd922b9298e06071e0bcdfbc42bec8181a0d06",
+    "size_bytes": 13781
    },
    "version": "0.6.2",
    "wheel_tags": [
-    "sdist"
+    "py2-none-any",
+    "py3-none-any"
    ]
   },
   {
@@ -4266,7 +4267,7 @@
  ],
  "schema_version": 1,
  "selected_count": 245,
- "selected_lock_sha256": "0ba4ffd6f5b3c1474f4a87cdc6a6964a3fd4cbc09bd914e74d1181388e13d549",
+ "selected_lock_sha256": "89039a90f519178579d5e0eea7b9344df82e359aca85d58128aa7962ea00c637",
  "status": "candidate-only; not activated",
  "target": {
   "architecture": "x86_64",

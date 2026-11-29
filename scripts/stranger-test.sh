@@ -85,7 +85,40 @@ LOCK_SHA="$(sha256sum "$LOCK_REL" | cut -d' ' -f1)"
 # airunner-common 6.1.8 now ships on PyPI; the lock pin resolves
 # from the public index directly (the former GitHub-URL rewrite
 # is retired).
-cp "$LOCK_REL" "$WORK_DIR/lock-public.txt"
+# docopt is the one pin resolved from the in-clone reviewed wheel:
+# PyPI carries only the sdist, whose bytes differ from the recorded
+# wheel hash, so the wheel is used hash-verified (same precedent as
+# the retired common-wheel rewrite).
+DOCOPT_WHEEL="$WORK_DIR/src/package/wheelhouse/docopt-0.6.2-py2.py3-none-any.whl"
+DOCOPT_SHA="8423591f153f451e5ef653763edd922b9298e06071e0bcdfbc42bec8181a0d06"
+test -f "$DOCOPT_WHEEL" || { echo "ERROR: documented wheel $DOCOPT_WHEEL missing" >&2; exit 1; }
+DOCOPT_WHEEL_SHA="$(sha256sum "$DOCOPT_WHEEL" | cut -d' ' -f1)"
+[ "$DOCOPT_WHEEL_SHA" = "$DOCOPT_SHA" ] || { echo "ERROR: docopt wheel hash drifted" >&2; exit 1; }
+DOCOPT_URL="file://$DOCOPT_WHEEL"
+DOCOPT_URL="$DOCOPT_URL" python3 - "$LOCK_REL" "$WORK_DIR/lock-public.txt" <<'PY'
+import os
+import sys
+
+src, dst = sys.argv[1], sys.argv[2]
+url = os.environ["DOCOPT_URL"]
+lines = open(src, encoding="utf-8").read().splitlines(keepends=True)
+out, swapped, i = [], False, 0
+while i < len(lines):
+    if not swapped and lines[i].startswith("docopt=="):
+        assert "8423591f" in lines[i + 1], "docopt lock hash drifted; refusing to rewrite"
+        # Bare path, not file:// : uv's direct-URL parser rejects a
+        # file:// path carrying the continuation backslash. The hash
+        # line stays for --require-hashes verification of the bytes.
+        out.append(f"docopt @ {url.removeprefix('file://')} \\\n")
+        i += 1  # keep the hash line: the wheel bytes verify against it
+        swapped = True
+        continue
+    out.append(lines[i])
+    i += 1
+assert swapped, "docopt pin not found in lock"
+open(dst, "w", encoding="utf-8").write("".join(out))
+PY
+
 
 log "creating venv (python ${PYTHON_REV})"
 if ! command -v uv >/dev/null; then
