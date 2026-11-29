@@ -429,6 +429,87 @@ class ToolClassifyResponse(BaseModel):
     seeded_categories: List[str] = Field(default_factory=list)
 
 
+class ToolClassifierExample(BaseModel):
+    """One labeled prompt for TF-IDF training (additive v1)."""
+
+    prompt: str = Field(..., min_length=1, max_length=8000)
+    categories: List[str] = Field(default_factory=list, max_length=8)
+
+
+class ToolClassifierTrainRequest(BaseModel):
+    """Train TF-IDF centroid from labeled examples (additive v1)."""
+
+    examples: List[ToolClassifierExample] = Field(
+        ..., min_length=1, max_length=500
+    )
+    model_id: Optional[str] = Field(default=None, max_length=128)
+    max_features: int = Field(default=2000, ge=1, le=5000)
+
+
+class ToolClassifierTrainResponse(BaseModel):
+    """Trained TF-IDF centroid metadata (bounded output)."""
+
+    model_id: str
+    categories: List[str] = Field(default_factory=list)
+    vocabulary: List[str] = Field(default_factory=list)
+    idf: Dict[str, float] = Field(default_factory=dict)
+    coefficients: Dict[str, Dict[str, float]] = Field(
+        default_factory=dict
+    )
+    num_examples: int = 0
+    num_features: int = 0
+    method: str = "tfidf-centroid"
+
+
+class ToolClassifierEvaluateRequest(BaseModel):
+    """Evaluate stored classifier on held-out examples."""
+
+    model_id: Optional[str] = Field(default=None, max_length=128)
+    examples: List[ToolClassifierExample] = Field(
+        ..., min_length=1, max_length=500
+    )
+    max_mismatches: int = Field(default=10, ge=0, le=50)
+    threshold: float = Field(default=0.05, ge=0.0, le=1.0)
+
+
+class ToolClassifierEvaluateResponse(BaseModel):
+    """Accuracy and confusion for one stored classifier."""
+
+    model_id: str
+    n_total: int = 0
+    n_agree: int = 0
+    accuracy: float = 0.0
+    confusion: Dict[str, Dict[str, int]] = Field(
+        default_factory=dict
+    )
+    per_label: Dict[str, Dict[str, float]] = Field(
+        default_factory=dict
+    )
+    mismatches: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class ToolClassifierScoreRequest(BaseModel):
+    """Score one prompt with a stored classifier (additive v1)."""
+
+    model_id: Optional[str] = Field(default=None, max_length=128)
+    prompt: str = Field(..., min_length=1, max_length=16000)
+    max_categories: int = Field(default=2, ge=1, le=8)
+    allowed_categories: Optional[List[str]] = Field(
+        default=None, max_length=32
+    )
+    threshold: float = Field(default=0.05, ge=0.0, le=1.0)
+
+
+class ToolClassifierScoreResponse(BaseModel):
+    """One prompt scored by a stored TF-IDF centroid model."""
+
+    categories: List[str] = Field(default_factory=list)
+    primary: Optional[str] = None
+    scores: Dict[str, float] = Field(default_factory=dict)
+    model_id: str = ""
+    trained_categories: List[str] = Field(default_factory=list)
+
+
 class ModelLoadRequest(BaseModel):
     """Model load request."""
 
@@ -630,6 +711,13 @@ __all__ = [
     "ModelLoadRequest",
     "RagIndexRequest",
     "ToolCategoriesResponse",
+    "ToolClassifierEvaluateRequest",
+    "ToolClassifierEvaluateResponse",
+    "ToolClassifierExample",
+    "ToolClassifierScoreRequest",
+    "ToolClassifierScoreResponse",
+    "ToolClassifierTrainRequest",
+    "ToolClassifierTrainResponse",
     "ToolClassifyRequest",
     "ToolClassifyResponse",
     "ToolExecuteRequest",

@@ -32,6 +32,9 @@ from .llm_turn_bridge_routes import router as turn_bridge_router
 from .llm_tool_classification_routes import (
     router as tool_classification_router,
 )
+from .llm_tool_classifier_routes import (
+    router as tool_classifier_router,
+)
 
 router = APIRouter()
 router.include_router(generation_router)
@@ -45,6 +48,7 @@ router.include_router(backfill_router)
 router.include_router(checkpointer_router)
 router.include_router(turn_bridge_router)
 router.include_router(tool_classification_router)
+router.include_router(tool_classifier_router)
 
 __all__ = [
     "ChatCompletionRequest",

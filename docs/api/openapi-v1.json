@@ -1239,7 +1239,7 @@
           "llm"
         ],
         "summary": "Accumulate Turn",
-        "description": "Append one turn to the thread's context store.\n\nAdditive surface so the web per-turn bridge need not\nimport the fork turn store. Retrieval is read-only and\ndeterministic over the appended turns.",
+        "description": "Append one turn to the thread's context store.\n\nAdditive surface so the web per-turn bridge need not\nimport the fork turn store. Retrieval is read-only and\ndeterministic over the appended turns. ``concern``,\n``voice`` and ``events`` are bridge state carried on the\nturn and echoed back (excluded when not supplied).",
         "operationId": "accumulate_turn_api_v1_llm_turns_accumulate_post",
         "requestBody": {
           "content": {
@@ -1281,7 +1281,7 @@
           "llm"
         ],
         "summary": "Retrieve Turns",
-        "description": "Retrieve turns ranked by token overlap with the query.\n\nAn unknown thread is an empty result (never 500/404).",
+        "description": "Retrieve turns ranked by token overlap with the query.\n\nAn unknown thread is an empty result (never 500/404).\n``mode=\"semantic\"`` uses the same deterministic token-overlap\nranking (this service has no embedding model); ``min_score``\ndrops turns scoring below it; ``include_bridge_state``\nattaches each turn's stored concern/voice/events.",
         "operationId": "retrieve_turns_api_v1_llm_turns_retrieve_post",
         "requestBody": {
           "content": {
@@ -1342,6 +1342,132 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ToolClassifyResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/llm/tools/classify/train": {
+      "post": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Train Classifier",
+        "description": "Fit TF-IDF centroids on labeled prompt->categories.",
+        "operationId": "train_classifier_api_v1_llm_tools_classify_train_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ToolClassifierTrainRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolClassifierTrainResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/llm/tools/classify/score": {
+      "post": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Score Classifier",
+        "description": "Apply a stored classifier to one prompt.",
+        "operationId": "score_classifier_api_v1_llm_tools_classify_score_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ToolClassifierScoreRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolClassifierScoreResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/llm/tools/classify/evaluate": {
+      "post": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Evaluate Classifier",
+        "description": "Score a stored classifier on held-out examples.",
+        "operationId": "evaluate_classifier_api_v1_llm_tools_classify_evaluate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ToolClassifierEvaluateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolClassifierEvaluateResponse"
                 }
               }
             }
@@ -10059,6 +10185,331 @@
         "title": "ToolCategoriesResponse",
         "description": "Catalog of tool categories and seeded cheap-stage categories."
       },
+      "ToolClassifierEvaluateRequest": {
+        "properties": {
+          "model_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Id"
+          },
+          "examples": {
+            "items": {
+              "$ref": "#/components/schemas/ToolClassifierExample"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Examples"
+          },
+          "max_mismatches": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 0.0,
+            "title": "Max Mismatches",
+            "default": 10
+          },
+          "threshold": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Threshold",
+            "default": 0.05
+          }
+        },
+        "type": "object",
+        "required": [
+          "examples"
+        ],
+        "title": "ToolClassifierEvaluateRequest",
+        "description": "Evaluate stored classifier on held-out examples."
+      },
+      "ToolClassifierEvaluateResponse": {
+        "properties": {
+          "model_id": {
+            "type": "string",
+            "title": "Model Id"
+          },
+          "n_total": {
+            "type": "integer",
+            "title": "N Total",
+            "default": 0
+          },
+          "n_agree": {
+            "type": "integer",
+            "title": "N Agree",
+            "default": 0
+          },
+          "accuracy": {
+            "type": "number",
+            "title": "Accuracy",
+            "default": 0.0
+          },
+          "confusion": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Confusion"
+          },
+          "per_label": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Per Label"
+          },
+          "mismatches": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Mismatches"
+          }
+        },
+        "type": "object",
+        "required": [
+          "model_id"
+        ],
+        "title": "ToolClassifierEvaluateResponse",
+        "description": "Accuracy and confusion for one stored classifier."
+      },
+      "ToolClassifierExample": {
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Prompt"
+          },
+          "categories": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Categories"
+          }
+        },
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "title": "ToolClassifierExample",
+        "description": "One labeled prompt for TF-IDF training (additive v1)."
+      },
+      "ToolClassifierScoreRequest": {
+        "properties": {
+          "model_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Id"
+          },
+          "prompt": {
+            "type": "string",
+            "maxLength": 16000,
+            "minLength": 1,
+            "title": "Prompt"
+          },
+          "max_categories": {
+            "type": "integer",
+            "maximum": 8.0,
+            "minimum": 1.0,
+            "title": "Max Categories",
+            "default": 2
+          },
+          "allowed_categories": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Categories"
+          },
+          "threshold": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Threshold",
+            "default": 0.05
+          }
+        },
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "title": "ToolClassifierScoreRequest",
+        "description": "Score one prompt with a stored classifier (additive v1)."
+      },
+      "ToolClassifierScoreResponse": {
+        "properties": {
+          "categories": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Categories"
+          },
+          "primary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary"
+          },
+          "scores": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Scores"
+          },
+          "model_id": {
+            "type": "string",
+            "title": "Model Id",
+            "default": ""
+          },
+          "trained_categories": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Trained Categories"
+          }
+        },
+        "type": "object",
+        "title": "ToolClassifierScoreResponse",
+        "description": "One prompt scored by a stored TF-IDF centroid model."
+      },
+      "ToolClassifierTrainRequest": {
+        "properties": {
+          "examples": {
+            "items": {
+              "$ref": "#/components/schemas/ToolClassifierExample"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Examples"
+          },
+          "model_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Id"
+          },
+          "max_features": {
+            "type": "integer",
+            "maximum": 5000.0,
+            "minimum": 1.0,
+            "title": "Max Features",
+            "default": 2000
+          }
+        },
+        "type": "object",
+        "required": [
+          "examples"
+        ],
+        "title": "ToolClassifierTrainRequest",
+        "description": "Train TF-IDF centroid from labeled examples (additive v1)."
+      },
+      "ToolClassifierTrainResponse": {
+        "properties": {
+          "model_id": {
+            "type": "string",
+            "title": "Model Id"
+          },
+          "categories": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Categories"
+          },
+          "vocabulary": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Vocabulary"
+          },
+          "idf": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Idf"
+          },
+          "coefficients": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Coefficients"
+          },
+          "num_examples": {
+            "type": "integer",
+            "title": "Num Examples",
+            "default": 0
+          },
+          "num_features": {
+            "type": "integer",
+            "title": "Num Features",
+            "default": 0
+          },
+          "method": {
+            "type": "string",
+            "title": "Method",
+            "default": "tfidf-centroid"
+          }
+        },
+        "type": "object",
+        "required": [
+          "model_id"
+        ],
+        "title": "ToolClassifierTrainResponse",
+        "description": "Trained TF-IDF centroid metadata (bounded output)."
+      },
       "ToolClassifyRequest": {
         "properties": {
           "prompt": {
@@ -10318,6 +10769,46 @@
               }
             ],
             "title": "Metadata"
+          },
+          "concern": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Concern"
+          },
+          "voice": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voice"
+          },
+          "events": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array",
+                "maxItems": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Events"
           }
         },
         "type": "object",
@@ -10326,7 +10817,7 @@
           "content"
         ],
         "title": "TurnAccumulateRequest",
-        "description": "One per-turn context accumulation write."
+        "description": "One per-turn context accumulation write.\n\n``concern``/``voice``/``events`` are additive bridge state: the\nper-turn fork reads them from chatbot state\n(``world_state.active_concern``, latest voice sample, unsurfaced\nstory events) at prompt time. Carrying them on the turn lets an\nengine retrieval surface them without reaching the fork database."
       },
       "TurnAccumulateResponse": {
         "properties": {
@@ -10347,6 +10838,43 @@
             "type": "string",
             "title": "Accumulated Context",
             "default": ""
+          },
+          "concern": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Concern"
+          },
+          "voice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voice"
+          },
+          "events": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Events"
           }
         },
         "type": "object",
@@ -10375,6 +10903,43 @@
             "type": "number",
             "title": "Score",
             "default": 0.0
+          },
+          "concern": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Concern"
+          },
+          "voice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voice"
+          },
+          "events": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Events"
           }
         },
         "type": "object",
@@ -10384,7 +10949,7 @@
           "content"
         ],
         "title": "TurnRetrievalItem",
-        "description": "One retrieved turn with a relevance score."
+        "description": "One retrieved turn with a relevance score.\n\n``concern``/``voice``/``events`` carry the bridge state stored\non the turn when the request sets ``include_bridge_state``."
       },
       "TurnRetrieveRequest": {
         "properties": {
@@ -10424,6 +10989,27 @@
             "minimum": 1.0,
             "title": "Limit",
             "default": 3
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "lexical",
+              "semantic"
+            ],
+            "title": "Mode",
+            "default": "lexical"
+          },
+          "min_score": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Min Score",
+            "default": 0.0
+          },
+          "include_bridge_state": {
+            "type": "boolean",
+            "title": "Include Bridge State",
+            "default": false
           }
         },
         "type": "object",
@@ -10431,7 +11017,7 @@
           "query"
         ],
         "title": "TurnRetrieveRequest",
-        "description": "Per-turn retrieval query over the turn store."
+        "description": "Per-turn retrieval query over the turn store.\n\n``mode=\"semantic\"`` is the contract surface the fork's FHE\nembedding ranking maps onto. This service has no embedding\nmodel, so semantic ranking is the deterministic token-overlap\nranking (same ordering as ``lexical``) \u2014 the param is the\nsemantic-equivalent *shape*, not embedding similarity.\n``min_score`` filters on the returned score; the default keeps\nevery scored turn."
       },
       "TurnRetrieveResponse": {
         "properties": {
@@ -10451,6 +11037,11 @@
             "type": "string",
             "title": "Thread Key",
             "default": "default"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode",
+            "default": "lexical"
           }
         },
         "type": "object",
