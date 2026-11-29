@@ -215,6 +215,99 @@ class CheckpointClearResponse(BaseModel):
     deleted: bool = False
 
 
+class CheckpointListRequest(BaseModel):
+    """List checkpoints by thread or prefix (additive v1)."""
+
+    thread_id: Optional[str] = Field(default=None, max_length=256)
+    thread_prefix: Optional[str] = Field(default=None, max_length=256)
+    limit: int = Field(default=50, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def _validate_filters(self) -> "CheckpointListRequest":
+        for name in ("thread_id", "thread_prefix"):
+            value = getattr(self, name)
+            if value is not None and not str(value).strip():
+                raise ValueError(f"{name} must not be blank")
+        return self
+
+
+class CheckpointListItem(BaseModel):
+    """Latest checkpoint for one thread, with version count."""
+
+    thread_id: str
+    checkpoint_id: str
+    checkpoint: Dict[str, Any] = Field(default_factory=dict)
+    metadata: Optional[Dict[str, Any]] = None
+    version_count: int = 0
+
+
+class CheckpointListResponse(BaseModel):
+    """Checkpoints matching a thread or prefix filter."""
+
+    checkpoints: List[CheckpointListItem] = Field(default_factory=list)
+    total: int = 0
+
+
+class CheckpointVersionsRequest(BaseModel):
+    """Version history for one thread (additive v1)."""
+
+    thread_id: str = Field(..., min_length=1, max_length=256)
+    limit: int = Field(default=50, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def _validate_thread_id(self) -> "CheckpointVersionsRequest":
+        if not self.thread_id.strip():
+            raise ValueError("thread_id is required")
+        return self
+
+
+class CheckpointVersionItem(BaseModel):
+    """One saved version, oldest-first."""
+
+    checkpoint_id: str
+    checkpoint: Dict[str, Any] = Field(default_factory=dict)
+    metadata: Optional[Dict[str, Any]] = None
+
+
+class CheckpointVersionsResponse(BaseModel):
+    """All saved versions for a thread, oldest first."""
+
+    thread_id: str
+    exists: bool = False
+    versions: List[CheckpointVersionItem] = Field(default_factory=list)
+    count: int = 0
+
+
+class MessageSerializeRequest(BaseModel):
+    """Map minimal message dicts to canonical dicts (additive v1)."""
+
+    messages: List[Dict[str, Any]] = Field(
+        default_factory=list, max_length=500
+    )
+    model_config = ConfigDict(extra="ignore")
+
+
+class MessageSerializeResponse(BaseModel):
+    """Canonical message dicts (type + data)."""
+
+    messages: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class MessageDeserializeRequest(BaseModel):
+    """Map canonical message dicts to minimal dicts (additive v1)."""
+
+    messages: List[Dict[str, Any]] = Field(
+        default_factory=list, max_length=500
+    )
+    model_config = ConfigDict(extra="ignore")
+
+
+class MessageDeserializeResponse(BaseModel):
+    """Minimal message dicts (type + content)."""
+
+    messages: List[Dict[str, Any]] = Field(default_factory=list)
+
+
 class TurnAccumulateRequest(BaseModel):
     """One per-turn context accumulation write."""
 
@@ -471,9 +564,19 @@ __all__ = [
     "ChatCompletionResponse",
     "ChatMessage",
     "CheckpointClearResponse",
+    "CheckpointListItem",
+    "CheckpointListRequest",
+    "CheckpointListResponse",
     "CheckpointLoadResponse",
     "CheckpointSaveRequest",
     "CheckpointSaveResponse",
+    "CheckpointVersionItem",
+    "CheckpointVersionsRequest",
+    "CheckpointVersionsResponse",
+    "MessageDeserializeRequest",
+    "MessageDeserializeResponse",
+    "MessageSerializeRequest",
+    "MessageSerializeResponse",
     "CompletionRequest",
     "CompletionResponse",
     "DialogueRequest",

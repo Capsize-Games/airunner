@@ -931,7 +931,6 @@
           "llm"
         ],
         "summary": "Save Checkpoint",
-        "description": "Persist one checkpoint under its thread id.\n\nAdditive surface: LangGraph checkpointer persistence over\nHTTP so the web can stop importing the fork saver. The\nstore is in-memory and thread-keyed; a re-save replaces\nthe prior entry.",
         "operationId": "save_checkpoint_api_v1_llm_checkpoint_save_post",
         "requestBody": {
           "content": {
@@ -973,7 +972,6 @@
           "llm"
         ],
         "summary": "Load Checkpoint",
-        "description": "Load one checkpoint by thread id.\n\nReturns ``exists=False`` (never 500) when the thread or\nthe requested checkpoint id is unknown.",
         "operationId": "load_checkpoint_api_v1_llm_checkpoint_load_get",
         "parameters": [
           {
@@ -1029,13 +1027,176 @@
         }
       }
     },
+    "/api/v1/llm/checkpoint/list": {
+      "post": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "List Checkpoints",
+        "operationId": "list_checkpoints_api_v1_llm_checkpoint_list_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckpointListRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckpointListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/llm/checkpoint/versions": {
+      "post": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Checkpoint Versions",
+        "operationId": "checkpoint_versions_api_v1_llm_checkpoint_versions_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckpointVersionsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckpointVersionsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/llm/checkpoint/messages/serialize": {
+      "post": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Serialize Messages Route",
+        "operationId": "serialize_messages_route_api_v1_llm_checkpoint_messages_serialize_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageSerializeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageSerializeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/llm/checkpoint/messages/deserialize": {
+      "post": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Deserialize Messages Route",
+        "operationId": "deserialize_messages_route_api_v1_llm_checkpoint_messages_deserialize_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageDeserializeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageDeserializeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/llm/checkpoint/{thread_id}": {
       "delete": {
         "tags": [
           "llm"
         ],
         "summary": "Clear Checkpoint",
-        "description": "Clear one thread's stored checkpoint, if any.",
         "operationId": "clear_checkpoint_api_v1_llm_checkpoint__thread_id__delete",
         "parameters": [
           {
@@ -7006,6 +7167,104 @@
         "title": "CheckpointClearResponse",
         "description": "Result of one checkpoint clear."
       },
+      "CheckpointListItem": {
+        "properties": {
+          "thread_id": {
+            "type": "string",
+            "title": "Thread Id"
+          },
+          "checkpoint_id": {
+            "type": "string",
+            "title": "Checkpoint Id"
+          },
+          "checkpoint": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Checkpoint"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata"
+          },
+          "version_count": {
+            "type": "integer",
+            "title": "Version Count",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "thread_id",
+          "checkpoint_id"
+        ],
+        "title": "CheckpointListItem",
+        "description": "Latest checkpoint for one thread, with version count."
+      },
+      "CheckpointListRequest": {
+        "properties": {
+          "thread_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thread Id"
+          },
+          "thread_prefix": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thread Prefix"
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 50
+          }
+        },
+        "type": "object",
+        "title": "CheckpointListRequest",
+        "description": "List checkpoints by thread or prefix (additive v1)."
+      },
+      "CheckpointListResponse": {
+        "properties": {
+          "checkpoints": {
+            "items": {
+              "$ref": "#/components/schemas/CheckpointListItem"
+            },
+            "type": "array",
+            "title": "Checkpoints"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "CheckpointListResponse",
+        "description": "Checkpoints matching a thread or prefix filter."
+      },
       "CheckpointLoadResponse": {
         "properties": {
           "thread_id": {
@@ -7116,6 +7375,91 @@
         ],
         "title": "CheckpointSaveResponse",
         "description": "Result of one checkpoint save."
+      },
+      "CheckpointVersionItem": {
+        "properties": {
+          "checkpoint_id": {
+            "type": "string",
+            "title": "Checkpoint Id"
+          },
+          "checkpoint": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Checkpoint"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata"
+          }
+        },
+        "type": "object",
+        "required": [
+          "checkpoint_id"
+        ],
+        "title": "CheckpointVersionItem",
+        "description": "One saved version, oldest-first."
+      },
+      "CheckpointVersionsRequest": {
+        "properties": {
+          "thread_id": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Thread Id"
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 50
+          }
+        },
+        "type": "object",
+        "required": [
+          "thread_id"
+        ],
+        "title": "CheckpointVersionsRequest",
+        "description": "Version history for one thread (additive v1)."
+      },
+      "CheckpointVersionsResponse": {
+        "properties": {
+          "thread_id": {
+            "type": "string",
+            "title": "Thread Id"
+          },
+          "exists": {
+            "type": "boolean",
+            "title": "Exists",
+            "default": false
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/CheckpointVersionItem"
+            },
+            "type": "array",
+            "title": "Versions"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "thread_id"
+        ],
+        "title": "CheckpointVersionsResponse",
+        "description": "All saved versions for a thread, oldest first."
       },
       "CivitaiBrowserModelRequest": {
         "properties": {
@@ -8932,6 +9276,68 @@
         ],
         "title": "LocalRuntimeHealth",
         "description": "Live health of the local LLM runtime, or unavailable."
+      },
+      "MessageDeserializeRequest": {
+        "properties": {
+          "messages": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Messages"
+          }
+        },
+        "type": "object",
+        "title": "MessageDeserializeRequest",
+        "description": "Map canonical message dicts to minimal dicts (additive v1)."
+      },
+      "MessageDeserializeResponse": {
+        "properties": {
+          "messages": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Messages"
+          }
+        },
+        "type": "object",
+        "title": "MessageDeserializeResponse",
+        "description": "Minimal message dicts (type + content)."
+      },
+      "MessageSerializeRequest": {
+        "properties": {
+          "messages": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Messages"
+          }
+        },
+        "type": "object",
+        "title": "MessageSerializeRequest",
+        "description": "Map minimal message dicts to canonical dicts (additive v1)."
+      },
+      "MessageSerializeResponse": {
+        "properties": {
+          "messages": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Messages"
+          }
+        },
+        "type": "object",
+        "title": "MessageSerializeResponse",
+        "description": "Canonical message dicts (type + data)."
       },
       "ModelLoadRequest": {
         "properties": {
