@@ -67,6 +67,13 @@ def _extras_of(entry: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
 
 
 def _build_message(entry: Any) -> Any:
+    from langchain_core.messages import (
+        AIMessage,
+        ChatMessage,
+        FunctionMessage,
+        ToolMessage,
+    )
+
     if not isinstance(entry, dict):
         raise SerdeError("message entry must be an object")
     msg_type = entry.get("type")
