@@ -3848,12 +3848,12 @@
    "filename": "triton-3.7.1-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
    "name": "triton",
    "sha256": "59688b9b924f887316dcd0fae9e8cbe697ee1d1f6ab386723982cc9ecdebee01",
-   "size_bytes": 197729241,
+   "size_bytes": 197169871,
    "source": {
     "filename": "triton-3.7.1-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
     "kind": "https",
     "sha256": "59688b9b924f887316dcd0fae9e8cbe697ee1d1f6ab386723982cc9ecdebee01",
-    "size_bytes": 197729241,
+    "size_bytes": 197169871,
     "url": "https://download-r2.pytorch.org/whl/triton-3.7.1-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
    },
    "version": "3.7.1",
