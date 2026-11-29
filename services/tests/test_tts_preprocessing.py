@@ -106,7 +106,9 @@ def test_strip_emoji_characters_leaves_plain_text_untouched() -> None:
         ("no numerals here", "no numerals here"),
     ],
 )
-def test_roman_to_int_only_converts_canonical_numerals(text: str, expected: str) -> None:
+def test_roman_to_int_only_converts_canonical_numerals(
+    text: str, expected: str
+) -> None:
     assert roman_to_int(text) == expected
 
 
