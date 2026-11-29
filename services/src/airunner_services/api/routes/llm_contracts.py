@@ -176,6 +176,123 @@ class ToolCategoriesResponse(BaseModel):
     seeded_categories: List[str] = Field(default_factory=list)
 
 
+class CheckpointSaveRequest(BaseModel):
+    """Checkpointer persistence request, keyed by thread."""
+
+    thread_id: str = Field(..., min_length=1, max_length=256)
+    checkpoint: Dict[str, Any] = Field(default_factory=dict)
+    metadata: Optional[Dict[str, Any]] = None
+
+    @model_validator(mode="after")
+    def _validate_thread_id(self) -> "CheckpointSaveRequest":
+        if not self.thread_id.strip():
+            raise ValueError("thread_id is required")
+        return self
+
+
+class CheckpointSaveResponse(BaseModel):
+    """Result of one checkpoint save."""
+
+    thread_id: str
+    checkpoint_id: str
+    saved: bool = True
+
+
+class CheckpointLoadResponse(BaseModel):
+    """Result of one checkpoint load lookup."""
+
+    thread_id: str
+    exists: bool = False
+    checkpoint: Optional[Dict[str, Any]] = None
+    metadata: Optional[Dict[str, Any]] = None
+    checkpoint_id: Optional[str] = None
+
+
+class CheckpointClearResponse(BaseModel):
+    """Result of one checkpoint clear."""
+
+    thread_id: str
+    deleted: bool = False
+
+
+class TurnAccumulateRequest(BaseModel):
+    """One per-turn context accumulation write."""
+
+    thread_id: Optional[str] = Field(default=None, max_length=256)
+    conversation_id: Optional[int] = Field(default=None, ge=0)
+    role: str = Field(..., min_length=1, max_length=32)
+    content: str = Field(..., min_length=1, max_length=8000)
+    metadata: Optional[Dict[str, Any]] = None
+
+    @model_validator(mode="after")
+    def _validate_content(self) -> "TurnAccumulateRequest":
+        if not self.content.strip():
+            raise ValueError("content is required")
+        if not self.role.strip():
+            raise ValueError("role is required")
+        return self
+
+
+class TurnAccumulateResponse(BaseModel):
+    """Result of one turn accumulation."""
+
+    turn_id: str
+    thread_key: str
+    total_turns: int = 0
+    accumulated_context: str = ""
+
+
+class TurnRetrieveRequest(BaseModel):
+    """Per-turn retrieval query over the turn store."""
+
+    thread_id: Optional[str] = Field(default=None, max_length=256)
+    conversation_id: Optional[int] = Field(default=None, ge=0)
+    query: str = Field(..., min_length=1, max_length=4000)
+    limit: int = Field(default=3, ge=1, le=20)
+
+    @model_validator(mode="after")
+    def _validate_query(self) -> "TurnRetrieveRequest":
+        if not self.query.strip():
+            raise ValueError("query is required")
+        return self
+
+
+class TurnRetrievalItem(BaseModel):
+    """One retrieved turn with a relevance score."""
+
+    turn_id: str
+    role: str
+    content: str
+    score: float = 0.0
+
+
+class TurnRetrieveResponse(BaseModel):
+    """Ranked retrieval over one thread's turns."""
+
+    results: List[TurnRetrievalItem] = Field(default_factory=list)
+    total_turns: int = 0
+    thread_key: str = "default"
+
+
+class ToolClassifyRequest(BaseModel):
+    """Tool-classification request: prompt in, categories out."""
+
+    prompt: str = Field(..., min_length=1, max_length=16000)
+    max_categories: int = Field(default=2, ge=1, le=4)
+    allowed_categories: Optional[List[str]] = Field(
+        default=None, max_length=32
+    )
+
+
+class ToolClassifyResponse(BaseModel):
+    """Classified categories for one prompt (seeded subset)."""
+
+    categories: List[str] = Field(default_factory=list)
+    primary: Optional[str] = None
+    scores: Dict[str, float] = Field(default_factory=dict)
+    seeded_categories: List[str] = Field(default_factory=list)
+
+
 class ModelLoadRequest(BaseModel):
     """Model load request."""
 
@@ -353,6 +470,10 @@ __all__ = [
     "ChatCompletionRequest",
     "ChatCompletionResponse",
     "ChatMessage",
+    "CheckpointClearResponse",
+    "CheckpointLoadResponse",
+    "CheckpointSaveRequest",
+    "CheckpointSaveResponse",
     "CompletionRequest",
     "CompletionResponse",
     "DialogueRequest",
@@ -363,8 +484,15 @@ __all__ = [
     "ModelLoadRequest",
     "RagIndexRequest",
     "ToolCategoriesResponse",
+    "ToolClassifyRequest",
+    "ToolClassifyResponse",
     "ToolExecuteRequest",
     "ToolExecuteResponse",
+    "TurnAccumulateRequest",
+    "TurnAccumulateResponse",
+    "TurnRetrieveRequest",
+    "TurnRetrieveResponse",
+    "TurnRetrievalItem",
     "WebSocketRateLimiter",
     "default_connection_rate_limit_max_requests",
     "default_rate_limit_max_requests",

@@ -753,6 +753,451 @@
         }
       }
     },
+    "/api/v1/llm/dialogue": {
+      "post": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Dialogue Turn",
+        "description": "Run one single-turn dialogue generation.\n\nAdditive surface under contract v1: text in, text plus usage out.\nThe framework ChatModelFactory can delegate DIALOGUE here when\n``UWUCHAT_ENGINE_BASE_URL`` is configured.",
+        "operationId": "dialogue_turn_api_v1_llm_dialogue_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DialogueRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DialogueResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/llm/tools/categories": {
+      "get": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Tool Categories",
+        "description": "List tool categories and the seeded cheap-stage subset.",
+        "operationId": "tool_categories_api_v1_llm_tools_categories_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolCategoriesResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/llm/tools/execute": {
+      "post": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Execute Tool Loop",
+        "description": "Run one bounded cheap-model tool loop against bound tools.\n\nAdditive surface: seeded categories are always available to the\ncheap model. Bound tools narrow the set when provided; unknown\ncategories are ignored. The loop runs server-side via the LLM\nruntime and returns attempted/executed categories plus results.",
+        "operationId": "execute_tool_loop_api_v1_llm_tools_execute_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ToolExecuteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolExecuteResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/llm/rag/backfill": {
+      "post": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Backfill Embeddings",
+        "description": "Run embedding backfill for the request's tenant scope.\n\nAdditive surface: backfill-as-service so the web call site\ndoes not need direct DB/session/Redis/SignalMediator imports.\nTenant isolation uses the shared header/contextvar; cooldown\nis in-memory and per-tenant. The work signals completion via\nSignalMediator when available.",
+        "operationId": "backfill_embeddings_api_v1_llm_rag_backfill_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackfillRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackfillResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/llm/rag/backfill/status": {
+      "get": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Backfill Status",
+        "description": "Return backfill cooldown state for all tenants seen.",
+        "operationId": "backfill_status_api_v1_llm_rag_backfill_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Backfill Status Api V1 Llm Rag Backfill Status Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/llm/checkpoint/save": {
+      "post": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Save Checkpoint",
+        "description": "Persist one checkpoint under its thread id.\n\nAdditive surface: LangGraph checkpointer persistence over\nHTTP so the web can stop importing the fork saver. The\nstore is in-memory and thread-keyed; a re-save replaces\nthe prior entry.",
+        "operationId": "save_checkpoint_api_v1_llm_checkpoint_save_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckpointSaveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckpointSaveResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/llm/checkpoint/load": {
+      "get": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Load Checkpoint",
+        "description": "Load one checkpoint by thread id.\n\nReturns ``exists=False`` (never 500) when the thread or\nthe requested checkpoint id is unknown.",
+        "operationId": "load_checkpoint_api_v1_llm_checkpoint_load_get",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "title": "Thread Id"
+            }
+          },
+          {
+            "name": "checkpoint_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 256
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Checkpoint Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckpointLoadResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/llm/checkpoint/{thread_id}": {
+      "delete": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Clear Checkpoint",
+        "description": "Clear one thread's stored checkpoint, if any.",
+        "operationId": "clear_checkpoint_api_v1_llm_checkpoint__thread_id__delete",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckpointClearResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/llm/turns/accumulate": {
+      "post": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Accumulate Turn",
+        "description": "Append one turn to the thread's context store.\n\nAdditive surface so the web per-turn bridge need not\nimport the fork turn store. Retrieval is read-only and\ndeterministic over the appended turns.",
+        "operationId": "accumulate_turn_api_v1_llm_turns_accumulate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TurnAccumulateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TurnAccumulateResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/llm/turns/retrieve": {
+      "post": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Retrieve Turns",
+        "description": "Retrieve turns ranked by token overlap with the query.\n\nAn unknown thread is an empty result (never 500/404).",
+        "operationId": "retrieve_turns_api_v1_llm_turns_retrieve_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TurnRetrieveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TurnRetrieveResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/llm/tools/classify": {
+      "post": {
+        "tags": [
+          "llm"
+        ],
+        "summary": "Classify Tools",
+        "description": "Map one prompt to its tool categories (fast path).\n\nAdditive surface so the fast-tool-classifier scaffold and\nthe routing eval no longer need the fork classifier. No\nLLM call: deterministic keyword scoring over the seeded\nset shared with the tool-execution surface.",
+        "operationId": "classify_tools_api_v1_llm_tools_classify_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ToolClassifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolClassifyResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/llm/conversations": {
       "get": {
         "tags": [
@@ -4256,6 +4701,48 @@
         }
       }
     },
+    "/api/v1/art/png/validate": {
+      "post": {
+        "tags": [
+          "art"
+        ],
+        "summary": "Validate Png",
+        "description": "Validate that a base64 PNG is well-formed and bounded.\n\nAdditive surface: loopback auth applies via the shared\nmiddleware. The payload is decoded in memory only and never\nwritten to disk.",
+        "operationId": "validate_png_api_v1_art_png_validate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PngValidateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PngValidateResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/art/vram-estimate": {
       "get": {
         "tags": [
@@ -6196,6 +6683,75 @@
         "title": "ArtModelsVersion",
         "description": "Installed models for one art model version."
       },
+      "BackfillRequest": {
+        "properties": {
+          "tenant_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenant Key"
+          },
+          "batch_size": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Batch Size",
+            "default": 50
+          },
+          "scope": {
+            "type": "string",
+            "maxLength": 32,
+            "title": "Scope",
+            "default": "all"
+          }
+        },
+        "type": "object",
+        "title": "BackfillRequest",
+        "description": "Request to backfill embeddings for one tenant scope."
+      },
+      "BackfillResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "completed"
+          },
+          "total_embedded": {
+            "type": "integer",
+            "title": "Total Embedded",
+            "default": 0
+          },
+          "errors": {
+            "type": "integer",
+            "title": "Errors",
+            "default": 0
+          },
+          "tenant_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenant Key"
+          },
+          "cooldown_active": {
+            "type": "boolean",
+            "title": "Cooldown Active",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "BackfillResponse",
+        "description": "Result of one backfill run."
+      },
       "BackgroundRemovalRequest": {
         "properties": {
           "image_b64": {
@@ -6430,6 +6986,136 @@
         ],
         "title": "ChatMessage",
         "description": "Chat message submitted to the HTTP API."
+      },
+      "CheckpointClearResponse": {
+        "properties": {
+          "thread_id": {
+            "type": "string",
+            "title": "Thread Id"
+          },
+          "deleted": {
+            "type": "boolean",
+            "title": "Deleted",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "thread_id"
+        ],
+        "title": "CheckpointClearResponse",
+        "description": "Result of one checkpoint clear."
+      },
+      "CheckpointLoadResponse": {
+        "properties": {
+          "thread_id": {
+            "type": "string",
+            "title": "Thread Id"
+          },
+          "exists": {
+            "type": "boolean",
+            "title": "Exists",
+            "default": false
+          },
+          "checkpoint": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkpoint"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata"
+          },
+          "checkpoint_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkpoint Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "thread_id"
+        ],
+        "title": "CheckpointLoadResponse",
+        "description": "Result of one checkpoint load lookup."
+      },
+      "CheckpointSaveRequest": {
+        "properties": {
+          "thread_id": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Thread Id"
+          },
+          "checkpoint": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Checkpoint"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata"
+          }
+        },
+        "type": "object",
+        "required": [
+          "thread_id"
+        ],
+        "title": "CheckpointSaveRequest",
+        "description": "Checkpointer persistence request, keyed by thread."
+      },
+      "CheckpointSaveResponse": {
+        "properties": {
+          "thread_id": {
+            "type": "string",
+            "title": "Thread Id"
+          },
+          "checkpoint_id": {
+            "type": "string",
+            "title": "Checkpoint Id"
+          },
+          "saved": {
+            "type": "boolean",
+            "title": "Saved",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "thread_id",
+          "checkpoint_id"
+        ],
+        "title": "CheckpointSaveResponse",
+        "description": "Result of one checkpoint save."
       },
       "CivitaiBrowserModelRequest": {
         "properties": {
@@ -7021,6 +7707,121 @@
         "title": "DeleteRequest",
         "description": "Request payload for bulk delete operations."
       },
+      "DialogueRequest": {
+        "properties": {
+          "prompt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 16000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt"
+          },
+          "messages": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ChatMessage"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Messages"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "gguf_runtime_profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gguf Runtime Profile"
+          },
+          "temperature": {
+            "type": "number",
+            "maximum": 2.0,
+            "minimum": 0.0,
+            "title": "Temperature",
+            "default": 0.7
+          },
+          "max_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 8192.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Tokens"
+          },
+          "enable_thinking": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enable Thinking"
+          }
+        },
+        "type": "object",
+        "title": "DialogueRequest",
+        "description": "Single-turn dialogue request (ChatModelFactory delegate).\n\nEither ``prompt`` or ``messages`` must be provided."
+      },
+      "DialogueResponse": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "finish_reason": {
+            "type": "string",
+            "title": "Finish Reason"
+          },
+          "usage": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Usage"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model",
+            "default": "default"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text",
+          "finish_reason"
+        ],
+        "title": "DialogueResponse",
+        "description": "Single-turn dialogue response with usage."
+      },
       "DownloadJobAcceptedResponse": {
         "properties": {
           "job_id": {
@@ -7160,6 +7961,18 @@
             ],
             "title": "Negative Prompt",
             "default": ""
+          },
+          "checkpoint": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1024
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkpoint"
           },
           "width": {
             "type": "integer",
@@ -8347,6 +9160,72 @@
         "title": "PipelineCapability",
         "description": "Local-first routing entry for one companion pipeline."
       },
+      "PngValidateRequest": {
+        "properties": {
+          "image_b64": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Image B64"
+          },
+          "max_bytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Max Bytes",
+            "default": 15000000
+          }
+        },
+        "type": "object",
+        "required": [
+          "image_b64"
+        ],
+        "title": "PngValidateRequest",
+        "description": "Request payload for PNG validation."
+      },
+      "PngValidateResponse": {
+        "properties": {
+          "valid": {
+            "type": "boolean",
+            "title": "Valid"
+          },
+          "format": {
+            "type": "string",
+            "title": "Format",
+            "default": ""
+          },
+          "size_bytes": {
+            "type": "integer",
+            "title": "Size Bytes",
+            "default": 0
+          },
+          "width": {
+            "type": "integer",
+            "title": "Width",
+            "default": 0
+          },
+          "height": {
+            "type": "integer",
+            "title": "Height",
+            "default": 0
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "valid"
+        ],
+        "title": "PngValidateResponse",
+        "description": "Validation result for one PNG payload."
+      },
       "QueryCondition": {
         "properties": {
           "field": {
@@ -8753,6 +9632,212 @@
         "title": "TTSHTTPRequest",
         "description": "Bounded HTTP synthesis input; WebSocket rules stay wire-compatible."
       },
+      "ToolCategoriesResponse": {
+        "properties": {
+          "categories": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Categories"
+          },
+          "seeded_categories": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Seeded Categories"
+          }
+        },
+        "type": "object",
+        "title": "ToolCategoriesResponse",
+        "description": "Catalog of tool categories and seeded cheap-stage categories."
+      },
+      "ToolClassifyRequest": {
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "maxLength": 16000,
+            "minLength": 1,
+            "title": "Prompt"
+          },
+          "max_categories": {
+            "type": "integer",
+            "maximum": 4.0,
+            "minimum": 1.0,
+            "title": "Max Categories",
+            "default": 2
+          },
+          "allowed_categories": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Categories"
+          }
+        },
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "title": "ToolClassifyRequest",
+        "description": "Tool-classification request: prompt in, categories out."
+      },
+      "ToolClassifyResponse": {
+        "properties": {
+          "categories": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Categories"
+          },
+          "primary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary"
+          },
+          "scores": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Scores"
+          },
+          "seeded_categories": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Seeded Categories"
+          }
+        },
+        "type": "object",
+        "title": "ToolClassifyResponse",
+        "description": "Classified categories for one prompt (seeded subset)."
+      },
+      "ToolExecuteRequest": {
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "maxLength": 16000,
+            "minLength": 1,
+            "title": "Prompt"
+          },
+          "selected_categories": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Categories"
+          },
+          "conversation_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id"
+          },
+          "max_iterations": {
+            "type": "integer",
+            "maximum": 12.0,
+            "minimum": 1.0,
+            "title": "Max Iterations",
+            "default": 6
+          },
+          "bound_tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bound Tools"
+          }
+        },
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "title": "ToolExecuteRequest",
+        "description": "Cheap-model tool-loop request (bound tools + seeded categories)."
+      },
+      "ToolExecuteResponse": {
+        "properties": {
+          "tools_executed": {
+            "type": "boolean",
+            "title": "Tools Executed",
+            "default": false
+          },
+          "clarification_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clarification Note"
+          },
+          "executed_categories": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Executed Categories"
+          },
+          "tool_results": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tool Results"
+          },
+          "attempted_categories": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Attempted Categories"
+          }
+        },
+        "type": "object",
+        "title": "ToolExecuteResponse",
+        "description": "Result of one cheap-model tool loop."
+      },
       "TranscriptionResponse": {
         "properties": {
           "text": {
@@ -8777,6 +9862,194 @@
         ],
         "title": "TranscriptionResponse",
         "description": "Transcription response."
+      },
+      "TurnAccumulateRequest": {
+        "properties": {
+          "thread_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thread Id"
+          },
+          "conversation_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id"
+          },
+          "role": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Role"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Content"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata"
+          }
+        },
+        "type": "object",
+        "required": [
+          "role",
+          "content"
+        ],
+        "title": "TurnAccumulateRequest",
+        "description": "One per-turn context accumulation write."
+      },
+      "TurnAccumulateResponse": {
+        "properties": {
+          "turn_id": {
+            "type": "string",
+            "title": "Turn Id"
+          },
+          "thread_key": {
+            "type": "string",
+            "title": "Thread Key"
+          },
+          "total_turns": {
+            "type": "integer",
+            "title": "Total Turns",
+            "default": 0
+          },
+          "accumulated_context": {
+            "type": "string",
+            "title": "Accumulated Context",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "turn_id",
+          "thread_key"
+        ],
+        "title": "TurnAccumulateResponse",
+        "description": "Result of one turn accumulation."
+      },
+      "TurnRetrievalItem": {
+        "properties": {
+          "turn_id": {
+            "type": "string",
+            "title": "Turn Id"
+          },
+          "role": {
+            "type": "string",
+            "title": "Role"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score",
+            "default": 0.0
+          }
+        },
+        "type": "object",
+        "required": [
+          "turn_id",
+          "role",
+          "content"
+        ],
+        "title": "TurnRetrievalItem",
+        "description": "One retrieved turn with a relevance score."
+      },
+      "TurnRetrieveRequest": {
+        "properties": {
+          "thread_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thread Id"
+          },
+          "conversation_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id"
+          },
+          "query": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Query"
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 20.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 3
+          }
+        },
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "title": "TurnRetrieveRequest",
+        "description": "Per-turn retrieval query over the turn store."
+      },
+      "TurnRetrieveResponse": {
+        "properties": {
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/TurnRetrievalItem"
+            },
+            "type": "array",
+            "title": "Results"
+          },
+          "total_turns": {
+            "type": "integer",
+            "title": "Total Turns",
+            "default": 0
+          },
+          "thread_key": {
+            "type": "string",
+            "title": "Thread Key",
+            "default": "default"
+          }
+        },
+        "type": "object",
+        "title": "TurnRetrieveResponse",
+        "description": "Ranked retrieval over one thread's turns."
       },
       "UrlDownloadRequest": {
         "properties": {

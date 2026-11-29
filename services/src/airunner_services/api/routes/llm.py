@@ -27,6 +27,11 @@ from .llm_stream_routes import router as stream_router
 from .llm_dialogue_routes import router as dialogue_router
 from .llm_tool_execution_routes import router as tool_router
 from .llm_backfill_routes import router as backfill_router
+from .llm_checkpointer_routes import router as checkpointer_router
+from .llm_turn_bridge_routes import router as turn_bridge_router
+from .llm_tool_classification_routes import (
+    router as tool_classification_router,
+)
 
 router = APIRouter()
 router.include_router(generation_router)
@@ -37,6 +42,9 @@ router.include_router(stream_router)
 router.include_router(dialogue_router)
 router.include_router(tool_router)
 router.include_router(backfill_router)
+router.include_router(checkpointer_router)
+router.include_router(turn_bridge_router)
+router.include_router(tool_classification_router)
 
 __all__ = [
     "ChatCompletionRequest",
