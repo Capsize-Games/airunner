@@ -396,6 +396,7 @@ def _attach_pending_to_row(
         formatted_msg["tool_usage"] = state.pending_tool_usage.copy()
         state.pending_tool_usage.clear()
     if is_bot and state.pending_citations:
+        formatted_msg["citations"] = state.pending_citations.copy()
         state.pending_citations.clear()
     for key in ("bot_mood", "bot_mood_emoji", "user_mood"):
         if key in msg_obj:
@@ -405,11 +406,16 @@ def _attach_pending_to_row(
 
 def _append_synthetic_row(logger, conversation, state) -> None:
     """Append a synthetic row holding any trailing pending tool data."""
-    if state.pending_tool_usage or state.pending_pre_tool_thinking:
+    if (
+        state.pending_tool_usage
+        or state.pending_pre_tool_thinking
+        or state.pending_citations
+    ):
         logger.info(
             "Creating synthetic assistant message for pending tool "
-            "data: %s tools, thinking=%s",
+            "data: %s tools, %s citations, thinking=%s",
             len(state.pending_tool_usage),
+            len(state.pending_citations),
             state.pending_pre_tool_thinking is not None,
         )
         synthetic_msg = {
@@ -423,6 +429,9 @@ def _append_synthetic_row(logger, conversation, state) -> None:
             synthetic_msg["pre_tool_thinking"] = state.pending_pre_tool_thinking
         if state.pending_tool_usage:
             synthetic_msg["tool_usage"] = state.pending_tool_usage.copy()
+        if state.pending_citations:
+            synthetic_msg["citations"] = state.pending_citations.copy()
+            state.pending_citations.clear()
         state.formatted_messages.append(synthetic_msg)
 
 
