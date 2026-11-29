@@ -73,13 +73,33 @@ def _connection_url_and_args(db_url: str) -> tuple[str, dict]:
 
 
 def _tenant_db_url(base_url: str, tenant_schema: str) -> str:
-    """Build one per-tenant database URL without any embedded secret."""
+    """Build one per-tenant database URL without any embedded secret.
+
+    Existing query parameters (e.g. ``sslmode``) are preserved so the
+    tenant URL keeps the base URL's TLS behavior (issue #2446). A
+    base-URL ``search_path`` never survives: the tenant schema is
+    authoritative for isolation and is appended after any unrelated
+    ``-c`` flags.
+    """
     from sqlalchemy.engine import make_url
     from sqlalchemy.engine.url import URL
 
     url = make_url(base_url)
     query = dict(url.query or {})
-    query["options"] = f"-csearch_path={tenant_schema}"
+    existing_options = (query.get("options") or "").strip()
+    if existing_options:
+        # Both `-csearch_path=x` and `-c search_path=x` spellings count:
+        # either would otherwise shadow the tenant schema.
+        existing_options = re.sub(
+            r"(?:^|\s)-c\s*search_path=[^\s]+", "", existing_options
+        ).strip()
+        existing_options = re.sub(r"\s+", " ", existing_options)
+    search_option = f"-csearch_path={tenant_schema}"
+    query["options"] = (
+        f"{existing_options} {search_option}".strip()
+        if existing_options
+        else search_option
+    )
     new_url = URL.create(
         drivername=url.drivername,
         username=url.username,
