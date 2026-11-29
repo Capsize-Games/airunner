@@ -1,7 +1,8 @@
 """Runtime registry bootstrap helpers."""
 
+import importlib
 import os
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 from airunner_services.runtimes.registry import RuntimeRegistry
 from airunner_services.runtimes.sidecar_art_client import (
@@ -26,6 +27,33 @@ from airunner_services.runtimes.sidecar_art_client import SidecarArtClient
 from airunner_services.runtimes.sidecar_llm_client import SidecarLLMClient
 from airunner_services.runtimes.sidecar_stt_client import SidecarSTTClient
 from airunner_services.runtimes.sidecar_tts_client import SidecarTTSClient
+
+
+def muse_art_enabled(
+    environ: Optional[Mapping[str, str]] = None,
+) -> bool:
+    source = os.environ if environ is None else environ
+    return bool(source.get("MODEL_API_KEY", "").strip())
+
+
+def _register_muse_art_client(registry: RuntimeRegistry) -> None:
+    try:
+        module = importlib.import_module(
+            "airunner_services.runtimes.muse_art_client"
+        )
+    except ImportError:
+        return
+    register = getattr(module, "register_muse_art_client", None)
+    client_cls = getattr(module, "MuseArtClient", None)
+    if register is None:
+        return
+    if client_cls is None:
+        register(registry)
+        return
+    try:
+        register(registry, client_cls())
+    except TypeError:
+        register(registry)
 
 
 def build_runtime_registry(
@@ -59,4 +87,6 @@ def build_runtime_registry(
         register_sidecar_art_client(registry, SidecarArtClient())
     if os.environ.get("AIRUNNER_TTS_SIDECAR_PROCESS") != "1":
         register_sidecar_tts_client(registry, SidecarTTSClient())
+    if muse_art_enabled():
+        _register_muse_art_client(registry)
     return registry
