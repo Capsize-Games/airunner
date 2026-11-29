@@ -8,11 +8,15 @@ from airunner_services.downloads.policy import (
     is_openai_allowed,
     is_openrouter_allowed,
 )
+from airunner_services.llm.adapters.chat_engine_dialogue import (
+    EngineDialogueModel,
+)
 from airunner_services.llm.adapters.chat_gguf import (
     ChatGGUF,
     find_gguf_file,
 )
 from airunner_services.llm.adapters.chat_model_factory_helpers import (
+    validate_engine_base_url,
     validate_ollama_base_url,
 )
 
@@ -103,6 +107,23 @@ def create_openrouter_model(
         model=model_name,
         openai_api_key=api_key,
         openai_api_base="https://openrouter.ai/api/v1",
+        temperature=temperature,
+        max_tokens=max_tokens,
+    )
+
+
+def create_engine_model(
+    base_url: str,
+    api_key: str = "",
+    model_name: str = "",
+    temperature: float = 0.7,
+    max_tokens: int = 500,
+) -> EngineDialogueModel:
+    """Create one engine-dialogue chat model."""
+    return EngineDialogueModel(
+        model_name=model_name,
+        engine_base_url=validate_engine_base_url(base_url),
+        engine_api_key=api_key,
         temperature=temperature,
         max_tokens=max_tokens,
     )

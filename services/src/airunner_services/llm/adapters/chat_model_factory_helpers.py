@@ -30,6 +30,8 @@ class ProviderRuntimeConfig:
     base_url: str | None = None
     temperature: float = 0.7
     max_tokens: int = 500
+    engine_base_url: str | None = None
+    engine_api_key: str | None = None
 
 
 def get_db_settings() -> Any:
@@ -160,6 +162,10 @@ def build_provider_runtime_config(
 ) -> ProviderRuntimeConfig:
     """Return the request-scoped provider selection for model creation."""
     provider_params = get_provider_runtime_params(chatbot)
+    # Engine delegation wins over every other flag: it is an
+    # explicit opt-in that redefines the whole chat path.
+    if getattr(llm_settings, "use_engine", False):
+        return _engine_provider_runtime(llm_settings, provider_params)
     if getattr(llm_settings, "use_local_llm", True):
         return _local_provider_runtime(provider_params)
     if getattr(llm_settings, "use_openrouter", False):
@@ -209,6 +215,48 @@ def validate_ollama_base_url(base_url: str) -> str:
 
     validate_url_for_fetch(raw)
     return raw
+
+
+def validate_engine_base_url(base_url: str) -> str:
+    """Validate the configured engine base URL.
+
+    The URL is operator-configured (env/route), never
+    model-supplied, so loopback and container-name hosts stay
+    allowed; only scheme/shape/injection properties are
+    enforced: http(s) scheme, a hostname, and no userinfo.
+    """
+    raw = str(base_url or "").strip()
+    if not raw:
+        raise ValueError("engine provider requires engine_base_url")
+    try:
+        parsed = urlsplit(raw)
+    except ValueError as exc:
+        raise ValueError("invalid engine base URL") from exc
+    if parsed.scheme.lower() not in {"http", "https"}:
+        raise ValueError("unsupported engine URL scheme")
+    if not parsed.hostname:
+        raise ValueError("missing engine URL hostname")
+    if parsed.username or parsed.password:
+        raise ValueError("userinfo not allowed in engine URL")
+    return raw.rstrip("/")
+
+
+def _engine_provider_runtime(
+    llm_settings: Any,
+    provider_params: dict[str, Any],
+) -> ProviderRuntimeConfig:
+    """Build the engine provider runtime configuration."""
+    base_url = validate_engine_base_url(
+        getattr(llm_settings, "engine_base_url", "")
+    )
+    return ProviderRuntimeConfig(
+        provider="engine",
+        engine_base_url=base_url,
+        engine_api_key=(
+            str(getattr(llm_settings, "engine_api_key", "") or "")
+        ),
+        **provider_params,
+    )
 
 
 def _local_provider_runtime(

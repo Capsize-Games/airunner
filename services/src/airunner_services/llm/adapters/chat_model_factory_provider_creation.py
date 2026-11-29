@@ -16,8 +16,13 @@ def create_provider_model_from_runtime(
     create_openrouter_model: Callable[..., BaseChatModel],
     create_ollama_model: Callable[..., BaseChatModel],
     create_openai_model: Callable[..., BaseChatModel],
+    create_engine_model: Callable[..., BaseChatModel] | None = None,
 ) -> BaseChatModel | None:
     """Create one non-local chat model from the resolved provider runtime."""
+    if provider_runtime.provider == "engine":
+        return _create_engine_runtime(
+            provider_runtime, create_engine_model
+        )
     if provider_runtime.provider == "openrouter":
         return _create_openrouter_runtime(
             provider_runtime,
@@ -28,6 +33,31 @@ def create_provider_model_from_runtime(
     if provider_runtime.provider == "openai":
         return _create_openai_runtime(provider_runtime, create_openai_model)
     return None
+
+
+def _create_engine_runtime(
+    provider_runtime: ProviderRuntimeConfig,
+    create_engine_model: Callable[..., BaseChatModel] | None,
+) -> BaseChatModel | None:
+    """Create one engine-delegated model from provider runtime config."""
+    if create_engine_model is None:
+        return None
+    base_url = (
+        provider_runtime.engine_base_url
+        or provider_runtime.base_url
+        or ""
+    )
+    if not base_url:
+        raise ValueError(
+            "engine provider requires engine_base_url"
+        )
+    return create_engine_model(
+        base_url=base_url,
+        api_key=provider_runtime.engine_api_key or "",
+        model_name=provider_runtime.model_name or "",
+        temperature=provider_runtime.temperature,
+        max_tokens=provider_runtime.max_tokens,
+    )
 
 
 def _create_openrouter_runtime(

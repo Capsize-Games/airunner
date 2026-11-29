@@ -69,6 +69,17 @@ class LLMSettings:
 
     openai_model: str = "gpt-4"
 
+    # Engine delegation hook (contract v1, additive). When
+    # ``use_engine`` is true the factory builds a client that
+    # delegates DIALOGUE to ``POST /api/v1/llm/dialogue`` on the
+    # configured engine. Default OFF: existing providers are
+    # unaffected. ``engine_base_url`` is operator-configured (a
+    # loopback or container-name URL is allowed); ``engine_api_key``
+    # is sent as a bearer token when non-empty.
+    use_engine: bool = False
+    engine_base_url: str = ""
+    engine_api_key: str = ""
+
     @property
     def use_api(self) -> bool:
         """Return whether any remote API backend is active."""
@@ -76,6 +87,7 @@ class LLMSettings:
             getattr(self, "use_openrouter", False)
             or getattr(self, "use_openai", False)
             or getattr(self, "use_ollama", False)
+            or getattr(self, "use_engine", False)
         )
 
 

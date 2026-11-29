@@ -13,6 +13,7 @@ from airunner_services.llm.adapters.chat_model_factory_helpers import (
     build_provider_runtime_config,
 )
 from airunner_services.llm.adapters.chat_model_factory_model_builders import (
+    create_engine_model as _create_engine_model,
     create_gguf_model as _create_gguf_model,
     create_ollama_model as _create_ollama_model,
     create_openai_model as _create_openai_model,
@@ -29,6 +30,7 @@ class ChatModelFactory:
     - OpenRouter API
     - Ollama
     - OpenAI (future)
+    - Engine delegation (contract v1 dialogue hook)
     """
 
     _LOCAL_GGUF_ONLY_MESSAGE = (
@@ -39,6 +41,7 @@ class ChatModelFactory:
     create_openrouter_model = staticmethod(_create_openrouter_model)
     create_ollama_model = staticmethod(_create_ollama_model)
     create_openai_model = staticmethod(_create_openai_model)
+    create_engine_model = staticmethod(_create_engine_model)
 
     @staticmethod
     def create_from_settings(
@@ -82,6 +85,7 @@ class ChatModelFactory:
             create_openrouter_model=ChatModelFactory.create_openrouter_model,
             create_ollama_model=ChatModelFactory.create_ollama_model,
             create_openai_model=ChatModelFactory.create_openai_model,
+            create_engine_model=ChatModelFactory.create_engine_model,
         )
 
 
@@ -111,6 +115,7 @@ def _create_provider_model_from_runtime(
     create_openrouter_model: Any,
     create_ollama_model: Any,
     create_openai_model: Any,
+    create_engine_model: Any = None,
 ) -> BaseChatModel:
     """Create one provider-backed model or raise when no runtime matched."""
     provider_model = create_provider_model_from_runtime(
@@ -118,6 +123,7 @@ def _create_provider_model_from_runtime(
         create_openrouter_model=create_openrouter_model,
         create_ollama_model=create_ollama_model,
         create_openai_model=create_openai_model,
+        create_engine_model=create_engine_model,
     )
     if provider_model is not None:
         return provider_model
