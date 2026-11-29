@@ -128,8 +128,11 @@ async def create_generation_job(
     # model resolves to an installed checkpoint, and a model that is
     # not available locally is rejected, so a bad request never
     # occupies the worker until the timeout (issue #2229).
-    resolved_model = resolve_generation_model(request)
-    client = resolve_art_client(require_runtime_registry(req))
+    is_muse = request.provider == "muse"
+    resolved_model = None if is_muse else resolve_generation_model(request)
+    client = resolve_art_client(
+        require_runtime_registry(req), provider=request.provider
+    )
     tracker = JobTracker()
     seed_value = resolve_seed_value(request.seed)
     # resolved_model is None only when the caller sent neither a model
@@ -167,7 +170,8 @@ async def create_generation_job(
         if callable(register_request):
             register_request(job_id)
             request_registered = True
-        await unload_llm_before_art(req, source="art_generate")
+        if not is_muse:
+            await unload_llm_before_art(req, source="art_generate")
         if not await tracker.mark_art_job_running(job_id):
             finish_request = getattr(client, "finish_request", None)
             if request_registered and callable(finish_request):

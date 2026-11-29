@@ -3,7 +3,8 @@
 import os
 from typing import Any, Optional
 
-from airunner_services.runtimes.registry import RuntimeRegistry
+from airunner_services.runtimes.contracts import RuntimeKind, RuntimeMode
+from airunner_services.runtimes.registry import RuntimeRegistry, RuntimeRoute
 from airunner_services.runtimes.sidecar_art_client import (
     register_sidecar_art_client,
 )
@@ -26,6 +27,28 @@ from airunner_services.runtimes.sidecar_art_client import SidecarArtClient
 from airunner_services.runtimes.sidecar_llm_client import SidecarLLMClient
 from airunner_services.runtimes.sidecar_stt_client import SidecarSTTClient
 from airunner_services.runtimes.sidecar_tts_client import SidecarTTSClient
+
+
+def _register_muse_art_client(registry: RuntimeRegistry) -> None:
+    if not os.environ.get("MODEL_API_KEY"):
+        return
+    try:
+        from airunner_services.runtimes import muse_art_client as muse
+    except ImportError:
+        return
+    register = getattr(muse, "register_muse_art_client", None)
+    if callable(register):
+        register(registry)
+        return
+    client_cls = getattr(muse, "MuseArtClient", None)
+    if client_cls is None:
+        return
+    route = RuntimeRoute(
+        RuntimeKind.ART,
+        provider="muse",
+        deployment_mode=RuntimeMode.CLOUD.value,
+    )
+    registry.register(route, client_cls())
 
 
 def build_runtime_registry(
@@ -59,4 +82,5 @@ def build_runtime_registry(
         register_sidecar_art_client(registry, SidecarArtClient())
     if os.environ.get("AIRUNNER_TTS_SIDECAR_PROCESS") != "1":
         register_sidecar_tts_client(registry, SidecarTTSClient())
+    _register_muse_art_client(registry)
     return registry
