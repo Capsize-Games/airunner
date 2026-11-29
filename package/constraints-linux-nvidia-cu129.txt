@@ -7,13 +7,16 @@
 # alongside index-published or wheel-file requirements.
 #
 # Profile roots (NOT pinned here; installed from the local tree):
-#   ./[nvidia]             root GUI distribution + torch for GUI startup
 #   ./services[desktop]    complete Qt-free services aggregate
 #   ./native               launcher only (no third-party runtime deps)
 # The resolver emits these roots as bare local paths; bare paths are
 # illegal in a constraints file and unverifiable under pip's
 # hash-checking mode (a directory has no digest), so they are stripped
 # during generation (see below) and installed explicitly instead.
+# (The former root GUI distribution ./[nvidia] is gone with the Qt
+# desktop: the root pyproject.toml carries no [project] table anymore,
+# so the profile is rooted at services[desktop] plus the native
+# launcher.)
 #
 # Indexes: PyPI plus the PyTorch cu129 wheel index. Each entry's
 # `# from ...` annotation records which index supplied it; the cu129
@@ -24,7 +27,7 @@
 #
 # Verified consumption (fresh isolated virtualenv, CPython 3.13):
 #   pip install -r package/constraints-linux-nvidia-cu129.txt
-#   pip install --no-deps ./[nvidia] ./services[desktop] ./native
+#   pip install --no-deps ./services[desktop] ./native
 #   pip check
 # Step 1 installs only index artifacts, every one hash-verified. Step 2
 # builds the three profile roots from this tree (their declared build
@@ -37,7 +40,7 @@
 # Verification evidence (2026-10-08; fresh `uv venv --seed` virtualenv,
 # CPython 3.13.5 with pip 26.2.1, installs exactly as documented above):
 #   step 1 installed all 352 pins with hash verification (exit 0);
-#   step 2 installed airunner/airunner-services/airunner-native 6.1.3
+#   step 2 installed airunner-services 6.1.5 and airunner-native 6.1.3
 #   from this tree (exit 0); `pip freeze` matches every locked version
 #   (modulo pip's own -/._ name normalization); `pip check` verdict:
 #   "No broken requirements found." (exit 0). Installed torch
@@ -52,11 +55,10 @@
 #     --index-strategy unsafe-best-match --no-header \
 #     -o /tmp/p02-lock-raw.txt /dev/stdin <<'EOF'
 #   --extra-index-url https://download.pytorch.org/whl/cu129
-#   ./[nvidia]
 #   ./services[desktop]
 #   ./native
 #   EOF
-# Then delete the three bare local-path root lines (and their `# via`
+# Then delete the two bare local-path root lines (and their `# via`
 # comment tails) and prepend this header. `--index-strategy
 # unsafe-best-match` matches pip's own multi-index semantics (highest
 # satisfactory version across the union of indexes); uv's default
@@ -65,7 +67,8 @@
 #
 # Generated 2026-10-08 with uv 0.12.3 for CPython 3.13.5 on Linux
 # x86_64, from worktree commit 742a686c2 plus the uncommitted P02
-# profile changes (root `nvidia` extra, declared starlette/shiboken6).
+# profile changes (services `desktop` aggregate, declared starlette;
+# the root GUI/`nvidia` extra is removed with the Qt desktop).
 --index-url https://pypi.org/simple
 --extra-index-url https://download.pytorch.org/whl/cu129
 
