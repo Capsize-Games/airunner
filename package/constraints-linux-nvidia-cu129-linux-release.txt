@@ -1,7 +1,7 @@
 # Selected reviewed Linux x86_64 / CPython 3.13.5 / cu129 artifacts.
 # Roots: ./services[linux-release]; selected artifacts only, no sdists.
-accelerate==1.14.0+capsize.1 \
-    --hash=sha256:cd361391b478a733c1efde37ace5ae3e7e54cdd791ba7a9f1bd6d9849be8facb
+accelerate==1.16.0 \
+    --hash=sha256:180885b6d7b05a19dc2dd6f722c5ce930f615e81e9e5f79d3ca910ddb9e6859e
 aiohappyeyeballs==2.7.1 \
     --hash=sha256:9243213661e29250eb41368e5daa826fc017156c3b8a11440826b2e3ed376472
 aiohttp==3.14.4 \
@@ -9,7 +9,7 @@ aiohttp==3.14.4 \
 aiosignal==1.4.0 \
     --hash=sha256:053243f8b92b990551949e63930a839ff0cf0b0ebbe0597b0f3fb19e1a0fe82e
 airunner-common==6.1.8 \
-    --hash=sha256:ac2110ecbcd965c9a773405494bcecb3d1c6c5f127d22fde81d37478b94088fd
+    --hash=sha256:c93e956d75b14e7cd1e1bc66d29b516fb676b83c8e810ca04131eda430734f3a
 alembic==1.13.2 \
     --hash=sha256:6b8733129a6224a9a711e17c99b08462dbf7cc9670ba8f2e2ae9af860ceb1953
 annotated-doc==0.0.5 \
@@ -48,8 +48,8 @@ click==8.5.0 \
     --hash=sha256:255bc9599cf7748b4b1a446ccc735421bd08a2ae529a8b88597d3de5664ee360
 cloudpickle==3.1.2 \
     --hash=sha256:9acb47f6afd73f60dc1df93bb801b472f05ff42fa6c84167d25cb206be1fbf4a
-compel==2.4.0+capsize.1 \
-    --hash=sha256:4ab7bb76510acdd9e607e1f2202cbcb18adbe2750ed26b1fa406e4cc91cb6e43
+compel==2.5.1 \
+    --hash=sha256:52c137b90aab252fe0ad732d93fa71f3033ae32c67866d95d8d53db03bbc0229
 constantly==23.10.4 \
     --hash=sha256:3fd9b4d1c3dc1ec9757f3c52aef7e53ad9323dbe39f51dfd4c43853b68dfa3f9
 courlan==1.4.0 \
@@ -80,10 +80,12 @@ diffusers==0.38.0 \
     --hash=sha256:18e53f9e539096320470f62c6360a6fd5727ff28cffda566265316e13fcdb612
 dill==0.3.8 \
     --hash=sha256:c36ca9ffb54365bdd2f8eb3eff7d2a21237f8452b57ace88b1ac615b7e815bd7
+diskcache==5.6.3 \
+    --hash=sha256:5e31b2d5fbad117cc363ebaf6b689474db18a1f6438bc82358b024abd4c2ca19
 distro==1.9.0 \
     --hash=sha256:7bffd925d65168f85027d8da9af6bddab658135b840670a223589bc0c8ef02b2
 docopt==0.6.2 \
-    --hash=sha256:8423591f153f451e5ef653763edd922b9298e06071e0bcdfbc42bec8181a0d06
+    --hash=sha256:49b3a825280bd66b3aa83585ef59c4a8c82f2c8a522dbe754a8bc8d08c85c491
 ebooklib==0.20 \
     --hash=sha256:fff5322517a37e31c972d27be7d982cc3928c16b3dcc5fd7e8f7c0f5d7bcf42b
 fastapi==0.141.1 \
@@ -162,8 +164,8 @@ justext==3.0.2 \
     --hash=sha256:62b1c562b15c3c6265e121cc070874243a443bfd53060e869393f09d6b6cc9a7
 kornia==0.8.3 \
     --hash=sha256:0b15f5d359aeafd7ff54ea631ed1943a3eb295c4a6dae3f745ddeada25e33289
-kornia-rs==0.2.0+capsize.2 \
-    --hash=sha256:b976d7383abfff07811f3d7c1659d3c209709a514ca8289f02dbb646018ca5f2
+kornia-rs==0.2.0 \
+    --hash=sha256:f8b71a0c0bc54ba7fc76f184d66a8f600c19754495313d245e8b28e847ef902e
 langchain-core==1.4.7 \
     --hash=sha256:bcadd51951140ecdcba98311dbd931ba5de02a5ba8a2288dad5069c1eea2a13d
 langchain-huggingface==1.2.2 \
@@ -180,22 +182,22 @@ langgraph-checkpoint==4.2.0 \
     --hash=sha256:0547fd228935a0b758865de3a3d6d7a2537c308895d0f9ab092ce9151b5da942
 langgraph-prebuilt==1.1.0 \
     --hash=sha256:51e311747d755b751d5c6b39b0c1446124d3a7643d2515017e6714b323508fc9
-langgraph-sdk==0.4.6+capsize.1 \
-    --hash=sha256:51008d325af07b706e32f1fb06e99af3779d075e21a63d49fcd77d2e8ad85d9b
+langgraph-sdk==0.4.14 \
+    --hash=sha256:d47a6755890ae537aa80613a3138680ac77f5d256a2d3953af95a96328e6964d
 langsmith==0.14.4 \
     --hash=sha256:ae0d98c2b0f9292ef7e12451d480937d79a0e7dcf2412ba847de6f053391b44a
 lazy-loader==0.6 \
     --hash=sha256:77253be3391b06124a0e16105bd663b6c54470af1a9ca8e1cf026f38d58ed056
 librosa==0.11.0 \
     --hash=sha256:0b6415c4fd68bff4c29288abe67c6d80b587e0e1e2cfb0aad23e4559504a7fa1
-libzim==3.7.0+capsize.2 \
-    --hash=sha256:7747d1dd9f1a0bfa5ee2af9cefdb13c237b8f1eb75874d5c1cba2a19eba36f46
-lingua-language-detector==2.1.0+capsize.1 \
-    --hash=sha256:54e28516c3700995cd9336eee0d569f7e8fc41fdbe2c7f36602e1da7edd000db
+libzim==3.7.0 \
+    --hash=sha256:6abe60b6542f95f920d713ef468382942f64787adac07e9b66bc76be0b97f48b
+lingua-language-detector==2.1.0 \
+    --hash=sha256:f154830ed190a0b0cdb5983a3a92b7456a4b097eca96843352d26d86ade5fb12
 llama-cloud==0.1.23 \
     --hash=sha256:ce95b0705d85c99b3b27b0af0d16a17d9a81b14c96bf13c1063a1bd13d8d0446
-llama-cpp-python==0.3.21+capsize.3 \
-    --hash=sha256:ae7e4d77cdaba651bdbda4f1728f5d0f66a571df470914f11fe2fa4ea29442a6
+llama-cpp-python==0.3.21 \
+    --hash=sha256:533636e23953d1efcf16ddf5862d963405e4bc0bccfc04ba90e9ee7afefefa75
 llvmlite==0.50.0 \
     --hash=sha256:425845f415a06dc50db08db033c6b568e0d85c4937e932c605a4d49e1514b2da
 loguru==0.7.3 \
@@ -264,8 +266,8 @@ nvidia-nccl-cu12==2.29.7 \
     --hash=sha256:ecd0a012051abc20c1aa87328841efa8cade3ced65803046e38c2f03c0891fea
 nvidia-nvjitlink-cu12==12.9.86 \
     --hash=sha256:e3f1171dbdc83c5932a45f0f4c99180a70de9bd2718c1ab77d14104f6d7147f9
-nvidia-nvshmem-cu12==3.4.5+capsize.1 \
-    --hash=sha256:f2297cd80f097e40e0544672186c020d2ae12ddfa438f50626053e2de72c94ea
+nvidia-nvshmem-cu12==3.4.5 \
+    --hash=sha256:042f2500f24c021db8a06c5eec2539027d57460e1c1a762055a6554f72c369bd
 nvidia-nvtx-cu12==12.9.79 \
     --hash=sha256:fec150986817f2b4e7eed72ed059f2dcb9ba3856b9a96134e448eac946a6952f
 ollama==0.6.3 \
@@ -294,8 +296,8 @@ platformdirs==4.12.4 \
     --hash=sha256:78bfb9db2a8471ed7eebe3c3c932da413911042994e699b384fbb4493fa872d7
 pooch==1.9.0 \
     --hash=sha256:f265597baa9f760d25ceb29d0beb8186c243d6607b0f60b83ecf14078dbc703b
-primp==2.0.1+capsize.2 \
-    --hash=sha256:036f35339074f9fee6b40393db87104c3aaa5a204577203b61bd00f0980cad99
+primp==2.0.1 \
+    --hash=sha256:9a7be373adfded677a9092ae2743873d5c8a9573148d617a189d26715f7d8ea5
 propcache==0.5.4 \
     --hash=sha256:f85915e00dcb1cd9f2f890ead064ed40a27df06f0db65be427b29482ae357572
 protego==0.7.0 \
@@ -424,26 +426,26 @@ tld==0.13.2 \
     --hash=sha256:9b8fdbdb880e7ba65b216a4937f2c94c49a7226723783d5838fc958ac76f4e0c
 tldextract==5.4.0 \
     --hash=sha256:7f02aed30bd3b6ad5717192eb859a39b20aafc7caf3917d9cf6cb00a58efb34f
-tokenizers==0.23.1+capsize.1 \
-    --hash=sha256:519b5060fec672eb485e0f1d3ef50eb3aedc904d8fdda8075d402cd51369df3b
+tokenizers==0.23.1 \
+    --hash=sha256:5075b405006415ea148a992d093699c66eb01952bf59f4d5727089a98bda45a4
 tomesd==0.1.3 \
     --hash=sha256:3d5aa0857fe2c2aab253891050601ca13a87d8d7a99b6760b9ca0856aa0c6355
 torch==2.13.0+cu129 \
     --hash=sha256:6e3bcf183e3096db45bf539dc21f820963074986ece7a56550714f12863c76af
-torchaudio==2.11.0+cu129.capsize.1 \
-    --hash=sha256:442827154e36ff0643036d0065ce96b9f65cdaee224b9f6b5c4318e6e3f1620c
+torchaudio==2.11.0+cu129 \
+    --hash=sha256:45103fac849ffee337976ff19eac81725b3396e2c18e3f48ed92ba7669cb32d7
 torchcodec==0.16.0+cu129 \
     --hash=sha256:ab69de7e52c6dfa679e6cc87f7410fd97238bb5ec5ef90187acf7e4b155d428a
-torchvision==0.28.0+cu129.capsize.1 \
-    --hash=sha256:fb59f03148302906a39abe711bd4dcffe62973c741884a879b3247a2fa7f5d40
+torchvision==0.28.0+cu129 \
+    --hash=sha256:c007a68cb54c3ee6941aab6388c69bf14e4a2a9071d339455bb5bd5f47da2ce7
 tqdm==4.70.1 \
     --hash=sha256:c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73
 trafilatura==2.0.0 \
     --hash=sha256:77eb5d1e993747f6f20938e1de2d840020719735690c840b9a1024803a4cd51d
 transformers==5.22.0 \
     --hash=sha256:3cca65f94b0aa33511433c7c1a661c513e4ad8bc0504cb370d181d771e7c9aa0
-triton==3.7.1+capsize.2 \
-    --hash=sha256:a90ecd98dd9aa6207e820396a2e2d5ee5ef9c118cf59d25098955b35f8ac4e93
+triton==3.7.1 \
+    --hash=sha256:59688b9b924f887316dcd0fae9e8cbe697ee1d1f6ab386723982cc9ecdebee01
 truststore==0.10.4 \
     --hash=sha256:adaeaecf1cbb5f4de3b1959b42d41f6fab57b2b1666adb59e89cb0b53361d981
 twisted==26.10.0 \

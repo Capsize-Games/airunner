@@ -113,11 +113,11 @@ CORE_REQUIREMENTS = [
 # package/constraints-linux-nvidia-cu129-linux-release.txt once generated.
 ML_RUNTIME_REQUIREMENTS = [
     "torch==2.13.0+cu129",
-    "torchvision==0.28.0+cu129.capsize.1",
-    "torchaudio==2.11.0+cu129.capsize.1",
-    "accelerate==1.14.0+capsize.1",
+    "torchvision==0.28.0+cu129",
+    "torchaudio==2.11.0+cu129",
+    "accelerate==1.16.0",
     "huggingface-hub>=1.5.0,<2.0",
-    "tokenizers==0.23.1+capsize.1",
+    "tokenizers==0.23.1",
     "optimum==1.25.1",
 ]
 
@@ -131,7 +131,7 @@ HUGGINGFACE_REQUIREMENTS = [
     "safetensors==0.8.0",
     "kornia",
     "timm",
-    "compel==2.4.0+capsize.1",
+    "compel==2.5.1",
     "transformers==5.22.0",
     "datasets==5.0.1",
 ]
@@ -157,7 +157,7 @@ ART_REQUIREMENTS = [
 #   - langchain-core: shared by the whole langgraph tool-calling stack.
 RAG_REQUIREMENTS = [
     "sentence_transformers==5.6.1",
-    "libzim==3.7.0+capsize.2",
+    "libzim==3.7.0",
     "langchain-huggingface==1.2.2",
     "langchain-text-splitters==1.1.2",
     "EbookLib==0.20",
@@ -166,12 +166,12 @@ RAG_REQUIREMENTS = [
 ]
 
 LLM_NATIVE_REQUIREMENTS = [
-    "llama-cpp-python==0.3.21+capsize.3",
+    "llama-cpp-python==0.3.21",
     "bitsandbytes==0.46.1",
     "cryptography==50.0.2",
     "sumy==0.11.0",
     "sentencepiece==0.2.1",
-    "lingua-language-detector==2.1.0+capsize.1",
+    "lingua-language-detector==2.1.0",
     "markdown==3.11.4",
     "mistral_common>=1.8.5",
     "rank-bm25>=0.2.2",

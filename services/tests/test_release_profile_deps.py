@@ -135,6 +135,24 @@ def test_facehuggershield_is_only_an_explicit_compatibility_extra() -> None:
     assert native_extras["legacy-shield"] == ["facehuggershield==1.0.0"]
 
 
+def test_linux_release_excludes_deferred_tts_vendor() -> None:
+    """The default release profile carries no unpublished vendor edge.
+
+    Upstream issue #2413 records unresolved PyPI availability for
+    ``airunner-tts-vendor``. ``linux-release`` (and its ``tts-python-core``
+    slice) must stay vendor-free, matching the ``excludes`` manifest in
+    release-planning/services/release-inputs.json. Static analysis only:
+    setup.py probing, no installs.
+    """
+    service_extras = _services().build_services_extras_require()
+    assert "airunner-tts-vendor" not in _dist_names(
+        service_extras["linux-release"]
+    )
+    assert "airunner-tts-vendor" not in _dist_names(
+        service_extras["tts-python-core"]
+    )
+
+
 def test_native_services_floors_exclude_stale_apis() -> None:
     """Native extras refuse services older than the shared-table line."""
     module = _native()

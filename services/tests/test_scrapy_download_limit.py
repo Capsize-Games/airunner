@@ -9,7 +9,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 _has_real_scrapy = False
-if importlib.util.find_spec("scrapy") is not None:
+try:
+    _scrapy_spec = importlib.util.find_spec("scrapy")
+except ValueError:
+    # A namespace-package leftover without a spec cannot be the real
+    # scrapy; treat it as unavailable rather than crashing collection.
+    _scrapy_spec = None
+if _scrapy_spec is not None:
     try:
         from scrapy import Request
         from scrapy.core.downloader.handlers.http11 import _ResponseReader

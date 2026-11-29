@@ -10,6 +10,11 @@ from typing import Any
 import httpx
 import pytest
 
+# The MCP server stays out of the daemon release aggregates (see
+# services/setup.py MCP_REQUIREMENTS); skip cleanly where its
+# optional-extra dependency is not installed (e.g. stranger-test).
+pytest.importorskip("mcp")
+
 from airunner_services.mcp.config import MCPConfig, _parse_bool
 from airunner_services.mcp.daemon_client import ArtDaemonClient, DaemonError
 from airunner_services.mcp.daemon_client import is_loopback_url

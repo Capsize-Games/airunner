@@ -67,7 +67,13 @@ uv venv --python 3.13 .venv
 uv pip install --python .venv/bin/python -e "./services[development]" -e ./native
 ```
 
-This command is not a workaround for the dependency availability issues above. Check the package source and resolver result before using the environment.
+`airunner-common~=6.1.8` is published on PyPI, so the editable install
+above resolves it from the public index — no token, no staged artifact,
+no direct-wheel workaround (the former GitHub-release wheel path is
+retired). The web repository still pins `airunner-common>=6.1.7`
+(`server/package_metadata.py`); it now resolves to 6.1.8 from PyPI.
+
+The editable install above is not a workaround for the dependency availability issues above. Check the package source and resolver result before using the environment.
 
 ## Docker Compose
 
