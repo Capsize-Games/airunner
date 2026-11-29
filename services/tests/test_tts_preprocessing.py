@@ -37,6 +37,8 @@ def test_strip_emoji_keeps_non_latin_text(text: str) -> None:
         ("sun ☀️ and star ⭐", "sun  and star "),
         ("check ✅ mark ✂", "check  mark "),
         ("blood type 🅰", "blood type "),
+        ("play ▶️ back ◀ stop ◼", "play  back  stop "),
+        ("up ⤴ down ⤵", "up  down "),
         ("🤖🦄", ""),
     ],
 )
