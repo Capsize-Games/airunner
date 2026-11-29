@@ -23,7 +23,7 @@ _SETUP = _PROJECT_ROOT / "services" / "setup.py"
 #: changing services/setup.py (or vice versa) fails this test deliberately.
 _EXPECTED_RAG_REQUIREMENTS = [
     "sentence_transformers==5.6.1",
-    "libzim==3.7.0+capsize.2",
+    "libzim==3.7.0",
     "langchain-huggingface==1.2.2",
     "langchain-text-splitters==1.1.2",
     "EbookLib==0.20",

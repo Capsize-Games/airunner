@@ -909,7 +909,7 @@
   "readiness_record": "package/core-input-readiness.json",
   "dependency_inventory": "release-planning/services/input-reviews/core-linux-dependency-inventory.json",
   "upstream_lock": "package/constraints-linux-core.txt",
-  "upstream_lock_sha256": "1ec91599b40ab9dccd826aeed33928a20eeb0319b90f4f57a6b4bff33d2b16cf",
+  "upstream_lock_sha256": "cb796af8560204f82c50580a1ee207495fdaa1d5c4008f9996b556d5111bcd1d",
   "artifact_sources": "Rows reuse exact selected wheel artifacts from the reviewed V4 source manifest or reviewed builder manifest; each selected wheel digest is present in the source CORE lock.",
   "scope": "Dependency closure only for clean candidate artifact behavior checks. This does not record CORE runtime acceptance or artifact publication."
  }

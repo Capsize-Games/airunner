@@ -94,8 +94,8 @@ def test_release_profile_is_defined() -> None:
     services = _load_setup_module(_SERVICES_SETUP, _SERVICES_SETUP_CALL)
     assert services.ML_RUNTIME_REQUIREMENTS[:3] == [
         "torch==2.13.0+cu129",
-        "torchvision==0.28.0+cu129.capsize.1",
-        "torchaudio==2.11.0+cu129.capsize.1",
+        "torchvision==0.28.0+cu129",
+        "torchaudio==2.11.0+cu129",
     ]
     desktop = services.build_services_extras_require()["desktop"]
     names = _declared_dists(desktop)
