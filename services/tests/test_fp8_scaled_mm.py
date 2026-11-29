@@ -1,10 +1,37 @@
-"""Regression coverage for the optional FP8 tensor-core linear path."""
+"""Regression coverage for the optional FP8 tensor-core linear path.
+
+Issue #2276: the CUDA test below segfaults when the full services suite
+runs (CUDA context left over from earlier tests) but passes standalone.
+Isolation decision: keep the CPU fallback test unconditional, mark the
+kernel test ``gpu`` so the default suite can deselect it, and add a
+capability skip guard so hosts without FP8 tensor cores (pre-SM90) or
+without ``torch._scaled_mm`` never attempt the kernel launch. Repro:
+``pytest services/tests/test_fp8_scaled_mm.py`` (standalone, green) vs a
+full ``pytest services/tests`` run (crashed at this file before the
+guard/marker).
+"""
 
 from __future__ import annotations
 
 import pytest
 torch = pytest.importorskip("torch")
 import torch.nn.functional as F  # noqa: E402
+
+
+def _fp8_cuda_supported() -> bool:
+    """Return whether this host can run the FP8 scaled-mm kernel."""
+    try:
+        if not torch.cuda.is_available():
+            return False
+        if not hasattr(torch, "_scaled_mm"):
+            return False
+        try:
+            major, _minor = torch.cuda.get_device_capability()
+        except Exception:
+            return False
+        return major >= 9
+    except Exception:
+        return False
 
 from airunner_services.art.managers.zimage.native.fp8_ops import (
     FP8Linear,
@@ -35,9 +62,12 @@ def test_fp8_linear_returns_to_existing_path_on_cpu() -> None:
     )
 
 
+@pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA FP8")
 @pytest.mark.parametrize("scale_value", [None, 0.125])
 def test_fp8_scaled_mm_matches_quantized_activation_reference(scale_value) -> None:
+    if not _fp8_cuda_supported():
+        pytest.skip("no FP8-capable CUDA device (SM90+) or torch._scaled_mm")
     device = torch.device("cuda")
     generator = torch.Generator(device=device).manual_seed(17)
     x = torch.randn(512, 64, device=device, dtype=torch.bfloat16, generator=generator)

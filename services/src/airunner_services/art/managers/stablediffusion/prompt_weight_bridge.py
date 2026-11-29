@@ -138,7 +138,9 @@ class PromptWeightBridge:
             prompt = prompt.replace(match[0], f"({match[1]}){match[2]}")
 
         # find all values surrounded by parentheses followed by :<float>
-        pattern = r"([^:() ]+):([0-9.]+)"
+        # The left side must not itself be numeric: "3:30" is a time and
+        # "16:9" is an aspect ratio, not weight syntax.
+        pattern = r"((?!\d)[^:() ]+):([0-9.]+)"
         matches = re.findall(pattern, prompt)
 
         # replace all matches with (match[0])<float>
@@ -171,23 +173,21 @@ class PromptWeightBridge:
     def reduce_weights(cls, prompt: str) -> str:
         """
         Reduce all weights over 1.4 to 1.4
+
+        Only a number directly following a closing parenthesis is a Compel
+        weight annotation. Decimals elsewhere are ordinary prompt text
+        ("version 2.55 released") and must not be rewritten.
+
         :param prompt:
         :return:
         """
-        pattern = r"\d\.\d{2,}"
-        matches = re.findall(pattern, prompt)
+        pattern = r"(?<=\))(\d\.\d+)"
 
-        for match in matches:
-            if float(match) > 1.4:
-                prompt = prompt.replace(match, "1.4")
+        def clamp(match: "re.Match[str]") -> str:
+            value = match.group(1)
+            return "1.4" if float(value) > 1.4 else value
 
-        # also for single decimal weights
-        pattern = r"\d\.\d"
-        matches = re.findall(pattern, prompt)
-        for match in matches:
-            if float(match) > 1.4:
-                prompt = prompt.replace(match, "1.4")
-        return prompt
+        return re.sub(pattern, clamp, prompt)
 
     @classmethod
     def convert_prompt_weights(cls, prompt: str) -> str:

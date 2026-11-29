@@ -36,6 +36,18 @@ in this repository. Run `deployment/apt/install-publisher.sh
 existing apt host. The installer preserves an existing publisher script beside
 the replacement and enables the polling timer. It does not publish a package.
 
+## Promotion eligibility (issues #2251, #2151)
+
+Only one dispatch promotes a tag at a time: `pypi-dispatch.yml` serializes
+promotion runs per ref (`concurrency: release-promotion-${{ github.ref }}`),
+so concurrent dispatches queue instead of racing the draft/attach/publish
+sequence for an immutable release. The host publisher additionally accepts a
+package only when the exact `pypi-dispatch.yml` dispatch run and its
+`publish-release-assets` job completed successfully for that tag and commit,
+the annotated tag points to the recorded commit, the release is stable and
+immutable, and GitHub's release asset digest matches the manifest
+(`packaging/apt/release_manifest.py`, schema 2).
+
 ## Debian runtime profile
 
 The Debian package is architecture-specific and carries the frozen CORE
@@ -59,3 +71,26 @@ installation have not yet passed their checks.
 The release candidate must pass the Ubuntu 26.04 clean install and daemon
 health check in the publisher before the apt repository is promoted. A Debian
 build or GitHub release asset alone does not establish that install check.
+
+## Install, upgrade and uninstall validation (issue #2139)
+
+Validate the exact candidate `.deb` on an isolated Ubuntu 26.04 target, never
+against an operational database:
+
+- Clean install: install the candidate, start the daemon, and verify
+  authenticated health/API behavior. Exercise stop, start, restart, and a
+  launch from an unrelated working directory.
+- Upgrade: populate a synthetic database, upgrade, then interrupt an upgrade
+  at controlled points and verify supported recovery or safe rejection before
+  destructive mutation. Existing values and migration history must be
+  preserved. Downgrade dispositions per revision are recorded in
+  [`MIGRATION_RECOVERY.md`](../../release-planning/services/MIGRATION_RECOVERY.md):
+  destructive downgrades reject before mutation and require a pre-upgrade
+  backup.
+- Uninstall: managed data is retained by default. The documented explicit
+  data-removal option must stay inside its path boundaries; verify the removal
+  scope before running it.
+
+Record package/source SHA-256, dependency profile, OS, systemd and daemon
+versions, commands, outputs and failures. A package install test alone does
+not establish ML/GPU acceptance.

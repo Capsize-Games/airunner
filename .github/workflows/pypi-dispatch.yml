@@ -33,6 +33,13 @@ permissions:
   contents: write
   packages: write
 
+# Immutable-release promotion must never race itself: serialize concurrent
+# dispatches on the same ref so only one run can draft/attach/publish the
+# exact tag (issues #2151, #2251). Queued runs wait; none is cancelled.
+concurrency:
+  group: release-promotion-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   PYTHON_VERSION: "3.13.5"
 
@@ -297,6 +304,24 @@ jobs:
         with:
           name: sidecar-bundles
           path: release-assets/sidecars
+
+      # Tracked-binary migration watch (issue #2479): wheelhouse and source
+      # bundles are moving from git to immutable release artifacts (or LFS)
+      # with hash verification intact. Until the migration lands, record the
+      # exact tracked set in the candidate audit so growth or shrinkage is
+      # visible per run. No history rewrite: removal happens only by
+      # owner-approved deletion, never by rewriting published commits.
+      - name: Record tracked binary inventory
+        run: |
+          audit="$RUNNER_TEMP/linux-candidate-input-audit"
+          {
+            echo "# git-tracked release-input binaries (issue #2479 watch)"
+            git ls-files -s package/wheelhouse package/source-bundles packaging/ci-fixtures \
+              | sort -k4
+            echo "--- byte totals ---"
+            git ls-files package/wheelhouse package/source-bundles packaging/ci-fixtures \
+              | xargs -r du -b | awk '{s+=$1} END {print s " total bytes"}'
+          } | tee "$audit/tracked-binary-inventory.txt"
 
       - name: Record available capacity before freeze
         run: |

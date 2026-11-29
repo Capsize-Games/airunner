@@ -64,6 +64,12 @@ RUN --network=none \
     test -f "$payload/share/airunner/native-runtimes/cuda-sm120a/profile-manifest.json"
 
 # Install system dependencies required by the selected runtime profiles.
+# REVIEW-TRACKED (#2449): these apt package names resolve mutable archive
+# versions and are NOT covered by the reviewed hash-locked closures (the
+# PostgreSQL and wheel closures below). Full inventory, removal candidates
+# from retired local-interface behavior, and the offline-staging plan are in
+# release-planning/services/input-reviews/docker-os-closure-24.04.md. Do not
+# extend this list without updating that review.
 RUN set -e; \
     profile_match() { \
         printf '%s' ",${AIRUNNER_INSTALL_PROFILES}," | \
@@ -143,6 +149,11 @@ RUN --network=none \
     rm -rf "$repo" /var/lib/apt/lists/* /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*
 
 # Install Python 3.13.
+# REVIEW-TRACKED (#2449): the deadsnakes PPA is an additional mutable apt
+# origin outside the reviewed closures; python3.13/python3.13-dev resolve
+# archive-current versions. See
+# release-planning/services/input-reviews/docker-os-closure-24.04.md for the
+# pin-or-vendor plan. A rebuild must reject versions outside the reviewed set.
 RUN set -e; \
     add-apt-repository ppa:deadsnakes/ppa -y; \
     apt-get update; \
