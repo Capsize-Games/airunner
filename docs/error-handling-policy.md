@@ -158,6 +158,31 @@ Regression tests: `test_error_handling_2485.py` (slice-4 section, 8 new
 tests; 33 total). Adjacent suites `test_loopback_auth.py` +
 `test_release_d03.py`: 32 passed.
 
+## Fixed in slice 5 (DB scope, 6 handlers)
+
+All are log-and-fallback (no propagation change, no behavior change),
+in the database/migration scope only (`database/setup_database.py`).
+The migration control flow keeps its fail-closed shape: an unreadable
+head state still returns `False` so the upgrade path runs instead of
+skipping migrations.
+
+1. `_extract_search_path_schema` — an unparseable DB URL debug-logs
+   instead of silently meaning "no tenant".
+2. `_read_cached_migration_heads` — a missing/corrupt heads cache
+   debug-logs instead of silently recomputing.
+3. `_database_is_at_head` — a failed head check warning-logs with
+   traceback (it triggers the mutating upgrade path) and still
+   returns `False`.
+4. `_build_alembic_config` — a rejected `version_locations` option
+   debug-logs; the default script location still applies.
+5. `_run_migration_upgrade` tenant set/reset — tenant-context
+   setup/teardown failures debug-log; the upgrade result stands.
+
+Regression tests: `test_error_handling_2485.py` (slice-5 section, 3 new
+tests; 36 total). Counts not re-measured in this slice; the delta is
+zero silent sites removed by construction (same fallbacks, added logs)
+— the win is traceability on the migration path.
+
 ## Enumerated follow-ups (not fixed here)
 
 Remainder of the 285 trivial swallows, grouped for later slices. All
@@ -177,9 +202,12 @@ verified by reading only — each needs the same verify-before-change
   `getattr(self, "logger", None)`).
 - `model_management/hardware_profiler.py` (documented never-raises GPU
   fact probes — review narrow-ness only, do not add failure modes).
-- `database/setup_database.py:51/127/205`, `_database_is_at_head:205`
-  (`return False`/`()` on error — migration control flow; review each
-  caller before narrowing).
+- `database/setup_database.py` swallow sites (`_extract_search_path_schema`,
+  `_read_cached_migration_heads`, `_database_is_at_head`,
+  `_build_alembic_config`, tenant set/reset) — fixed in slice 5 above
+  (log-and-fallback, fail-closed shape kept). Remaining review: whether
+  `_database_is_at_head` should propagate instead of forcing the upgrade
+  path, per caller.
 - Migration scripts with inline `except Exception: pass`
   (`6b36790f3292`, `31194f554323`, `column.safe_alter_column`) — log the
   skipped DDL.

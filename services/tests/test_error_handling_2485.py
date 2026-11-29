@@ -761,3 +761,74 @@ def test_tighten_permissions_failure_logs_and_returns_false(
     with caplog.at_level(logging.DEBUG, logger=loopback_token.logger.name):
         assert loopback_token._tighten_permissions(object()) is False
     assert "Could not tighten loopback token permissions" in caplog.text
+
+
+# --- 15. setup_database (slice 5, issue #2485): DB-scope swallows log ----
+#
+# Migration control flow keeps its fail-closed shape (unreadable heads
+# still run the upgrade; unparseable URLs still mean "no tenant"), but
+# every silent site now leaves a trace. The tenant reset/set sites in
+# _run_migration_upgrade are covered by the same debug-log pattern in
+# the implementation; they need a live Alembic config to exercise and
+# are documented, not pinned, here.
+
+
+def test_extract_search_path_schema_parse_failure_logs_and_returns_none(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A malformed DB URL traces at debug and still means 'no tenant'."""
+    import importlib as _importlib_setupdb
+    setup_module = _importlib_setupdb.import_module("airunner_services.database.setup_database")
+
+    def _boom(_url: Any) -> Any:
+        raise ValueError("not a URL")
+
+    monkeypatch.setattr("sqlalchemy.engine.make_url", _boom)
+    with caplog.at_level(logging.DEBUG, logger=setup_module.logger.name):
+        assert (
+            setup_module._extract_search_path_schema("postgresql://x") is None
+        )
+    assert "Could not parse search_path schema" in caplog.text
+
+
+def test_read_cached_migration_heads_corrupt_logs_and_returns_empty(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Any,
+) -> None:
+    """A corrupt heads cache traces at debug and forces recomputation."""
+    import importlib as _importlib_setupdb
+    setup_module = _importlib_setupdb.import_module("airunner_services.database.setup_database")
+
+    monkeypatch.setattr(setup_module, "AIRUNNER_BASE_PATH", str(tmp_path))
+    cache_path = setup_module._migration_heads_cache_path()
+    cache_path.write_text("{not-json", encoding="utf-8")
+    with caplog.at_level(logging.DEBUG, logger=setup_module.logger.name):
+        assert setup_module._read_cached_migration_heads("sig") == ()
+    assert "Ignoring unreadable migration-heads cache" in caplog.text
+
+
+def test_database_is_at_head_check_failure_warns_and_runs_upgrade(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Any,
+) -> None:
+    """An unreadable head state warns and returns False (upgrade runs)."""
+    import importlib as _importlib_setupdb
+    setup_module = _importlib_setupdb.import_module("airunner_services.database.setup_database")
+
+    def _boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("heads exploded")
+
+    monkeypatch.setattr(
+        setup_module, "_cached_expected_migration_heads", _boom
+    )
+    with caplog.at_level(logging.WARNING, logger=setup_module.logger.name):
+        assert (
+            setup_module._database_is_at_head(
+                MagicMock(), "sqlite:///:memory:", [], tmp_path
+            )
+            is False
+        )
+    assert "Migration-head check failed" in caplog.text

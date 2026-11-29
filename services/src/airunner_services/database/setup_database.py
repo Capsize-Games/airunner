@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import re
 import threading
@@ -16,6 +17,8 @@ from airunner_services.database.db.engine import create_configured_engine
 from airunner_services.database.upgrade_backup import (
     maybe_backup_before_upgrade,
 )
+
+logger = logging.getLogger(__name__)
 
 
 _SETUP_LOCK = threading.Lock()
@@ -48,7 +51,11 @@ def _extract_search_path_schema(db_url: str) -> str | None:
         if not match:
             return None
         return match.group(1)
-    except Exception:
+    except Exception as exc:
+        # Best-effort parse (issue #2485): callers treat None as "no
+        # tenant", so log the unexpected parse failure instead of
+        # silently ignoring a malformed database URL.
+        logger.debug("Could not parse search_path schema from DB URL: %s", exc)
         return None
 
 
@@ -124,7 +131,10 @@ def _read_cached_migration_heads(signature: str) -> tuple[str, ...]:
     cache_path = _migration_heads_cache_path()
     try:
         payload = json.loads(cache_path.read_text(encoding="utf-8"))
-    except Exception:
+    except Exception as exc:
+        # Best-effort cache read (issue #2485): a missing or corrupt
+        # cache just means the heads are recomputed below.
+        logger.debug("Ignoring unreadable migration-heads cache: %s", exc)
         return ()
 
     if payload.get("signature") != signature:
@@ -202,7 +212,15 @@ def _database_is_at_head(
             return False
         current_heads = _current_database_heads(target_db_url, connect_args)
         return current_heads == expected_heads
-    except Exception:
+    except Exception as exc:
+        # Fail closed toward the upgrade path (issue #2485): an
+        # unreadable head state runs migrations instead of skipping
+        # them, but the unexpected failure must leave a trace.
+        logger.warning(
+            "Migration-head check failed; running upgrade path: %s",
+            exc,
+            exc_info=True,
+        )
         return False
 
 
@@ -327,8 +345,10 @@ def _build_alembic_config(
             "version_locations",
             os.pathsep.join(str(path) for path in version_locations),
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        # Best-effort option (issue #2485): the default script location
+        # still applies, but a rejected value must leave a trace.
+        logger.debug("Could not set Alembic version_locations: %s", exc)
 
     # Alembic's Config wraps ConfigParser which treats '%' as interpolation.
     # SQLAlchemy URLs may contain percent-encoded sequences (e.g. %3D) when
@@ -367,7 +387,10 @@ def _run_migration_upgrade(alembic_cfg, target_db_url, db_url) -> None:
                 from airunner_services.data.tenant import set_tenant_key
 
                 tenant_token = set_tenant_key(raw_tenant)
-            except Exception:
+            except Exception as exc:
+                # Best-effort tenant context (issue #2485): the upgrade
+                # still runs without it, but the failure must not vanish.
+                logger.debug("Could not set migration tenant key: %s", exc)
                 tenant_token = None
 
     try:
@@ -380,8 +403,10 @@ def _run_migration_upgrade(alembic_cfg, target_db_url, db_url) -> None:
                 from airunner_services.data.tenant import reset_tenant_key
 
                 reset_tenant_key(tenant_token)
-            except Exception:
-                pass
+            except Exception as exc:
+                # Teardown is best-effort (issue #2485): the migration
+                # result stands, but the reset failure must not vanish.
+                logger.debug("Could not reset migration tenant key: %s", exc)
 
         if old_flag is None:
             os.environ.pop("AIRUNNER_MIGRATION_RUNNING", None)
