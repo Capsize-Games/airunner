@@ -7,3 +7,1014 @@
 # lock is a separate, inactive desktop snapshot.
 requires = ["setuptools==84.2.1", "wheel"]
 build-backend = "setuptools.build_meta"
+
+# ---------------------------------------------------------------------------
+# PEP 621 mirror of services/setup.py (single source of truth).
+# This table is generated from setup.py (build_services_setup_kwargs /
+# build_services_extras_require) so `uv lock` can resolve statically;
+# setup.py stays authoritative at build time (version honors
+# AIRUNNER_BUILD_VERSION, Dockerfile/release-identity/tests read it).
+# Regenerate after any setup.py metadata change; never hand-edit the
+# mirrored lists with drifting values.
+# ---------------------------------------------------------------------------
+
+[project]
+name = "airunner-services"
+dynamic = ["version"]
+description = "AIRunner headless service package"
+readme = "README.md"
+requires-python = ">=3.13.3"
+license = {text = "Apache-2.0"}
+# NOTE: table form keeps built metadata identical (license + classifier):
+# the SPDX-expression string form would trip setuptools' PEP 639 rejection
+# of legacy license classifiers (carried in setup.py).
+authors = [{email = "contact@capsizegames.com"}]
+classifiers = [
+    "License :: OSI Approved :: Apache Software License",
+]
+urls = {Homepage = "https://github.com/Capsize-Games/airunner"}
+
+dependencies = [
+    "airunner-common~=6.1.8",
+    "numpy==2.2.5",
+    "packaging>=24.0",
+    "pillow==13.0.0",
+    "pydantic>=2.7,<3.0",
+    "nltk>=3.9.1",
+    "certifi>=2026.10.23",
+    "alembic==1.13.2",
+    "sqlalchemy>=2.0.38,<2.1",
+    "jinja2==3.1.6",
+    "pyyaml==6.0.4",
+    "python-dotenv==1.2.2",
+    "fastapi==0.141.1",
+    "starlette==1.6.0",
+    "anyio>=4.14.2",
+    "python-multipart>=0.0.27",
+    "uvicorn[standard]==0.34.0",
+    "psutil>=5.9.0",
+    "pandas>=2.0.0",
+    "pygments>=2.17.0",
+    "requests>=2.31.0",
+    "markdown>=3.5.0",
+]
+
+[project.optional-dependencies]
+"core" = [
+]
+
+"legacy-shield" = [
+    "facehuggershield==1.0.0",
+]
+
+"nvidia" = [
+    "nvidia-cuda-runtime-cu12==12.9.79",
+]
+
+"linux" = [
+]
+
+"postgresql" = [
+    "psycopg==3.3.7",
+]
+
+"development" = [
+    "pytest",
+    "pytest-timeout",
+    "responses>=0.25.0",
+    "httpx>=0.27",
+    "httpx2>=2.0.0",
+    "coverage==7.8.0",
+    "black==26.3.1",
+    "pyinstaller==6.12.0",
+    "flake8==7.2.0",
+    "mypy==1.16.0",
+    "autoflake==2.3.1",
+    "pandas>=2.0.0",
+    "pyarrow>=14.0.0",
+    "tqdm>=4.0.0",
+]
+
+"dev" = [
+    "pytest",
+    "pytest-timeout",
+    "responses>=0.25.0",
+    "httpx>=0.27",
+    "httpx2>=2.0.0",
+    "coverage==7.8.0",
+    "black==26.3.1",
+    "pyinstaller==6.12.0",
+    "flake8==7.2.0",
+    "mypy==1.16.0",
+    "autoflake==2.3.1",
+    "pandas>=2.0.0",
+    "pyarrow>=14.0.0",
+    "tqdm>=4.0.0",
+]
+
+"art" = [
+    "DeepCache==0.1.1",
+    "tomesd==0.1.3",
+    "gguf==0.17.1",
+]
+
+"huggingface" = [
+    "diffusers==0.38.0",
+    "safetensors==0.8.0",
+    "kornia",
+    "timm",
+    "compel==2.5.1",
+    "transformers==5.22.0",
+    "datasets==5.0.1",
+]
+
+"llm-native" = [
+    "torch==2.13.0+cu129",
+    "torchvision==0.28.0+cu129",
+    "torchaudio==2.11.0+cu129",
+    "accelerate==1.16.0",
+    "huggingface-hub>=1.5.0,<2.0",
+    "tokenizers==0.23.1",
+    "optimum==1.25.1",
+    "sentence_transformers==5.6.1",
+    "libzim==3.7.0",
+    "langchain-huggingface==1.2.2",
+    "langchain-text-splitters==1.1.2",
+    "EbookLib==0.20",
+    "mobi==0.4.1",
+    "pypdf>=6.21.4",
+    "llama-cpp-python==0.3.21+capsize.3",
+    "bitsandbytes==0.46.1",
+    "cryptography==50.0.2",
+    "sumy==0.11.0",
+    "sentencepiece==0.2.1",
+    "lingua-language-detector==2.1.0",
+    "markdown==3.11.4",
+    "mistral_common>=1.8.5",
+    "rank-bm25>=0.2.2",
+    "llama-cloud==0.1.23",
+    "langchain-core==1.4.7",
+    "langgraph==1.2.14",
+    "langgraph-prebuilt==1.1.0",
+    "langsmith>=0.8.0",
+    "langchain-ollama==1.0.0",
+    "beautifulsoup4>=4.12.0",
+]
+
+"rag" = [
+    "sentence_transformers==5.6.1",
+    "libzim==3.7.0",
+    "langchain-huggingface==1.2.2",
+    "langchain-text-splitters==1.1.2",
+    "EbookLib==0.20",
+    "mobi==0.4.1",
+    "pypdf>=6.21.4",
+]
+
+"stt-native" = [
+    "sounddevice==0.5.1",
+]
+
+"art-python" = [
+    "torch==2.13.0+cu129",
+    "torchvision==0.28.0+cu129",
+    "torchaudio==2.11.0+cu129",
+    "accelerate==1.16.0",
+    "huggingface-hub>=1.5.0,<2.0",
+    "tokenizers==0.23.1",
+    "optimum==1.25.1",
+    "diffusers==0.38.0",
+    "safetensors==0.8.0",
+    "kornia",
+    "timm",
+    "compel==2.5.1",
+    "transformers==5.22.0",
+    "datasets==5.0.1",
+    "DeepCache==0.1.1",
+    "tomesd==0.1.3",
+    "gguf==0.17.1",
+]
+
+"llm" = [
+    "torch==2.13.0+cu129",
+    "torchvision==0.28.0+cu129",
+    "torchaudio==2.11.0+cu129",
+    "accelerate==1.16.0",
+    "huggingface-hub>=1.5.0,<2.0",
+    "tokenizers==0.23.1",
+    "optimum==1.25.1",
+    "sentence_transformers==5.6.1",
+    "libzim==3.7.0",
+    "langchain-huggingface==1.2.2",
+    "langchain-text-splitters==1.1.2",
+    "EbookLib==0.20",
+    "mobi==0.4.1",
+    "pypdf>=6.21.4",
+    "llama-cpp-python==0.3.21+capsize.3",
+    "bitsandbytes==0.46.1",
+    "cryptography==50.0.2",
+    "sumy==0.11.0",
+    "sentencepiece==0.2.1",
+    "lingua-language-detector==2.1.0",
+    "markdown==3.11.4",
+    "mistral_common>=1.8.5",
+    "rank-bm25>=0.2.2",
+    "llama-cloud==0.1.23",
+    "langchain-core==1.4.7",
+    "langgraph==1.2.14",
+    "langgraph-prebuilt==1.1.0",
+    "langsmith>=0.8.0",
+    "langchain-ollama==1.0.0",
+    "beautifulsoup4>=4.12.0",
+    "sounddevice==0.5.1",
+    "pyttsx3==2.91",
+]
+
+"llm-weather" = [
+    "requests-cache==1.2.1",
+    "retry-requests==2.0.0",
+    "openmeteo_requests==1.4.0",
+    "openmeteo_sdk>=1.22.0",
+]
+
+"mcp" = [
+    "httpx>=0.27",
+    "mcp>=2.0",
+    "mcp-types>=2.0",
+]
+
+"tts" = [
+    "inflect==7.5.0",
+    "pycountry==24.6.1",
+    "librosa==0.11.0",
+    "soundfile==0.14.0",
+    "torchcodec>=0.12.0,<0.18",
+]
+
+"tts-python" = [
+    "torch==2.13.0+cu129",
+    "torchvision==0.28.0+cu129",
+    "torchaudio==2.11.0+cu129",
+    "accelerate==1.16.0",
+    "huggingface-hub>=1.5.0,<2.0",
+    "tokenizers==0.23.1",
+    "optimum==1.25.1",
+    "inflect==7.5.0",
+    "pycountry==24.6.1",
+    "librosa==0.11.0",
+    "soundfile==0.14.0",
+    "torchcodec>=0.12.0,<0.18",
+    "pyttsx3==2.91",
+    "airunner-tts-vendor~=0.1",
+    "airunner-tts-vendor[zh]~=0.1",
+    "airunner-tts-vendor[tw]~=0.1",
+    "airunner-tts-vendor[gruut]~=0.1",
+]
+
+"tts-python-core" = [
+    "torch==2.13.0+cu129",
+    "torchvision==0.28.0+cu129",
+    "torchaudio==2.11.0+cu129",
+    "accelerate==1.16.0",
+    "huggingface-hub>=1.5.0,<2.0",
+    "tokenizers==0.23.1",
+    "optimum==1.25.1",
+    "inflect==7.5.0",
+    "pycountry==24.6.1",
+    "librosa==0.11.0",
+    "soundfile==0.14.0",
+    "torchcodec>=0.12.0,<0.18",
+]
+
+"openvoice" = [
+    "airunner-tts-vendor~=0.1",
+]
+
+"melotts" = [
+    "airunner-tts-vendor~=0.1",
+]
+
+"openvoice_cn" = [
+    "airunner-tts-vendor[zh]~=0.1",
+]
+
+"openvoice_jp" = [
+    "airunner-tts-vendor[jp]~=0.1",
+]
+
+"openvoice_kr" = [
+    "airunner-tts-vendor[kr]~=0.1",
+]
+
+"openvoice_tw" = [
+    "airunner-tts-vendor[tw]~=0.1",
+]
+
+"gruut_support" = [
+    "airunner-tts-vendor[gruut]~=0.1",
+]
+
+"search" = [
+    "ddgs>=9.0.0",
+    "aiohttp>=3.13.4",
+    "google-api-python-client>=2.170.0",
+    "scrapy==2.17.0",
+    "Twisted==26.10.0",
+    "trafilatura==2.0.0",
+]
+
+"computer-use" = [
+    "pyautogui>=0.9.54;platform_system=='Linux'",
+    "pyscreeze>=1.0.1;platform_system=='Linux'",
+    "python-xlib>=0.33;platform_system=='Linux'",
+    "pygetwindow>=0.0.9;platform_system=='Linux'",
+]
+
+"headless" = [
+    "torch==2.13.0+cu129",
+    "torchvision==0.28.0+cu129",
+    "torchaudio==2.11.0+cu129",
+    "accelerate==1.16.0",
+    "huggingface-hub>=1.5.0,<2.0",
+    "tokenizers==0.23.1",
+    "optimum==1.25.1",
+    "sentence_transformers==5.6.1",
+    "libzim==3.7.0",
+    "langchain-huggingface==1.2.2",
+    "langchain-text-splitters==1.1.2",
+    "EbookLib==0.20",
+    "mobi==0.4.1",
+    "pypdf>=6.21.4",
+    "llama-cpp-python==0.3.21+capsize.3",
+    "bitsandbytes==0.46.1",
+    "cryptography==50.0.2",
+    "sumy==0.11.0",
+    "sentencepiece==0.2.1",
+    "lingua-language-detector==2.1.0",
+    "markdown==3.11.4",
+    "mistral_common>=1.8.5",
+    "rank-bm25>=0.2.2",
+    "llama-cloud==0.1.23",
+    "langchain-core==1.4.7",
+    "langgraph==1.2.14",
+    "langgraph-prebuilt==1.1.0",
+    "langsmith>=0.8.0",
+    "langchain-ollama==1.0.0",
+    "beautifulsoup4>=4.12.0",
+    "sounddevice==0.5.1",
+    "diffusers==0.38.0",
+    "safetensors==0.8.0",
+    "kornia",
+    "timm",
+    "compel==2.5.1",
+    "transformers==5.22.0",
+    "datasets==5.0.1",
+    "DeepCache==0.1.1",
+    "tomesd==0.1.3",
+    "gguf==0.17.1",
+    "inflect==7.5.0",
+    "pycountry==24.6.1",
+    "librosa==0.11.0",
+    "soundfile==0.14.0",
+    "torchcodec>=0.12.0,<0.18",
+    "pyttsx3==2.91",
+    "airunner-tts-vendor~=0.1",
+    "airunner-tts-vendor[zh]~=0.1",
+    "airunner-tts-vendor[tw]~=0.1",
+    "airunner-tts-vendor[gruut]~=0.1",
+]
+
+"desktop" = [
+    "torch==2.13.0+cu129",
+    "torchvision==0.28.0+cu129",
+    "torchaudio==2.11.0+cu129",
+    "accelerate==1.16.0",
+    "huggingface-hub>=1.5.0,<2.0",
+    "tokenizers==0.23.1",
+    "optimum==1.25.1",
+    "sentence_transformers==5.6.1",
+    "libzim==3.7.0",
+    "langchain-huggingface==1.2.2",
+    "langchain-text-splitters==1.1.2",
+    "EbookLib==0.20",
+    "mobi==0.4.1",
+    "pypdf>=6.21.4",
+    "llama-cpp-python==0.3.21+capsize.3",
+    "bitsandbytes==0.46.1",
+    "cryptography==50.0.2",
+    "sumy==0.11.0",
+    "sentencepiece==0.2.1",
+    "lingua-language-detector==2.1.0",
+    "markdown==3.11.4",
+    "mistral_common>=1.8.5",
+    "rank-bm25>=0.2.2",
+    "llama-cloud==0.1.23",
+    "langchain-core==1.4.7",
+    "langgraph==1.2.14",
+    "langgraph-prebuilt==1.1.0",
+    "langsmith>=0.8.0",
+    "langchain-ollama==1.0.0",
+    "beautifulsoup4>=4.12.0",
+    "sounddevice==0.5.1",
+    "diffusers==0.38.0",
+    "safetensors==0.8.0",
+    "kornia",
+    "timm",
+    "compel==2.5.1",
+    "transformers==5.22.0",
+    "datasets==5.0.1",
+    "DeepCache==0.1.1",
+    "tomesd==0.1.3",
+    "gguf==0.17.1",
+    "inflect==7.5.0",
+    "pycountry==24.6.1",
+    "librosa==0.11.0",
+    "soundfile==0.14.0",
+    "torchcodec>=0.12.0,<0.18",
+    "pyttsx3==2.91",
+    "airunner-tts-vendor~=0.1",
+    "airunner-tts-vendor[zh]~=0.1",
+    "airunner-tts-vendor[tw]~=0.1",
+    "airunner-tts-vendor[gruut]~=0.1",
+    "requests-cache==1.2.1",
+    "retry-requests==2.0.0",
+    "openmeteo_requests==1.4.0",
+    "openmeteo_sdk>=1.22.0",
+    "ddgs>=9.0.0",
+    "aiohttp>=3.13.4",
+    "google-api-python-client>=2.170.0",
+    "scrapy==2.17.0",
+    "Twisted==26.10.0",
+    "trafilatura==2.0.0",
+    "nvidia-cuda-runtime-cu12==12.9.79",
+]
+
+"linux-release" = [
+    "torch==2.13.0+cu129",
+    "torchvision==0.28.0+cu129",
+    "torchaudio==2.11.0+cu129",
+    "accelerate==1.16.0",
+    "huggingface-hub>=1.5.0,<2.0",
+    "tokenizers==0.23.1",
+    "optimum==1.25.1",
+    "sentence_transformers==5.6.1",
+    "libzim==3.7.0",
+    "langchain-huggingface==1.2.2",
+    "langchain-text-splitters==1.1.2",
+    "EbookLib==0.20",
+    "mobi==0.4.1",
+    "pypdf>=6.21.4",
+    "llama-cpp-python==0.3.21+capsize.3",
+    "bitsandbytes==0.46.1",
+    "cryptography==50.0.2",
+    "sumy==0.11.0",
+    "sentencepiece==0.2.1",
+    "lingua-language-detector==2.1.0",
+    "markdown==3.11.4",
+    "mistral_common>=1.8.5",
+    "rank-bm25>=0.2.2",
+    "llama-cloud==0.1.23",
+    "langchain-core==1.4.7",
+    "langgraph==1.2.14",
+    "langgraph-prebuilt==1.1.0",
+    "langsmith>=0.8.0",
+    "langchain-ollama==1.0.0",
+    "beautifulsoup4>=4.12.0",
+    "sounddevice==0.5.1",
+    "diffusers==0.38.0",
+    "safetensors==0.8.0",
+    "kornia",
+    "timm",
+    "compel==2.5.1",
+    "transformers==5.22.0",
+    "datasets==5.0.1",
+    "DeepCache==0.1.1",
+    "tomesd==0.1.3",
+    "gguf==0.17.1",
+    "inflect==7.5.0",
+    "pycountry==24.6.1",
+    "librosa==0.11.0",
+    "soundfile==0.14.0",
+    "torchcodec>=0.12.0,<0.18",
+    "requests-cache==1.2.1",
+    "retry-requests==2.0.0",
+    "openmeteo_requests==1.4.0",
+    "openmeteo_sdk>=1.22.0",
+    "ddgs>=9.0.0",
+    "aiohttp>=3.13.4",
+    "google-api-python-client>=2.170.0",
+    "scrapy==2.17.0",
+    "Twisted==26.10.0",
+    "trafilatura==2.0.0",
+    "nvidia-cuda-runtime-cu12==12.9.79",
+    "psycopg==3.3.7",
+]
+
+"all" = [
+    "torch==2.13.0+cu129",
+    "torchvision==0.28.0+cu129",
+    "torchaudio==2.11.0+cu129",
+    "accelerate==1.16.0",
+    "huggingface-hub>=1.5.0,<2.0",
+    "tokenizers==0.23.1",
+    "optimum==1.25.1",
+    "sentence_transformers==5.6.1",
+    "libzim==3.7.0",
+    "langchain-huggingface==1.2.2",
+    "langchain-text-splitters==1.1.2",
+    "EbookLib==0.20",
+    "mobi==0.4.1",
+    "pypdf>=6.21.4",
+    "llama-cpp-python==0.3.21+capsize.3",
+    "bitsandbytes==0.46.1",
+    "cryptography==50.0.2",
+    "sumy==0.11.0",
+    "sentencepiece==0.2.1",
+    "lingua-language-detector==2.1.0",
+    "markdown==3.11.4",
+    "mistral_common>=1.8.5",
+    "rank-bm25>=0.2.2",
+    "llama-cloud==0.1.23",
+    "langchain-core==1.4.7",
+    "langgraph==1.2.14",
+    "langgraph-prebuilt==1.1.0",
+    "langsmith>=0.8.0",
+    "langchain-ollama==1.0.0",
+    "beautifulsoup4>=4.12.0",
+    "sounddevice==0.5.1",
+    "diffusers==0.38.0",
+    "safetensors==0.8.0",
+    "kornia",
+    "timm",
+    "compel==2.5.1",
+    "transformers==5.22.0",
+    "datasets==5.0.1",
+    "DeepCache==0.1.1",
+    "tomesd==0.1.3",
+    "gguf==0.17.1",
+    "inflect==7.5.0",
+    "pycountry==24.6.1",
+    "librosa==0.11.0",
+    "soundfile==0.14.0",
+    "torchcodec>=0.12.0,<0.18",
+    "pyttsx3==2.91",
+    "airunner-tts-vendor~=0.1",
+    "airunner-tts-vendor[zh]~=0.1",
+    "airunner-tts-vendor[tw]~=0.1",
+    "airunner-tts-vendor[gruut]~=0.1",
+    "requests-cache==1.2.1",
+    "retry-requests==2.0.0",
+    "openmeteo_requests==1.4.0",
+    "openmeteo_sdk>=1.22.0",
+    "ddgs>=9.0.0",
+    "aiohttp>=3.13.4",
+    "google-api-python-client>=2.170.0",
+    "scrapy==2.17.0",
+    "Twisted==26.10.0",
+    "trafilatura==2.0.0",
+    "nvidia-cuda-runtime-cu12==12.9.79",
+]
+
+"all_dev" = [
+    "torch==2.13.0+cu129",
+    "torchvision==0.28.0+cu129",
+    "torchaudio==2.11.0+cu129",
+    "accelerate==1.16.0",
+    "huggingface-hub>=1.5.0,<2.0",
+    "tokenizers==0.23.1",
+    "optimum==1.25.1",
+    "sentence_transformers==5.6.1",
+    "libzim==3.7.0",
+    "langchain-huggingface==1.2.2",
+    "langchain-text-splitters==1.1.2",
+    "EbookLib==0.20",
+    "mobi==0.4.1",
+    "pypdf>=6.21.4",
+    "llama-cpp-python==0.3.21+capsize.3",
+    "bitsandbytes==0.46.1",
+    "cryptography==50.0.2",
+    "sumy==0.11.0",
+    "sentencepiece==0.2.1",
+    "lingua-language-detector==2.1.0",
+    "markdown==3.11.4",
+    "mistral_common>=1.8.5",
+    "rank-bm25>=0.2.2",
+    "llama-cloud==0.1.23",
+    "langchain-core==1.4.7",
+    "langgraph==1.2.14",
+    "langgraph-prebuilt==1.1.0",
+    "langsmith>=0.8.0",
+    "langchain-ollama==1.0.0",
+    "beautifulsoup4>=4.12.0",
+    "sounddevice==0.5.1",
+    "diffusers==0.38.0",
+    "safetensors==0.8.0",
+    "kornia",
+    "timm",
+    "compel==2.5.1",
+    "transformers==5.22.0",
+    "datasets==5.0.1",
+    "DeepCache==0.1.1",
+    "tomesd==0.1.3",
+    "gguf==0.17.1",
+    "inflect==7.5.0",
+    "pycountry==24.6.1",
+    "librosa==0.11.0",
+    "soundfile==0.14.0",
+    "torchcodec>=0.12.0,<0.18",
+    "pyttsx3==2.91",
+    "airunner-tts-vendor~=0.1",
+    "airunner-tts-vendor[zh]~=0.1",
+    "airunner-tts-vendor[tw]~=0.1",
+    "airunner-tts-vendor[gruut]~=0.1",
+    "requests-cache==1.2.1",
+    "retry-requests==2.0.0",
+    "openmeteo_requests==1.4.0",
+    "openmeteo_sdk>=1.22.0",
+    "ddgs>=9.0.0",
+    "aiohttp>=3.13.4",
+    "google-api-python-client>=2.170.0",
+    "scrapy==2.17.0",
+    "Twisted==26.10.0",
+    "trafilatura==2.0.0",
+    "nvidia-cuda-runtime-cu12==12.9.79",
+    "pytest",
+    "pytest-timeout",
+    "responses>=0.25.0",
+    "httpx>=0.27",
+    "httpx2>=2.0.0",
+    "coverage==7.8.0",
+    "black==26.3.1",
+    "pyinstaller==6.12.0",
+    "flake8==7.2.0",
+    "mypy==1.16.0",
+    "autoflake==2.3.1",
+    "pandas>=2.0.0",
+    "pyarrow>=14.0.0",
+    "tqdm>=4.0.0",
+]
+
+"all_native" = [
+    "torch==2.13.0+cu129",
+    "torchvision==0.28.0+cu129",
+    "torchaudio==2.11.0+cu129",
+    "accelerate==1.16.0",
+    "huggingface-hub>=1.5.0,<2.0",
+    "tokenizers==0.23.1",
+    "optimum==1.25.1",
+    "sentence_transformers==5.6.1",
+    "libzim==3.7.0",
+    "langchain-huggingface==1.2.2",
+    "langchain-text-splitters==1.1.2",
+    "EbookLib==0.20",
+    "mobi==0.4.1",
+    "pypdf>=6.21.4",
+    "llama-cpp-python==0.3.21+capsize.3",
+    "bitsandbytes==0.46.1",
+    "cryptography==50.0.2",
+    "sumy==0.11.0",
+    "sentencepiece==0.2.1",
+    "lingua-language-detector==2.1.0",
+    "markdown==3.11.4",
+    "mistral_common>=1.8.5",
+    "rank-bm25>=0.2.2",
+    "llama-cloud==0.1.23",
+    "langchain-core==1.4.7",
+    "langgraph==1.2.14",
+    "langgraph-prebuilt==1.1.0",
+    "langsmith>=0.8.0",
+    "langchain-ollama==1.0.0",
+    "beautifulsoup4>=4.12.0",
+    "sounddevice==0.5.1",
+    "diffusers==0.38.0",
+    "safetensors==0.8.0",
+    "kornia",
+    "timm",
+    "compel==2.5.1",
+    "transformers==5.22.0",
+    "datasets==5.0.1",
+    "DeepCache==0.1.1",
+    "tomesd==0.1.3",
+    "gguf==0.17.1",
+    "inflect==7.5.0",
+    "pycountry==24.6.1",
+    "librosa==0.11.0",
+    "soundfile==0.14.0",
+    "torchcodec>=0.12.0,<0.18",
+    "pyttsx3==2.91",
+    "airunner-tts-vendor~=0.1",
+    "airunner-tts-vendor[zh]~=0.1",
+    "airunner-tts-vendor[tw]~=0.1",
+    "airunner-tts-vendor[gruut]~=0.1",
+    "requests-cache==1.2.1",
+    "retry-requests==2.0.0",
+    "openmeteo_requests==1.4.0",
+    "openmeteo_sdk>=1.22.0",
+    "ddgs>=9.0.0",
+    "aiohttp>=3.13.4",
+    "google-api-python-client>=2.170.0",
+    "scrapy==2.17.0",
+    "Twisted==26.10.0",
+    "trafilatura==2.0.0",
+    "nvidia-cuda-runtime-cu12==12.9.79",
+    "airunner-tts-vendor[jp]~=0.1",
+    "airunner-tts-vendor[kr]~=0.1",
+]
+
+"all_dev_native" = [
+    "torch==2.13.0+cu129",
+    "torchvision==0.28.0+cu129",
+    "torchaudio==2.11.0+cu129",
+    "accelerate==1.16.0",
+    "huggingface-hub>=1.5.0,<2.0",
+    "tokenizers==0.23.1",
+    "optimum==1.25.1",
+    "sentence_transformers==5.6.1",
+    "libzim==3.7.0",
+    "langchain-huggingface==1.2.2",
+    "langchain-text-splitters==1.1.2",
+    "EbookLib==0.20",
+    "mobi==0.4.1",
+    "pypdf>=6.21.4",
+    "llama-cpp-python==0.3.21+capsize.3",
+    "bitsandbytes==0.46.1",
+    "cryptography==50.0.2",
+    "sumy==0.11.0",
+    "sentencepiece==0.2.1",
+    "lingua-language-detector==2.1.0",
+    "markdown==3.11.4",
+    "mistral_common>=1.8.5",
+    "rank-bm25>=0.2.2",
+    "llama-cloud==0.1.23",
+    "langchain-core==1.4.7",
+    "langgraph==1.2.14",
+    "langgraph-prebuilt==1.1.0",
+    "langsmith>=0.8.0",
+    "langchain-ollama==1.0.0",
+    "beautifulsoup4>=4.12.0",
+    "sounddevice==0.5.1",
+    "diffusers==0.38.0",
+    "safetensors==0.8.0",
+    "kornia",
+    "timm",
+    "compel==2.5.1",
+    "transformers==5.22.0",
+    "datasets==5.0.1",
+    "DeepCache==0.1.1",
+    "tomesd==0.1.3",
+    "gguf==0.17.1",
+    "inflect==7.5.0",
+    "pycountry==24.6.1",
+    "librosa==0.11.0",
+    "soundfile==0.14.0",
+    "torchcodec>=0.12.0,<0.18",
+    "pyttsx3==2.91",
+    "airunner-tts-vendor~=0.1",
+    "airunner-tts-vendor[zh]~=0.1",
+    "airunner-tts-vendor[tw]~=0.1",
+    "airunner-tts-vendor[gruut]~=0.1",
+    "requests-cache==1.2.1",
+    "retry-requests==2.0.0",
+    "openmeteo_requests==1.4.0",
+    "openmeteo_sdk>=1.22.0",
+    "ddgs>=9.0.0",
+    "aiohttp>=3.13.4",
+    "google-api-python-client>=2.170.0",
+    "scrapy==2.17.0",
+    "Twisted==26.10.0",
+    "trafilatura==2.0.0",
+    "nvidia-cuda-runtime-cu12==12.9.79",
+    "airunner-tts-vendor[jp]~=0.1",
+    "airunner-tts-vendor[kr]~=0.1",
+    "pytest",
+    "pytest-timeout",
+    "responses>=0.25.0",
+    "httpx>=0.27",
+    "httpx2>=2.0.0",
+    "coverage==7.8.0",
+    "black==26.3.1",
+    "pyinstaller==6.12.0",
+    "flake8==7.2.0",
+    "mypy==1.16.0",
+    "autoflake==2.3.1",
+    "pandas>=2.0.0",
+    "pyarrow>=14.0.0",
+    "tqdm>=4.0.0",
+]
+
+"windows" = [
+    "torch==2.13.0+cu129",
+    "torchvision==0.28.0+cu129",
+    "torchaudio==2.11.0+cu129",
+    "accelerate==1.16.0",
+    "huggingface-hub>=1.5.0,<2.0",
+    "tokenizers==0.23.1",
+    "optimum==1.25.1",
+    "sentence_transformers==5.6.1",
+    "libzim==3.7.0",
+    "langchain-huggingface==1.2.2",
+    "langchain-text-splitters==1.1.2",
+    "EbookLib==0.20",
+    "mobi==0.4.1",
+    "pypdf>=6.21.4",
+    "llama-cpp-python==0.3.21+capsize.3",
+    "bitsandbytes==0.46.1",
+    "cryptography==50.0.2",
+    "sumy==0.11.0",
+    "sentencepiece==0.2.1",
+    "lingua-language-detector==2.1.0",
+    "markdown==3.11.4",
+    "mistral_common>=1.8.5",
+    "rank-bm25>=0.2.2",
+    "llama-cloud==0.1.23",
+    "langchain-core==1.4.7",
+    "langgraph==1.2.14",
+    "langgraph-prebuilt==1.1.0",
+    "langsmith>=0.8.0",
+    "langchain-ollama==1.0.0",
+    "beautifulsoup4>=4.12.0",
+    "sounddevice==0.5.1",
+    "diffusers==0.38.0",
+    "safetensors==0.8.0",
+    "kornia",
+    "timm",
+    "compel==2.5.1",
+    "transformers==5.22.0",
+    "datasets==5.0.1",
+    "DeepCache==0.1.1",
+    "tomesd==0.1.3",
+    "gguf==0.17.1",
+    "inflect==7.5.0",
+    "pycountry==24.6.1",
+    "librosa==0.11.0",
+    "soundfile==0.14.0",
+    "torchcodec>=0.12.0,<0.18",
+    "pyttsx3==2.91",
+    "airunner-tts-vendor~=0.1",
+    "airunner-tts-vendor[zh]~=0.1",
+    "airunner-tts-vendor[tw]~=0.1",
+    "airunner-tts-vendor[gruut]~=0.1",
+    "requests-cache==1.2.1",
+    "retry-requests==2.0.0",
+    "openmeteo_requests==1.4.0",
+    "openmeteo_sdk>=1.22.0",
+    "ddgs>=9.0.0",
+    "aiohttp>=3.13.4",
+    "google-api-python-client>=2.170.0",
+    "scrapy==2.17.0",
+    "Twisted==26.10.0",
+    "trafilatura==2.0.0",
+    "pyautogui>=0.9.54;platform_system=='Linux'",
+    "pyscreeze>=1.0.1;platform_system=='Linux'",
+    "python-xlib>=0.33;platform_system=='Linux'",
+    "pygetwindow>=0.0.9;platform_system=='Linux'",
+    "nvidia-cuda-runtime-cu12==12.9.79",
+]
+
+[project.scripts]
+"airunner-daemon" = "airunner_services.daemon:main"
+"airunner-headless" = "airunner_services.bin.airunner_headless:main"
+"airunner-service" = "airunner_services.bin.airunner_service:main"
+"airunner-generate-migration" = "airunner_services.bin.generate_migration:main"
+"airunner-hf-download" = "airunner_services.bin.airunner_hf_download:main"
+"airunner-civitai-download" = "airunner_services.bin.airunner_civitai_download:main"
+"airunner-cleanup-llm-models" = "airunner_services.bin.cleanup_llm_models:main"
+"airunner-docker-build" = "airunner_services.bin.docker_build:main"
+"airunner-docker-wrapper" = "airunner_services.bin.docker_wrapper:main"
+"airunner-generate-cert" = "airunner_services.bin.generate_cert:main"
+"airunner-mcp" = "airunner_services.mcp.server:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+packages = [
+    "airunner_services",
+    "airunner_services.bin",
+    "airunner_services.agents",
+    "airunner_services.ipc",
+    "airunner_services.art",
+    "airunner_services.workers",
+    "airunner_services.database",
+    "airunner_services.bootstrap",
+    "airunner_services.conversations",
+    "airunner_services.api",
+    "airunner_services.app",
+    "airunner_services.daemon_client",
+    "airunner_services.content_safety",
+    "airunner_services.llm",
+    "airunner_services.runtimes",
+    "airunner_services.data",
+    "airunner_services.requests",
+    "airunner_services.video",
+    "airunner_services.utils",
+    "airunner_services.config",
+    "airunner_services.downloads",
+    "airunner_services.mcp",
+    "airunner_services.model_management",
+    "airunner_services.tools",
+    "airunner_services.agents.runtime",
+    "airunner_services.agents.expert_agents",
+    "airunner_services.art.pipelines",
+    "airunner_services.art.schedulers",
+    "airunner_services.art.utils",
+    "airunner_services.art.config",
+    "airunner_services.art.pipelines.z_image",
+    "airunner_services.database.bootstrap",
+    "airunner_services.database.db",
+    "airunner_services.database.models",
+    "airunner_services.api.services",
+    "airunner_services.api.routes",
+    "airunner_services.api.models",
+    "airunner_services.llm.agents",
+    "airunner_services.llm.workers",
+    "airunner_services.llm.long_running",
+    "airunner_services.llm.langgraph",
+    "airunner_services.llm.core",
+    "airunner_services.llm.companion",
+    "airunner_services.llm.utils",
+    "airunner_services.llm.managers",
+    "airunner_services.llm.config",
+    "airunner_services.llm.adapters",
+    "airunner_services.llm.tools",
+    "airunner_services.llm.workers.mixins",
+    "airunner_services.llm.managers.agent",
+    "airunner_services.llm.managers.tools",
+    "airunner_services.llm.managers.mixins",
+    "airunner_services.llm.managers.agent.mixins",
+    "airunner_services.llm.adapters.mixins",
+    "airunner_services.llm.tools.research_validation_tools_helpers",
+    "airunner_services.llm.tools.rag_tools_helpers",
+    "airunner_services.llm.tools.qa_tools_helpers",
+    "airunner_services.utils.location",
+    "airunner_services.utils.text",
+    "airunner_services.utils.memory",
+    "airunner_services.utils.audio",
+    "airunner_services.utils.os",
+    "airunner_services.utils.model_utils",
+    "airunner_services.utils.image",
+    "airunner_services.utils.settings",
+    "airunner_services.utils.crypto",
+    "airunner_services.utils.application",
+    "airunner_services.model_management.mixins",
+    "airunner_services.tools.scrapy",
+    "airunner_services.tools.search_providers",
+    "airunner_services.tools.scrapy.spiders",
+]
+include-package-data = true
+
+[tool.setuptools.package-data]
+"airunner_services" = [
+    "assets/reference_speakers/*.wav",
+]
+
+"airunner_services.art" = [
+    "data/triton_external_toolchain_runtime.json",
+    "data/triton_external_toolchain_sources.json",
+    "data/triton_external_toolchain_notices/*",
+]
+
+"airunner_services.bin" = [
+    "*.sh",
+]
+
+"airunner_services.database" = [
+    "alembic.ini",
+    "alembic/*.py",
+    "alembic/*.mako",
+    "alembic/versions/*.py",
+]
+
+[tool.setuptools.exclude-package-data]
+"airunner_services.content_safety" = [
+    "data/*.dat",
+    "data/*.dat.sig",
+    "data/policy_trust_store.json",
+]
+
+# ---------------------------------------------------------------------------
+# [tool.uv] resolution config (uv-only; never affects the built wheel).
+# ---------------------------------------------------------------------------
+
+# torch / torchvision / torchaudio ship as +cu129 wheels on the PyTorch
+# index only; pin those three packages to it explicitly. Everything
+# else resolves from PyPI. Same index the stranger-test and the Docker
+# release profile use (nvidia/cuda:12.9.1-devel-ubuntu24.04).
+[[tool.uv.index]]
+name = "pytorch-cu129"
+url = "https://download.pytorch.org/whl/cu129"
+explicit = true
+
+[tool.uv.sources]
+torch = [{index = "pytorch-cu129"}]
+torchvision = [{index = "pytorch-cu129"}]
+torchaudio = [{index = "pytorch-cu129"}]
+
+[tool.uv]
+# uv locks EVERY extra by default and the reviewed pin
+# llama-cpp-python==0.3.21+capsize.3 has no public candidate (PyPI
+# carries only the 0.3.21 sdist; the capsize CUDA wheel lives only on
+# the private staged path). Override it to the public build for uv
+# resolution so `uv lock` can succeed -- the same rewrite the
+# stranger-test applies to its hash lock. setup.py's pin is unchanged;
+# the reviewed release still installs the capsize build from the
+# hash-pinned constraints file (package/...-linux-release.txt).
+override-dependencies = ["llama-cpp-python==0.3.21"]
