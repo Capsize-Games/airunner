@@ -170,11 +170,28 @@ class ChatGGUF(
 
     def _use_native_tool_calling(self) -> bool:
         """Return True when llama.cpp native tools should be used."""
+        if self._sidecar_qwen_native_tools_unsupported():
+            return False
         return (
             bool(self.tools)
             and self.tool_choice != "none"
             and self.tool_calling_mode != "react"
         )
+
+    def _sidecar_qwen_native_tools_unsupported(self) -> bool:
+        """Return True when native tools would crash the sidecar server.
+
+        The supervised llama-server build terminates the connection
+        without bytes when any tools array reaches it with a Qwen
+        template, for streaming and non-streaming calls alike
+        (verified live against the cuda-sm120a host build of the
+        reviewed llama.cpp revision, issue #2416). Route those requests
+        through the adapter's text tool path instead until a server
+        build with working Qwen tool templates ships.
+        """
+        if getattr(self, "sidecar_client", None) is None:
+            return False
+        return "qwen" in str(getattr(self, "model_path", "") or "").lower()
 
     def set_interrupted(self, value: bool) -> None:
         """Set the interrupted flag for stopping generation."""
