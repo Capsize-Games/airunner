@@ -170,6 +170,7 @@ class LLMEmbeddingWorkerMixin:
 class LLMModelPropertiesMixin:
     """Model accessors for the LLM worker."""
 
+    @property
     def use_openrouter(self) -> bool:
         """Return whether the worker is configured for OpenRouter."""
         return (
