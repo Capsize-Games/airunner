@@ -202,12 +202,20 @@ def _convert_tool_message(
     }
 
 
+def _omit_tool_content(adapter: Any) -> bool:
+    """Return True when no tool content may reach the request backend."""
+    omit = getattr(adapter, "_sidecar_qwen_omit_tools", None)
+    return bool(callable(omit) and omit())
+
+
 def _needs_tool_system_message(
     adapter: Any,
     use_native_tool_calling: bool,
     tool_instructions_added: bool,
 ) -> bool:
     """Return whether a synthetic tool-aware system message is needed."""
+    if _omit_tool_content(adapter):
+        return False
     return bool(
         adapter.tools
         and not use_native_tool_calling
@@ -221,6 +229,8 @@ def _should_inject_tool_instructions(
     tool_instructions_added: bool,
 ) -> bool:
     """Return whether legacy tool instructions should be injected."""
+    if _omit_tool_content(adapter):
+        return False
     return bool(
         adapter.tools
         and not use_native_tool_calling

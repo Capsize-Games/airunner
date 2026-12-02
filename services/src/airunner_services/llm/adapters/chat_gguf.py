@@ -170,7 +170,7 @@ class ChatGGUF(
 
     def _use_native_tool_calling(self) -> bool:
         """Return True when llama.cpp native tools should be used."""
-        if self._sidecar_qwen_native_tools_unsupported():
+        if self._sidecar_qwen_omit_tools():
             return False
         return (
             bool(self.tools)
@@ -178,16 +178,16 @@ class ChatGGUF(
             and self.tool_calling_mode != "react"
         )
 
-    def _sidecar_qwen_native_tools_unsupported(self) -> bool:
-        """Return True when native tools would crash the sidecar server.
+    def _sidecar_qwen_omit_tools(self) -> bool:
+        """Return True when no tool content may reach the sidecar server.
 
         The supervised llama-server build terminates the connection
-        without bytes when any tools array reaches it with a Qwen
-        template, for streaming and non-streaming calls alike
-        (verified live against the cuda-sm120a host build of the
-        reviewed llama.cpp revision, issue #2416). Route those requests
-        through the adapter's text tool path instead until a server
-        build with working Qwen tool templates ships.
+        without bytes when a Qwen-templated request carries tool
+        content in any form: a native tools array, or tool-call JSON
+        embedded in the prompt text (verified live against the
+        cuda-sm120a host build of the reviewed llama.cpp revision,
+        issue #2416). Omit every tool trace for those requests until
+        a server build with working Qwen tool templates ships.
         """
         if getattr(self, "sidecar_client", None) is None:
             return False
