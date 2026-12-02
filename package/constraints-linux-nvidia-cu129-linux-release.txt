@@ -188,8 +188,9 @@ langsmith==0.14.4 \
     --hash=sha256:ae0d98c2b0f9292ef7e12451d480937d79a0e7dcf2412ba847de6f053391b44a
 lazy-loader==0.6 \
     --hash=sha256:77253be3391b06124a0e16105bd663b6c54470af1a9ca8e1cf026f38d58ed056
-librosa==0.11.0 \
-    --hash=sha256:0b6415c4fd68bff4c29288abe67c6d80b587e0e1e2cfb0aad23e4559504a7fa1
+librosa==1.0.1 \
+    --hash=sha256:bc26f947ca08307c5ff116b219560372aa340213d7f3cc2cf1f3f02b4e251147 \
+    --hash=sha256:e3ab6451078d76bf8057a8262bc44c23fe3f95105cfed8acb415c3427b72b949
 libzim==3.7.0 \
     --hash=sha256:6abe60b6542f95f920d713ef468382942f64787adac07e9b66bc76be0b97f48b
 lingua-language-detector==2.1.0 \
