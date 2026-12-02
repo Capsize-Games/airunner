@@ -419,6 +419,7 @@ class AIRunnerDaemon:
         """
         if ml_runtime_available():
             self.app = self._create_headless_app()
+            self._configure_database_mappers()
             self._initialize_lifecycle_service()
             logger.info("AI Runner app initialized in headless mode")
             return
@@ -460,6 +461,24 @@ class AIRunnerDaemon:
             start_headless_api_server=False,
             initialize_headless_lifecycle=False,
         )
+
+    def _configure_database_mappers(self) -> None:
+        """Configure ORM mappers eagerly before threads start.
+
+        Worker threads construct settings rows on first request. If
+        mapper configuration runs lazily from a worker thread while
+        model modules are still importing, relationship names can
+        fail to resolve and kill the request thread (issue #2416).
+        """
+        from sqlalchemy.orm import configure_mappers
+
+        from airunner_services.database import models as database_models
+
+        logger.debug(
+            "Configuring %d database models",
+            len(database_models.__all__),
+        )
+        configure_mappers()
 
     def _initialize_lifecycle_service(self) -> None:
         """Initialize runtime lifecycle through the reusable service."""
