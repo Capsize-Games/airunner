@@ -4,6 +4,9 @@ from sqlalchemy import Boolean, Column, Integer, String
 from sqlalchemy.orm import relationship
 
 from airunner_services.database.base import BaseModel
+from airunner_services.database.models.generator_settings import (
+	GeneratorSettings,
+)
 
 
 class AIModels(BaseModel):
@@ -23,7 +26,7 @@ class AIModels(BaseModel):
 	model_type = Column(String, nullable=False, default="")
 	is_default = Column(Boolean, nullable=False, default=False)
 	generator_settings = relationship(
-		"GeneratorSettings", back_populates="aimodel"
+		GeneratorSettings, back_populates="aimodel"
 	)
 
 
