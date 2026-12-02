@@ -37,6 +37,10 @@ CORE upgrade-test fixture, not a release payload; it stays tracked.
   totals) in the candidate input audit, so growth or shrinkage of the tracked
   set is visible on every release run until the fetch-from-artifact step
   replaces these paths.
+- `libzim-candidate-validation.yml` records the same
+  `tracked-binary-inventory.txt` (same path set, for direct comparison)
+  in its own run-temp audit, so the libzim-gated wheelhouse changes that
+  this workflow validates are also watched per run.
 - The artifact manifests (`package/linux-*-artifact-sources.json`) already
   distinguish `repo_wheelhouse` from `https` sources with per-file SHA-256
   and size; the fetch step must verify those digests before install, exactly

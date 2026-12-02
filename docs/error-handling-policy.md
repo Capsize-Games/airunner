@@ -183,15 +183,32 @@ tests; 36 total). Counts not re-measured in this slice; the delta is
 zero silent sites removed by construction (same fallbacks, added logs)
 — the win is traceability on the migration path.
 
+## Fixed in slice 6 (legacy status routes, 2 handlers)
+
+Both keep their legacy fallback contracts (same return values, no
+propagation change); the win is traceability, same as slice 5.
+
+1. `api/routes/legacy_status_routes.py::current_art_model_status` —
+   an unreadable `model_status` probe debug-logs with traceback; the
+   `model_is_loaded` flag check below still decides the verdict.
+2. `api/routes/legacy_status_routes.py::legacy_llm_models` — a
+   failed registry read warning-logs with traceback; legacy clients
+   keep the `{"models": []}` contract, but the failure no longer
+   looks like a catalog with no models.
+
+Regression tests: `test_error_handling_2485.py` (slice-6 section, 3
+new tests; 39 total). Not re-measured; the delta is zero silent
+sites removed by construction (same fallbacks, added logs).
+
 ## Enumerated follow-ups (not fixed here)
 
 Remainder of the 285 trivial swallows, grouped for later slices. All
 verified by reading only — each needs the same verify-before-change
 (read implementation + tests + callers) before fixing:
 
-- `api/routes/*` (~22 trivial sites: `art_schedulers`,
+- `api/routes/*` (~20 remaining trivial sites: `art_schedulers`,
   `legacy_llm_compat`, `legacy_llm_helpers`, `legacy_llm_stream_helpers`,
-  `legacy_status_routes`, `stt_helpers`, `vram`).
+  `stt_helpers`, `vram`; `legacy_status_routes` fixed in slice 6 above).
   Highest value: these lie to API clients. Convert to HTTP error responses.
 - `art/*`, `llm/*`, `workers/*`, `runtimes/*` (majority of the 379).
   Excluded from this slice per the no-GPU/no-network/no-daemon rule;

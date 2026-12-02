@@ -6,8 +6,12 @@ from typing import Any, Dict
 from fastapi import APIRouter, Request
 
 from airunner_common.contract_enums import ModelStatus
+from airunner_common.settings import AIRUNNER_LOG_LEVEL
 from airunner_services.api.routes.health import build_health_payload
 from airunner_services.model_management.model_registry import ModelRegistry
+from airunner_services.utils.application import get_logger
+
+logger = get_logger(__name__, AIRUNNER_LOG_LEVEL)
 
 router = APIRouter()
 
@@ -30,6 +34,13 @@ def current_art_model_status(request: Request) -> str:
     try:
         status = manager.model_status.get(manager.model_type)
     except Exception:
+        # Documented fallback (issue #2485): an unreadable status probe
+        # is not evidence of an unloaded pipeline; the loaded-flag check
+        # below still applies, but the failure must leave a trace.
+        logger.debug(
+            "Art model status probe failed; checking loaded flag.",
+            exc_info=True,
+        )
         status = None
     if status in (ModelStatus.LOADED, ModelStatus.READY):
         return "loaded"
@@ -77,4 +88,11 @@ def legacy_llm_models() -> Dict[str, Any]:
             )
         return {"models": models}
     except Exception:
+        # Documented fallback (issue #2485): legacy clients keep the
+        # empty-list contract, but a failed registry read must not look
+        # like a catalog with no models.
+        logger.warning(
+            "Legacy LLM model list failed; returning an empty list.",
+            exc_info=True,
+        )
         return {"models": []}

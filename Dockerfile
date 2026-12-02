@@ -82,9 +82,6 @@ RUN set -e; \
         packages="$packages ffmpeg libsndfile1 portaudio19-dev"; \
         packages="$packages pulseaudio libasound2-dev"; \
     fi; \
-    if profile_match 'openvoice_jp|openvoice_kr|all_native|all_dev_native'; then \
-        packages="$packages mecab libmecab-dev mecab-ipadic-utf8"; \
-    fi; \
     apt-get update && apt-get install -y $packages && \
     rm -rf /var/lib/apt/lists/*
 

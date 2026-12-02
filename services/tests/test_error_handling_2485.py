@@ -21,6 +21,7 @@ import pytest
 
 from airunner_services.api.routes import art_model_base
 from airunner_services.api.routes import art_generation_job_routes as job_routes
+from airunner_services.api.routes import legacy_status_routes
 from airunner_services.daemon_client import resource_store
 from airunner_services.database.db import column as column_module
 from airunner_services.model_management import model_registry
@@ -832,3 +833,65 @@ def test_database_is_at_head_check_failure_warns_and_runs_upgrade(
             is False
         )
     assert "Migration-head check failed" in caplog.text
+
+
+# --- 16. legacy status routes (slice 6, issue #2485): probes log ---------
+#
+# Both endpoints keep their legacy fallback contracts (an unloaded
+# verdict; an empty model list), but a failed probe/read must now
+# leave a trace instead of masquerading as a healthy empty state.
+
+
+def test_art_model_status_probe_failure_logs_and_checks_flag(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A broken status probe traces at debug, flag check still wins."""
+    broken = SimpleNamespace(
+        model_status=SimpleNamespace(
+            get=lambda _t: (_ for _ in ()).throw(
+                RuntimeError("status backend exploded")
+            )
+        ),
+        model_type="sd",
+        model_is_loaded=True,
+    )
+    worker = SimpleNamespace(_model_manager=broken)
+    manager_holder = SimpleNamespace(_sd_worker=worker)
+    app = SimpleNamespace(_worker_manager=manager_holder)
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(airunner_app=app))
+    )
+    with caplog.at_level(
+        logging.DEBUG, logger=legacy_status_routes.logger.name
+    ):
+        assert legacy_status_routes.current_art_model_status(request) == (
+            "loaded"
+        )
+    assert "Art model status probe failed" in caplog.text
+
+
+def test_art_model_status_missing_pipeline_reports_unloaded() -> None:
+    """No manager still truthfully reports unloaded without logging."""
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(airunner_app=None))
+    )
+    assert (
+        legacy_status_routes.current_art_model_status(request)
+        == "unloaded"
+    )
+
+
+def test_legacy_llm_models_registry_failure_warns_and_returns_empty(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failed registry read warns instead of faking an empty catalog."""
+    def _boom() -> Any:
+        raise RuntimeError("registry exploded")
+
+    monkeypatch.setattr(legacy_status_routes, "ModelRegistry", _boom)
+    with caplog.at_level(
+        logging.WARNING, logger=legacy_status_routes.logger.name
+    ):
+        assert legacy_status_routes.legacy_llm_models() == {"models": []}
+    assert "Legacy LLM model list failed" in caplog.text

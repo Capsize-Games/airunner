@@ -29,12 +29,12 @@ Installed when the profile list matches
 
 - `ffmpeg`, `libsndfile1`, `portaudio19-dev`, `pulseaudio`, `libasound2-dev`
 
-Installed only for deferred profiles
-(`openvoice_jp|openvoice_kr|all_native|all_dev_native`), currently
-unreachable because the guard above rejects those profiles:
-
-- `mecab`, `libmecab-dev`, `mecab-ipadic-utf8` — removal candidate with the
-  retired local-interface behavior.
+Removed 2026-12-02 (dead code, no behavior change): the
+`openvoice_jp|openvoice_kr|all_native|all_dev_native` branch
+(`mecab`, `libmecab-dev`, `mecab-ipadic-utf8`) could never execute
+because the `Dockerfile` guard above rejects every profile except
+`linux-release`. The retired local-interface removal candidate is
+therefore gone from the install path, not just documented.
 
 Python toolchain (separate mutable origin):
 
@@ -45,9 +45,10 @@ Python toolchain (separate mutable origin):
 
 1. Record the exact resolved versions, archive sizes, SHA-256 values and
    authenticated index identities for every retained package above.
-2. Remove the unreachable `mecab` branch and collapse the vestigial
-   `profile_match` conditional to the unconditional `linux-release` set, or
-   record why each entry is retained.
+2. ~~Remove the unreachable `mecab` branch~~ — done 2026-12-02
+   (dead branch deleted from `Dockerfile`). Remaining: collapse the
+   vestigial `profile_match` conditional to the unconditional
+   `linux-release` set, or record why each entry is retained.
 3. Stage the retained `.deb` set before the image build and install it
    offline (`--no-download`, hash-checked), rejecting missing, changed or
    unsupported inputs before their package scripts run.

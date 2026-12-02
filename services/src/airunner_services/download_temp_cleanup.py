@@ -12,23 +12,30 @@ from typing import Any
 DEFAULT_STALE_DOWNLOAD_AGE_SECONDS = 24 * 60 * 60
 
 
+def _stat_or_none(entry: Path) -> float | None:
+    """Return an entry's mtime, or None when it vanishes mid-scan."""
+    try:
+        return entry.stat().st_mtime
+    except OSError:
+        return None
+
+
 def _latest_mtime(path: Path) -> float:
-    """Return the most recent mtime for a directory tree."""
-    latest = path.stat().st_mtime
-
-    for root, dirnames, filenames in os.walk(path):
-        root_path = Path(root)
-        latest = max(latest, root_path.stat().st_mtime)
-
-        for dirname in dirnames:
-            dir_path = root_path / dirname
-            latest = max(latest, dir_path.stat().st_mtime)
-
-        for filename in filenames:
-            file_path = root_path / filename
-            latest = max(latest, file_path.stat().st_mtime)
-
-    return latest
+    """Most recent mtime in a tree; vanished entries are skipped."""
+    candidates = [path]
+    try:
+        for root, dirnames, filenames in os.walk(path):
+            root_path = Path(root)
+            candidates.append(root_path)
+            candidates.extend(root_path / n for n in dirnames)
+            candidates.extend(root_path / n for n in filenames)
+    except OSError:
+        pass
+    mtimes = [m for m in (_stat_or_none(c) for c in candidates)
+              if m is not None]
+    if not mtimes:
+        raise FileNotFoundError(f"vanished download temp tree: {path}")
+    return max(mtimes)
 
 
 def cleanup_stale_download_dir(
@@ -42,7 +49,10 @@ def cleanup_stale_download_dir(
     if not path.exists() or not path.is_dir():
         return False
 
-    age_seconds = time.time() - _latest_mtime(path)
+    try:
+        age_seconds = time.time() - _latest_mtime(path)
+    except OSError:
+        return False
     if age_seconds < max_age_seconds:
         return False
 
