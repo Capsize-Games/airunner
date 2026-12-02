@@ -2,7 +2,7 @@
 
 Owner decision, 2026-11-01: accept origin-policy flags for this project’s reviewed dependencies, including reviewed HTTP transitive components. Keep this list visible and continue source, artifact, vulnerability and license checks. No further package-by-package origin permission is needed.
 
-The CORE candidate has 51 distributions. Static source review and origin disposition are recorded for all 51 exact pins. This list records policy and review state; executable, model and release acceptance are tracked separately. The machine-readable [inventory](input-reviews/core-linux-dependency-inventory.json) binds exact review records and hashes.
+The CORE candidate has 53 distributions. Static source review and origin disposition are recorded for all 53 exact pins. This list records policy and review state; executable, model and release acceptance are tracked separately. The machine-readable [inventory](input-reviews/core-linux-dependency-inventory.json) binds exact review records and hashes.
 
 | CORE distribution | Version | Source review | Origin disposition |
 |---|---:|---|---|

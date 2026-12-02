@@ -119,20 +119,20 @@ def _make_complete_review_fixture(tmp_path: Path, *, flagged_builder: bool) -> P
     return manifest_target
 
 
-def test_candidate_record_matches_the_51_package_lock() -> None:
+def test_candidate_record_matches_the_53_package_lock() -> None:
     result = readiness.check_readiness(
         ROOT, Path("package/core-input-readiness.json")
     )
 
-    assert result["distribution_count"] == 51
+    assert result["distribution_count"] == 53
     assert result["status"] == "ready"
     assert result["activation_allowed"] is True
     assert result["blockers"] == []
     assert result["dependency_review"] == {
         "status": "complete",
-        "source_reviewed_count": 51,
+        "source_reviewed_count": 53,
         "source_pending_count": 0,
-        "origin_ready_count": 51,
+        "origin_ready_count": 53,
         "origin_pending_review_count": 0,
         "origin_pending_exception_count": 0,
     }
@@ -192,13 +192,13 @@ def test_builder_exceptions_cannot_mask_an_unresolved_origin_flag(tmp_path: Path
             package["origin_policy_status"] = "owner-exception-recorded"
         elif package["name"] == "numpy":
             package["origin_policy_status"] = "pending-owner-exception"
-    inventory["origin_ready_count"] = 50
+    inventory["origin_ready_count"] = 52
     inventory["origin_pending_exception_count"] = 1
     inventory["status"] = "incomplete"
     inventory_bytes = (json.dumps(inventory, indent=2, sort_keys=True) + "\n").encode()
     digest = hashlib.sha256(inventory_bytes).hexdigest()
     manifest["dependency_review"]["sha256"] = digest
-    manifest["dependency_review"]["origin_ready_count"] = 50
+    manifest["dependency_review"]["origin_ready_count"] = 52
     manifest["dependency_review"]["origin_pending_exception_count"] = 1
     manifest["dependency_review"]["status"] = "incomplete"
     for builder in manifest["builder_inputs"]:

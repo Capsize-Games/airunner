@@ -14,10 +14,10 @@ check before installation. This permission does not establish artifact or
 runtime acceptance.
 
 The metadata-only resolution used CPython 3.13.5, Linux x86_64, and binary-only
-selection. It contains 51 distributions. The requirements input SHA-256 is
-`e05b93209931f945ee66686d33ac76173279dcdc8ca3f9c8ade83e55d494cc66`; the
+selection. It contains 53 distributions. The requirements input SHA-256 is
+`6c946b67872245c4c524a1cb430e683b71931a3ee18ab83770bd6422ca1eb362`; the
 hash-pinned lock SHA-256 is
-`1ec91599b40ab9dccd826aeed33928a20eeb0319b90f4f57a6b4bff33d2b16cf`.
+`6290598f4b730b6e9e30b88c8ddfe920769aa10a2220f0c347632ba43eafa663`.
 `airunner-common==6.1.8` is included from its reviewed release wheel with
 the [upstream release asset](https://github.com/Capsize-Games/airunner-common/releases/download/v6.1.8/airunner_common-6.1.8-py3-none-any.whl),
 SHA-256
@@ -30,8 +30,8 @@ inventory at
 [`core-linux-dependency-inventory.json`](core-linux-dependency-inventory.json)
 binds every package/version to this lock digest and records source review
 separately from origin-policy state. Static source/artifact review is now
-recorded for all 51 locked distributions; origin disposition is recorded for
-all 51. Source review does not certify a built or running bundle. See
+recorded for all 53 locked distributions; origin disposition is recorded for
+all 53. Source review does not certify a built or running bundle. See
 [`core-linux-reviewed-inputs.md`](core-linux-reviewed-inputs.md) for the
 review batches, exact whitelist identities, and scope limits.
 

@@ -1,5 +1,5 @@
 {
-  "lock_sha256": "cb796af8560204f82c50580a1ee207495fdaa1d5c4008f9996b556d5111bcd1d",
+  "lock_sha256": "6290598f4b730b6e9e30b88c8ddfe920769aa10a2220f0c347632ba43eafa663",
   "next_origin_reviews": [],
   "next_source_intakes": [],
   "origin_pending_exception_count": 0,
@@ -11,7 +11,7 @@
     "pending-review": "The exact input has not completed origin-policy review.",
     "reviewed-no-flag": "The exact input was reviewed and no policy flag was observed; this does not assert a particular country of origin."
   },
-  "origin_ready_count": 51,
+  "origin_ready_count": 53,
   "packages": [
     {
       "lock_reference": "https://github.com/Capsize-Games/airunner-common/releases/download/v6.1.8/airunner_common-6.1.8-py3-none-any.whl",
@@ -207,6 +207,32 @@
       "role": "runtime-transitive",
       "source_review_status": "reviewed",
       "version": "0.9.0"
+    },
+    {
+      "lock_reference": "1.0.9",
+      "name": "httpcore",
+      "origin_policy_status": "reviewed-no-flag",
+      "review_evidence": {
+        "record": "release-planning/services/input-reviews/httpcore-1.0.9-input-review.md",
+        "scope_id": "httpcore-1.0.9-exact-linux-source-artifact-review",
+        "sha256": "8fed7381d68a1a6927dbea2d88b4caa1f50ce3402c11141d46db661dcfa306d1"
+      },
+      "role": "runtime-transitive",
+      "source_review_status": "reviewed",
+      "version": "1.0.9"
+    },
+    {
+      "lock_reference": "0.29.0",
+      "name": "httpx",
+      "origin_policy_status": "reviewed-no-flag",
+      "review_evidence": {
+        "record": "release-planning/services/input-reviews/httpx-0.29-input-review.md",
+        "scope_id": "httpx-0.29.0-exact-linux-source-artifact-review",
+        "sha256": "f637f4ce877304b479b4db9753e91bfdf73bec3c4aa050fcf3bca80d513d0df9"
+      },
+      "role": "runtime-direct",
+      "source_review_status": "reviewed",
+      "version": "0.29.0"
     },
     {
       "lock_reference": "3.20",
@@ -680,9 +706,9 @@
   "platform": "linux-x86_64",
   "profile": "linux-services-core",
   "python": "3.13.5",
-  "requirements_sha256": "46f5bbc01ca02faaf3452b5342bed2e029fff49da75964c369ac4f9c77daec67",
+  "requirements_sha256": "6c946b67872245c4c524a1cb430e683b71931a3ee18ab83770bd6422ca1eb362",
   "schema_version": 1,
   "source_pending_count": 0,
-  "source_reviewed_count": 51,
+  "source_reviewed_count": 53,
   "status": "complete"
 }
