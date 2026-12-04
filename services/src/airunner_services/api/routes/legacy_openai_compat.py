@@ -32,10 +32,47 @@ from .legacy_llm_observer import (
 router = APIRouter()
 logger = get_logger(__name__, AIRUNNER_LOG_LEVEL)
 
-TOOL_CALL_PATTERN = re.compile(
-    r'\{[\s]*"tool_call"[\s]*:[\s]*\{[^}]+\}[\s]*\}',
+_TOOL_CALL_OPENER = re.compile(
+    r'\{[\s]*"tool_call"[\s]*:',
     re.DOTALL,
 )
+
+
+def _balanced_tool_call_spans(text: str) -> list[tuple[int, int]]:
+    """Return (start, end) spans of balanced {"tool_call": {...}} objects.
+
+    The previous single-regex extractor stopped at the first inner
+    closing brace, so the documented embedded-call format never parsed.
+    Brace counting honors JSON string escapes.
+    """
+    spans: list[tuple[int, int]] = []
+    for opener in _TOOL_CALL_OPENER.finditer(text):
+        depth = 0
+        in_string = False
+        escaped = False
+        end = None
+        for index in range(opener.start(), len(text)):
+            char = text[index]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+                continue
+            if char == '"':
+                in_string = True
+            elif char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    end = index + 1
+                    break
+        if end is not None:
+            spans.append((opener.start(), end))
+    return spans
 
 
 # ---------------------------------------------------------------------------
@@ -155,14 +192,19 @@ def _parse_tool_calls_from_response(
     """Extract tool calls from model text and strip them from content."""
     if not tools or not response_text:
         return response_text, []
+    spans = _balanced_tool_call_spans(response_text)
     tool_calls = [
         entry
-        for match in TOOL_CALL_PATTERN.findall(response_text)
-        if (entry := _parsed_tool_call_match(match)) is not None
+        for start, end in spans
+        if (entry := _parsed_tool_call_match(response_text[start:end]))
+        is not None
     ]
     if not tool_calls:
         return response_text, []
-    content = TOOL_CALL_PATTERN.sub("", response_text).strip()
+    remaining = response_text
+    for start, end in sorted(spans, reverse=True):
+        remaining = remaining[:start] + remaining[end:]
+    content = remaining.strip()
     return content or None, tool_calls
 
 
