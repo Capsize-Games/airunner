@@ -1,5 +1,7 @@
 """Canonical application settings model (QSettings-aware)."""
 
+import logging
+
 from sqlalchemy import Column, Integer, String, Boolean
 
 from airunner_services.database.base import BaseModel
@@ -10,6 +12,8 @@ from airunner_common.contract_enums import (
     CanvasToolName,
     Mode,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _qsettings_value(
@@ -32,6 +36,7 @@ def _qsettings_value(
             return value_type(val)
         return val
     except ImportError:
+        logger.debug("QSettings unavailable; using default for %s", key)
         return default
 
 
@@ -47,7 +52,7 @@ def _set_qsettings_value(key: str, value, group: str = "application_settings"):
         settings.setValue(key, value)
         settings.endGroup()
     except ImportError:
-        pass
+        logger.debug("QSettings unavailable; skipping write for %s", key)
 
 
 class ApplicationSettings(BaseModel):

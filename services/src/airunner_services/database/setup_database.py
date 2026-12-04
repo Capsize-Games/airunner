@@ -30,8 +30,8 @@ def _ensure_private_directory(path: str | Path) -> None:
     os.makedirs(path, exist_ok=True, mode=0o700)
     try:
         os.chmod(path, 0o700)
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.debug("Could not chmod private directory %s: %s", path, exc)
 
 
 def _default_db_url() -> str:
@@ -80,8 +80,8 @@ def _restrict_sqlite_file_permissions(db_url: str) -> None:
     db_path = db_url.replace("sqlite:///", "", 1)
     try:
         os.chmod(db_path, 0o600)
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.debug("Could not chmod SQLite file %s: %s", db_path, exc)
 
 
 def _use_setup_cache() -> bool:

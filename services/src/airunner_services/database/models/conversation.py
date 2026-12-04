@@ -133,8 +133,8 @@ class Conversation(BaseModel):
 		if conversation_dc and getattr(conversation_dc, "id", None):
 			try:
 				cls.make_current(conversation_dc.id)
-			except Exception:
-				pass
+			except Exception as exc:
+				logger.warning("Could not mark conversation %s current: %s", getattr(conversation_dc, "id", None), exc)
 		return conversation_dc
 
 	@classmethod

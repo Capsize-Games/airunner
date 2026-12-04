@@ -228,3 +228,28 @@ verified by reading only — each needs the same verify-before-change
 - Migration scripts with inline `except Exception: pass`
   (`6b36790f3292`, `31194f554323`, `column.safe_alter_column`) — log the
   skipped DDL.
+
+## Fixed in slice 6 (8 sites, DB permission/fallback scope)
+
+chmod hardening, keyring fallbacks, QSettings fallbacks and the
+current-conversation pointer keep their fallback shapes, but every
+silent site now leaves a trace at the documented level:
+
+- `database/upgrade_backup.py`: `_snapshot_record` and
+  `_prepare_backup_dir` chmod failures now `logger.warning` (backup
+  permission failures matter for recovery); records still returned.
+- `database/setup_database.py`: `_ensure_private_directory` and
+  `_restrict_sqlite_file_permissions` chmod failures now
+  `logger.debug` (best-effort hardening, non-fatal by contract).
+- `database/secret_store.py`: `clear_secret` keyring delete failures
+  now `logger.debug` (absent entry is the common case).
+- `database/models/application_settings.py`: both QSettings
+  `ImportError` fallbacks (read returns default, write skips) now
+  `logger.debug` (PySide6 absent in headless is the documented
+  fallback, per the policy's fallback-chain row).
+- `database/models/conversation.py`: `create` `make_current`
+  failures now `logger.warning` (current-pointer loss is visible);
+  the created conversation is still returned.
+
+Regression tests: `test_error_handling_2485.py` (slice-6 section, 8 new
+tests; 47 total). CPU-only; every dependency is stubbed.
