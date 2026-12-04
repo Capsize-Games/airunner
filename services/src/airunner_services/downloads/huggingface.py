@@ -4,11 +4,18 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any, Optional
+
+import requests
 
 from airunner_services.llm.provider_config import LLMProviderConfig
 from airunner_services.runtimes.file_policy import PathPolicyError
+from airunner_services.url_safety import (
+    SSRFBlocked,
+    pinned_dns,
+    validate_url_for_fetch,
+)
 from airunner_common.settings import AIRUNNER_BASE_PATH
 
 #: owner/repo with safe characters only; rejects ".." and absolute IDs.
@@ -182,3 +189,88 @@ def _resolve_output_dir(
         repo_id=repo_id,
         prefer_pre_quantized=prefer_pre_quantized and model_type == "gguf",
     )
+
+
+_HF_MAX_REDIRECTS = 3
+
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+
+def _open_validated_hf_response(
+    method: str,
+    url: str,
+    headers: dict,
+    timeout: int,
+) -> "requests.Response":
+    """Return one HF response after validating every redirect hop.
+
+    Redirects are followed manually (with a hard hop cap) so a model URL
+    can never redirect the downloader onto loopback or private-network
+    addresses, mirroring ``civitai._get_streaming_response``.
+    """
+    from urllib.parse import urljoin
+
+    from airunner_services.url_safety import (
+        SSRFBlocked,
+        pinned_dns,
+        validate_url_for_fetch,
+    )
+
+    current = url
+    hops = 0
+    while True:
+        target = validate_url_for_fetch(current)
+        with pinned_dns(target):
+            if method == "head":
+                response = requests.head(
+                    current,
+                    headers=headers,
+                    allow_redirects=False,
+                    timeout=timeout,
+                )
+            else:
+                response = requests.get(
+                    current,
+                    headers=headers,
+                    stream=True,
+                    allow_redirects=False,
+                    timeout=timeout,
+                )
+        if response.status_code in _REDIRECT_STATUSES:
+            location = response.headers.get("location")
+            response.close()
+            if not location:
+                raise SSRFBlocked("redirect without location")
+            hops += 1
+            if hops > _HF_MAX_REDIRECTS:
+                raise SSRFBlocked("too many redirects")
+            current = urljoin(current, location)
+            continue
+        final_url = getattr(response, "url", "") or current
+        if isinstance(final_url, str) and final_url != current:
+            validate_url_for_fetch(final_url)
+        return response
+
+
+def _contained_hf_path(base_dir: Path, filename: str) -> Path:
+    """Return one resolved HF write path verified inside its base directory."""
+    candidate = (base_dir.resolve() / safe_hf_filename(filename)).resolve()
+    try:
+        candidate.relative_to(base_dir.resolve())
+    except ValueError:
+        raise PathPolicyError(
+            "HuggingFace file path escapes the model directory"
+        ) from None
+    return candidate
+
+
+def _safe_hf_revision(revision: str) -> str:
+    """Return one HF revision segment, rejecting path escapes.
+
+    The revision becomes one URL path segment; ``/``, backslashes, and
+    ``..`` would let a malicious listing rewrite the fetch URL.
+    """
+    raw = str(revision or "").strip()
+    if not raw or "/" in raw or "\\" in raw or ".." in raw:
+        raise ValueError(f"HuggingFace revision is not allowed: {revision!r}")
+    return raw
