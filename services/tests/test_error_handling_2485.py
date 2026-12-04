@@ -895,3 +895,215 @@ def test_legacy_llm_models_registry_failure_warns_and_returns_empty(
     ):
         assert legacy_status_routes.legacy_llm_models() == {"models": []}
     assert "Legacy LLM model list failed" in caplog.text
+
+
+# --- 16. DB permission/fallback sites (slice 6, issue #2485) ----------------
+#
+# chmod hardening, keyring fallbacks, QSettings fallbacks and the
+# current-conversation pointer keep their fallback shapes, but every
+# silent site now leaves a trace at the documented level.
+
+
+def test_snapshot_record_chmod_failure_warns_and_returns_record(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Any,
+) -> None:
+    """A chmod failure on a backup snapshot warns but keeps the record."""
+    import importlib as _importlib_backup
+    backup_module = _importlib_backup.import_module(
+        "airunner_services.database.upgrade_backup"
+    )
+    import sqlite3 as _sqlite3
+
+    db_path = tmp_path / "service.sqlite"
+    _conn = _sqlite3.connect(str(db_path))
+    _conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+    _conn.commit()
+    _conn.close()
+    dest = tmp_path / "snap.db"
+
+    def _boom(_path: Any, _mode: int) -> None:
+        raise OSError("read-only fs")
+
+    monkeypatch.setattr(backup_module.os, "chmod", _boom)
+    with caplog.at_level(logging.WARNING, logger=backup_module.logger.name):
+        record = backup_module._snapshot_record(f"sqlite:///{db_path}", dest)
+    assert "Could not chmod backup snapshot" in caplog.text
+    assert record.path == str(dest)
+
+
+def test_prepare_backup_dir_chmod_failure_warns_and_returns_dir(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Any,
+) -> None:
+    """A chmod failure on a backup dir warns but keeps the destination."""
+    import importlib as _importlib_backup
+    backup_module = _importlib_backup.import_module(
+        "airunner_services.database.upgrade_backup"
+    )
+
+    def _boom(_path: Any, _mode: int) -> None:
+        raise OSError("read-only fs")
+
+    monkeypatch.setattr(backup_module.os, "chmod", _boom)
+    with caplog.at_level(logging.WARNING, logger=backup_module.logger.name):
+        dest = backup_module._prepare_backup_dir(tmp_path / "backups", "svc")
+    assert "Could not chmod backup dir" in caplog.text
+    assert dest.parent.exists()
+
+
+def test_ensure_private_directory_chmod_failure_debugs(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Any,
+) -> None:
+    """A best-effort private-dir chmod traces at debug and continues."""
+    import importlib as _importlib_setupdb
+    setup_module = _importlib_setupdb.import_module(
+        "airunner_services.database.setup_database"
+    )
+
+    def _boom(_path: Any, _mode: int) -> None:
+        raise OSError("read-only fs")
+
+    monkeypatch.setattr(setup_module.os, "chmod", _boom)
+    with caplog.at_level(logging.DEBUG, logger=setup_module.logger.name):
+        setup_module._ensure_private_directory(tmp_path / "cfg")
+    assert "Could not chmod private directory" in caplog.text
+
+
+def test_restrict_sqlite_file_permissions_chmod_failure_debugs(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Any,
+) -> None:
+    """A best-effort SQLite chmod traces at debug and continues."""
+    import importlib as _importlib_setupdb
+    setup_module = _importlib_setupdb.import_module(
+        "airunner_services.database.setup_database"
+    )
+    db_path = tmp_path / "service.sqlite"
+    db_path.write_bytes(b"fixture-db")
+
+    def _boom(_path: Any, _mode: int) -> None:
+        raise OSError("read-only fs")
+
+    monkeypatch.setattr(setup_module.os, "chmod", _boom)
+    with caplog.at_level(logging.DEBUG, logger=setup_module.logger.name):
+        setup_module._restrict_sqlite_file_permissions(f"sqlite:///{db_path}")
+    assert "Could not chmod SQLite file" in caplog.text
+
+
+def test_clear_secret_keyring_failure_debugs_and_returns_db_value(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A keyring delete failure traces at debug; the DB value still wins."""
+    import importlib as _importlib_secrets
+    secrets_module = _importlib_secrets.import_module(
+        "airunner_services.database.secret_store"
+    )
+    monkeypatch.setattr(secrets_module, "_KEYRING_AVAILABLE", True)
+    monkeypatch.setattr(
+        secrets_module,
+        "_keyring",
+        MagicMock(
+            delete_password=MagicMock(
+                side_effect=RuntimeError("no entry")
+            )
+        ),
+    )
+    with caplog.at_level(logging.DEBUG, logger=secrets_module.logger.name):
+        assert secrets_module.clear_secret("openai_api_key", "") == ""
+    assert "Keyring delete" in caplog.text
+
+
+def test_qsettings_read_fallback_debugs_and_returns_default(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A missing QSettings backend traces at debug and returns the default."""
+    import importlib as _importlib_appsettings
+    import sys as _sys
+    settings_module = _importlib_appsettings.import_module(
+        "airunner_services.database.models.application_settings"
+    )
+    monkeypatch.setitem(
+        _sys.modules,
+        "airunner_services.utils.settings.get_qsettings",
+        ModuleType("stub-no-qsettings"),
+    )
+    with caplog.at_level(logging.DEBUG, logger=settings_module.logger.name):
+        assert settings_module._qsettings_value("k", "dflt") == "dflt"
+    assert "QSettings unavailable; using default" in caplog.text
+
+
+def test_qsettings_write_fallback_debugs(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A missing QSettings backend traces at debug instead of vanishing."""
+    import importlib as _importlib_appsettings
+    import sys as _sys
+    settings_module = _importlib_appsettings.import_module(
+        "airunner_services.database.models.application_settings"
+    )
+    monkeypatch.setitem(
+        _sys.modules,
+        "airunner_services.utils.settings.get_qsettings",
+        ModuleType("stub-no-qsettings"),
+    )
+    with caplog.at_level(logging.DEBUG, logger=settings_module.logger.name):
+        settings_module._set_qsettings_value("k", "v")
+    assert "QSettings unavailable; skipping write" in caplog.text
+
+
+def test_conversation_create_current_pointer_failure_warns(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A make_current failure warns but the created conversation survives."""
+    import importlib as _importlib_conversation
+    conversation_module = _importlib_conversation.import_module(
+        "airunner_services.database.models.conversation"
+    )
+    created = SimpleNamespace(id=7)
+    monkeypatch.setattr(
+        conversation_module.Conversation,
+        "_previous_actor_ids",
+        classmethod(lambda cls: (None, None)),
+    )
+    monkeypatch.setattr(
+        conversation_module.Conversation,
+        "_resolve_chatbot",
+        classmethod(
+            lambda cls, chatbot, prev: SimpleNamespace(id=1, botname="T")
+        ),
+    )
+    monkeypatch.setattr(
+        conversation_module.Conversation,
+        "_resolve_user",
+        classmethod(lambda cls, user, prev: (2, "U")),
+    )
+    monkeypatch.setattr(
+        conversation_module.Conversation.objects,
+        "create",
+        lambda **kwargs: created,
+    )
+    monkeypatch.setattr(
+        conversation_module.Conversation,
+        "make_current",
+        classmethod(
+            lambda cls, pk: (_ for _ in ()).throw(RuntimeError("db locked"))
+        ),
+    )
+    with caplog.at_level(
+        logging.WARNING, logger=conversation_module.logger.name
+    ):
+        created_result = conversation_module.Conversation.create()
+        assert created_result is created
+    assert (
+        "Could not mark conversation 7 current" in caplog.text
+    )
