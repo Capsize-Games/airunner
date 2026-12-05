@@ -45,3 +45,36 @@ CORE upgrade-test fixture, not a release payload; it stays tracked.
   distinguish `repo_wheelhouse` from `https` sources with per-file SHA-256
   and size; the fetch step must verify those digests before install, exactly
   as the current staging scripts do.
+
+## Forward migration executed 2026-12-05 (owner direction: forward-only, no history rewrite)
+
+- Immutable release `vendor-binaries-v1`
+  (https://github.com/Capsize-Games/airunner/releases/tag/vendor-binaries-v1)
+  holds the 14 tracked binaries (2 wheelhouse wheels + 12 libzim
+  input-sources) plus `SHA256SUMS` and `vendor-manifest.json`
+  (repo_path + sha256 + size per file). History is untouched.
+- `scripts/fetch_vendor_binaries.py` (stdlib only) restores absent
+  files to their in-tree paths with SHA-256 verification; existing
+  files with matching digests are never re-downloaded; any mismatch
+  aborts before install. Proven: 14 restored + verified, second run
+  is a no-op.
+- `scripts/libzim_candidate_probe.py` calls the fetcher at startup
+  (guarded import) so local runs keep working on a fresh clone.
+- The 14 binaries are deleted from git in the same change; licenses,
+  manifests, provenance sidecars, the `.deb` upgrade fixture and the
+  per-run `tracked-binary-inventory.txt` audit stay tracked.
+
+### Workflow fetch step (for pypi-dispatch.yml, libzim-candidate-validation.yml, eval-tests.yml)
+
+Workflows cannot be edited from this change (CI files are owner-gated);
+add this step before any job that reads the vendor paths:
+
+```yaml
+- name: Fetch vendor binaries
+  run: python3 scripts/fetch_vendor_binaries.py
+```
+
+The helper exits non-zero on any digest mismatch, failing the job
+before install. It is idempotent and network-minimal (skips verified
+files). Until these steps land, the deletion commit must not merge —
+CI jobs that read the vendor paths would fail on a fresh clone.
