@@ -1,3 +1,12 @@
+airunner (6.1.21-1) unstable; urgency=medium
+
+  * Close the Linux services-core freeze on reviewed aiohttp 3.14.4
+    closure (61 locked distributions, input review record included);
+    sync the CI wheel projection, readiness record and tests.
+    Lazy provider re-exports so unused backends never load.
+
+ -- Capsize LLC <contact@capsizegames.com>  Fri, 05 Dec 2026 12:00:00 -0700
+
 airunner (6.1.20-1) unstable; urgency=medium
 
   * Close the Linux services-core freeze on reviewed httpx 0.29.0 and
