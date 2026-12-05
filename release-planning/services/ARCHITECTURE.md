@@ -654,11 +654,11 @@ service console aliases, migrations and notices. It excludes ML libraries and
 weights; runtime-backed features remain optional and OpenVoice remains deferred.
 The full ML bundle retains its separate dependency and acceptance requirements.
 
-The CORE candidate lock contains 53 distributions. Its readiness record binds
+The CORE candidate lock contains 61 distributions. Its readiness record binds
 the requirements, lock, exact-pin review inventory and builder review records
 by SHA-256. Completed source reviews without a concrete policy flag do not
 require an owner exception. Concrete unresolved flags and incomplete source
-reviews prevent installation or freezing. As of 2026-11-02, all 53 locked
+reviews prevent installation or freezing. As of 2026-11-02, all 61 locked
 distributions have recorded static source review and origin disposition. The
 readiness record permits isolated candidate installation and build work.
 CORE Debian builds, post-packaging inspection and fresh-target installation
