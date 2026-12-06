@@ -48,7 +48,8 @@ def response_usage(response: Any) -> dict | None:
                 else None
             ),
         }
-    except Exception:
+    except Exception as exc:
+        logger.debug("Failed to extract legacy stream usage: %s", exc)
         return None
 
 
@@ -97,8 +98,8 @@ def unregister_pending_request(request_id: str) -> None:
     """Remove one pending request from the shared signal mediator."""
     try:
         SignalMediator().unregister_pending_request(request_id)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Failed to unregister pending request %s: %s", request_id, exc)
 
 
 def handle_non_response_event(
@@ -123,7 +124,8 @@ def is_suppressed_system_message(response: Any) -> bool:
             getattr(response, "is_system_message", False)
             and not getattr(response, "is_end_of_message", False)
         )
-    except Exception:
+    except Exception as exc:
+        logger.debug("Failed reading system-message suppression flags: %s", exc)
         return False
 
 

@@ -9,13 +9,16 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 
+from airunner_common.settings import AIRUNNER_LOG_LEVEL
 from airunner_services.data.tenant import (
     get_tenant_key,
     reset_tenant_key,
     set_tenant_key,
 )
+from airunner_services.utils.application import get_logger
 
 router = APIRouter()
+logger = get_logger(__name__, AIRUNNER_LOG_LEVEL)
 
 _LAST_RUN: dict[str, float] = {}
 _COOLDOWN = 60.0
@@ -239,7 +242,8 @@ def _emit_completed(tenant: str, total: int, errors: int) -> None:
         if callable(emit):
             try:
                 code = SignalCode.RAG_INDEX_ALL_DOCUMENTS
-            except Exception:
+            except Exception as exc:
+                logger.debug("RAG backfill signal code unavailable: %s", exc)
                 code = None
             if code is not None:
                 emit(code, {
@@ -248,8 +252,8 @@ def _emit_completed(tenant: str, total: int, errors: int) -> None:
                     "errors": errors,
                     "source": "backfill",
                 })
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Best-effort backfill completion signal failed: %s", exc)
 
 
 @router.get("/rag/backfill/status")

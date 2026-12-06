@@ -108,7 +108,8 @@ def decode_stream_frame(
         return None, None
     try:
         audio = base64.b64decode(encoded, validate=True)
-    except Exception:
+    except Exception as exc:
+        logger.debug("Ignoring malformed base64 STT audio frame: %s", exc)
         return None, None
     max_upload = int(
         os.environ.get("AIRUNNER_STT_MAX_UPLOAD_BYTES", str(100 * 1024 * 1024))

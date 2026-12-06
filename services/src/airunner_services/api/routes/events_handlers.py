@@ -12,11 +12,15 @@ import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
+from airunner_common.settings import AIRUNNER_LOG_LEVEL
 from airunner_services.conversations.conversation_history_manager import (
     ConversationHistoryManager,
 )
 from airunner_services.database.models.chatbot import Chatbot
 from airunner_services.database.models.conversation import Conversation
+from airunner_services.utils.application import get_logger
+
+logger = get_logger(__name__, AIRUNNER_LOG_LEVEL)
 
 Handler = Callable[[str, Dict[str, Any]], Tuple[int, Any]]
 _MESSAGE_DELETE = re.compile(
@@ -39,7 +43,8 @@ def roster() -> List[Dict[str, Any]]:
     """Return the persisted chatbots as a client-shaped roster."""
     try:
         bot = Chatbot.objects.first()
-    except Exception:
+    except Exception as exc:
+        logger.warning("Events roster chatbot query failed: %s", exc)
         bot = None
     if bot is None:
         return []
