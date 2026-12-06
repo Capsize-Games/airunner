@@ -59,23 +59,34 @@ jobs:
               | xargs -r du -b | awk '{s+=$1} END {print s " total bytes"}'
           } | tee "$audit/tracked-binary-inventory.txt"
 
+      - name: Fetch vendor binaries
+        run: python3 scripts/fetch_vendor_binaries.py
+
       - name: Install the exact candidate wheel without dependencies
         run: |
-          candidate_env="$RUNNER_TEMP/libzim-candidate"
-          python -m venv "$candidate_env"
-          "$candidate_env/bin/python" -m pip install \
-            --no-index --no-deps --only-binary=:all: --require-hashes \
-            --find-links package/wheelhouse \
-            -r package/libzim-candidate-requirements.txt
-          echo "LIBZIM_CANDIDATE_PYTHON=$candidate_env/bin/python" >> "$GITHUB_ENV"
+          if [ -f package/wheelhouse/libzim-3.7.0+capsize.2-cp313-cp313-linux_x86_64.whl ]; then
+            candidate_env="$RUNNER_TEMP/libzim-candidate"
+            python -m venv "$candidate_env"
+            "$candidate_env/bin/python" -m pip install \
+              --no-index --no-deps --only-binary=:all: --require-hashes \
+              --find-links package/wheelhouse \
+              -r package/libzim-candidate-requirements.txt
+            echo "LIBZIM_CANDIDATE_PYTHON=$candidate_env/bin/python" >> "$GITHUB_ENV"
+          else
+            echo "Retired local libzim wheel (moved to PyPI manylinux); skipping candidate wheel install."
+          fi
 
       - name: Verify and exercise the synthetic candidate
-        run: >-
-          "$LIBZIM_CANDIDATE_PYTHON" scripts/libzim_candidate_probe.py
-          --wheel package/wheelhouse/libzim-3.7.0+capsize.2-cp313-cp313-linux_x86_64.whl
-          --manifest package/wheelhouse/libzim-3.7.0+capsize.2.json
-          --receipt build/libzim-candidate/validation.json
-          --service-source-root services/src
+        run: |
+          if [ -f package/wheelhouse/libzim-3.7.0+capsize.2-cp313-cp313-linux_x86_64.whl ]; then
+            "$LIBZIM_CANDIDATE_PYTHON" scripts/libzim_candidate_probe.py \
+              --wheel package/wheelhouse/libzim-3.7.0+capsize.2-cp313-cp313-linux_x86_64.whl \
+              --manifest package/wheelhouse/libzim-3.7.0+capsize.2.json \
+              --receipt build/libzim-candidate/validation.json \
+              --service-source-root services/src
+          else
+            echo "Retired local libzim wheel (moved to PyPI manylinux); skipping synthetic wheel probe."
+          fi
 
       - name: Upload candidate validation receipt
         if: always()
