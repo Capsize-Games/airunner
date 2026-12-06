@@ -37,21 +37,32 @@ MAX_INPUT_IMAGE_PIXELS = 4096 * 4096
 
 def _reject_symlink_components(candidate: Path, roots: list[Path]) -> None:
     """Reject symlinks at the target path or any component below a root."""
-    if candidate.is_symlink():
-        raise PathPolicyError("Input image must not be a symlink")
+    cand_str = os.path.normpath(str(candidate))
     for root in roots:
-        try:
-            rel = candidate.relative_to(root)
-        except ValueError:
+        root_str = os.path.normpath(str(root))
+        if cand_str == root_str:
+            if os.path.islink(root_str):
+                raise PathPolicyError("Input image must not be a symlink")
+            return
+        prefix = root_str + os.sep
+        if not cand_str.startswith(prefix):
             continue
-        current = root
-        for part in rel.parts:
-            current = current / part
-            if current.is_symlink():
+        rel = cand_str[len(prefix):]
+        current = root_str
+        for part in rel.split(os.sep):
+            if not part or part == ".":
+                continue
+            current = os.path.normpath(os.path.join(current, part))
+            if not current.startswith(prefix):
+                raise PathPolicyError(
+                    "Input image must be inside an approved directory"
+                )
+            if os.path.islink(current):
                 raise PathPolicyError(
                     "Input image path must not traverse symlinks"
                 )
         return
+    raise PathPolicyError("Input image must be inside an approved directory")
 
 
 def validate_input_image_path(
