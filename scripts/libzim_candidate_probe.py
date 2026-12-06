@@ -385,6 +385,16 @@ def main() -> int:
     parser.add_argument("--common-source-root", type=Path)
     args = parser.parse_args()
 
+    try:
+        from fetch_vendor_binaries import (
+            fetch_missing as _fetch_vendor_binaries,
+        )
+    except ImportError:
+        _fetch_vendor_binaries = None
+    if _fetch_vendor_binaries is not None:
+        for restored in _fetch_vendor_binaries():
+            print(f"restored vendor binary: {restored}")
+
     if args.common_source_root is not None:
         sys.path.insert(0, str(args.common_source_root))
     wheel_record = _verify_wheel(args.wheel, args.manifest)
