@@ -2,7 +2,7 @@
 
 import ast
 
-from sqlalchemy import Boolean, Column, DateTime, Integer, String, Text
+from sqlalchemy import Boolean, Column, DateTime, Integer, String, Text, event
 from sqlalchemy.sql import func
 
 from airunner_services.database.base import BaseModel
@@ -118,6 +118,8 @@ class LLMTool(BaseModel):
         It is not a subprocess sandbox — see ``code_sandbox.py`` — but it
         makes ``safety_validated=True`` meaningful.
         """
+        if not isinstance(self.code, str):
+            return False, "Code must be a string"
         try:
             tree = ast.parse(self.code)
         except (SyntaxError, ValueError) as exc:
@@ -190,6 +192,27 @@ class LLMTool(BaseModel):
         )
 
 
+def enforce_llm_tool_safety(record: object) -> None:
+    """Fail closed for LLMTool records: never trust a caller-supplied flag.
+
+    ``safety_validated`` may only be True after ``validate_code_safety``
+    actually passes; otherwise it is set to False (GitHub issue #2032).
+    """
+    if not isinstance(record, LLMTool):
+        return
+    is_safe, _message = record.validate_code_safety()
+    record.safety_validated = is_safe
+
+
+@event.listens_for(LLMTool, "before_insert")
+@event.listens_for(LLMTool, "before_update")
+def _enforce_llm_tool_safety_on_flush(
+    mapper, connection, target: LLMTool
+) -> None:
+    """Enforce code safety validation on every ORM insert and update."""
+    enforce_llm_tool_safety(target)
+
+
 def validate_tool_code(code: str) -> tuple[bool, str]:
     """Validate one tool code payload without persisting a record.
 
@@ -199,4 +222,4 @@ def validate_tool_code(code: str) -> tuple[bool, str]:
     return LLMTool(code=code or "").validate_code_safety()
 
 
-__all__ = ["LLMTool", "validate_tool_code"]
+__all__ = ["LLMTool", "enforce_llm_tool_safety", "validate_tool_code"]

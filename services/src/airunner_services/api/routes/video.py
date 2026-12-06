@@ -5,8 +5,13 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
+from airunner_services.runtimes.file_policy import PathPolicyError
+from airunner_services.video.config import VideoConfig
 from airunner_services.video.contracts import VideoGenerationRequest
-from airunner_services.video.pipeline import WeightsMissingError
+from airunner_services.video.pipeline import (
+    WeightsMissingError,
+    validate_input_image_file,
+)
 from airunner_services.video.service import (
     JobNotFoundError,
     QueueFullError,
@@ -34,8 +39,21 @@ def set_service(service: VideoService | None) -> None:
 @router.post("/generate", status_code=202)
 async def generate(request: VideoGenerationRequest) -> dict:
     """Validate + enqueue a clip; returns {job_id} immediately."""
+    service = get_service()
+    if request.input_image_path is not None:
+        config = getattr(service, "_config", None) or VideoConfig.from_env()
+        try:
+            validated_path = validate_input_image_file(
+                request.input_image_path,
+                allowed_roots=(config.input_dir,),
+            )
+        except PathPolicyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        request = request.model_copy(
+            update={"input_image_path": validated_path}
+        )
     try:
-        job_id = get_service().submit(request)
+        job_id = service.submit(request)
     except QueueFullError as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
     except WeightsMissingError as exc:

@@ -16,6 +16,9 @@ from airunner_services.database.secret_store import (
     store_secret,
 )
 
+#: Sentinel returned in HTTP JSON payloads when a credential is configured.
+REDACTED_SECRET_SENTINEL = "__REDACTED__"
+
 
 def _safe_value(value: Any, column_type: Any) -> Any:
     """Base64-encode large binary columns for JSON-safe transport."""
@@ -39,26 +42,56 @@ def column_payload(record: Any) -> Dict[str, Any]:
     }
 
 
-def serialize_record(
+def _apply_secret_serialization(
     record: Any,
+    payload: Dict[str, Any],
     *,
-    eager_load: Optional[List[str]] = None,
+    redact_secrets: bool = True,
 ) -> Dict[str, Any]:
-    """Serialize one ORM record for GUI model hydration.
+    """Handle credential columns in serialized payloads.
 
-    Credential columns are decrypted from the OS keyring (when available) so
-    the plaintext key is never persisted in the database.
+    By default (``redact_secrets=True``), decrypted credentials are never
+    returned in HTTP JSON payloads; callers receive ``__REDACTED__`` (or
+    ``""`` when unset) alongside ``<column>_configured: bool``.
     """
-    payload = column_payload(record)
     secret_columns = MODEL_SECRET_COLUMNS.get(
         type(record).__name__, set()
     )
     for secret_column in secret_columns:
-        if secret_column in payload:
-            payload[secret_column] = retrieve_secret(
-                secret_column,
-                str(payload[secret_column] or ""),
+        if secret_column not in payload:
+            continue
+        secret_value = retrieve_secret(
+            secret_column,
+            str(payload[secret_column] or ""),
+        )
+        if redact_secrets:
+            configured = bool(secret_value)
+            payload[secret_column] = (
+                REDACTED_SECRET_SENTINEL if configured else ""
             )
+            payload[f"{secret_column}_configured"] = configured
+        else:
+            payload[secret_column] = secret_value
+    return payload
+
+
+def serialize_record(
+    record: Any,
+    *,
+    eager_load: Optional[List[str]] = None,
+    redact_secrets: bool = True,
+) -> Dict[str, Any]:
+    """Serialize one ORM record for API responses.
+
+    Credential columns are redacted (returning ``__REDACTED__`` or ``""``
+    plus ``<column>_configured``) so plaintext secrets never cross the HTTP
+    boundary.
+    """
+    payload = _apply_secret_serialization(
+        record,
+        column_payload(record),
+        redact_secrets=redact_secrets,
+    )
     mapper = sqlalchemy_inspect(type(record)).mapper
     for relationship_name in eager_load or []:
         if relationship_name not in mapper.relationships:
@@ -70,10 +103,19 @@ def serialize_record(
             continue
         if relationship_prop.uselist:
             payload[relationship_name] = [
-                column_payload(item) for item in relationship_value
+                _apply_secret_serialization(
+                    item,
+                    column_payload(item),
+                    redact_secrets=redact_secrets,
+                )
+                for item in relationship_value
             ]
             continue
-        payload[relationship_name] = column_payload(relationship_value)
+        payload[relationship_name] = _apply_secret_serialization(
+            relationship_value,
+            column_payload(relationship_value),
+            redact_secrets=redact_secrets,
+        )
     return payload
 
 
@@ -123,6 +165,10 @@ def normalized_values(
         if secret_column not in normalized:
             continue
         raw_value = normalized[secret_column]
+        if raw_value == REDACTED_SECRET_SENTINEL:
+            # Round-tripped redacted placeholder must not clobber stored secrets.
+            normalized.pop(secret_column, None)
+            continue
         if raw_value:
             normalized[secret_column] = store_secret(
                 secret_column,

@@ -12,20 +12,16 @@ from __future__ import annotations
 
 import os
 import sys
-from pathlib import Path
 from typing import Optional, Sequence
 
 from airunner_common.startup_env import (
     configure_early_torch_allocator_environment,
 )
-from airunner_native.repo_paths import resolve_repo_root
 
 
 configure_early_torch_allocator_environment()
 
 from airunner_common.get_logger import get_logger
-from airunner_common.settings import AIRUNNER_BASE_PATH
-from airunner_common.settings import AIRUNNER_DISABLE_FACEHUGGERSHIELD
 from airunner_common.settings import AIRUNNER_LOG_LEVEL
 from airunner_native.crash_handler import install_crash_handlers
 from airunner_common.logging_utils import (
@@ -35,103 +31,6 @@ from airunner_common.logging_utils import (
 _HEADLESS_VALUES = {"1", "true", "yes", "on"}
 
 logger = get_logger(__name__, level=AIRUNNER_LOG_LEVEL)
-
-
-def _activate_facehugger_shield() -> None:
-    """Activate the standalone Facehugger Shield package."""
-    if AIRUNNER_DISABLE_FACEHUGGERSHIELD:
-        return
-
-    from facehuggershield.huggingface import activate
-
-    activate(**_facehugger_activate_kwargs())
-
-
-def _facehugger_activate_kwargs() -> dict[str, object]:
-    """Return Facehugger activation settings for the service process."""
-    airunner_path = AIRUNNER_BASE_PATH
-    venv_path = os.path.dirname(os.path.dirname(sys.executable))
-    site_packages_path = os.path.join(
-        venv_path,
-        "lib",
-        f"python{sys.version_info.major}.{sys.version_info.minor}",
-        "site-packages",
-    )
-    repo_root = resolve_repo_root(Path(__file__))
-    api_src_path = str(repo_root / "api" / "src")
-    model_src_path = str(repo_root / "model" / "src")
-    services_src_path = str(repo_root / "services" / "src")
-    native_src_path = str(repo_root / "native" / "src")
-
-    return {
-        "activate_shadowlogger": True,
-        "darklock_os_allow_network": True,
-        "darklock_os_whitelisted_operations": [
-            "makedirs",
-            "mkdir",
-            "open",
-        ],
-        "darklock_os_whitelisted_directories": [
-            airunner_path,
-            os.path.join(airunner_path, "cache"),
-            os.path.join(airunner_path, "cache/.webcache"),
-            os.path.join(airunner_path, "code"),
-            os.path.join(airunner_path, "data"),
-            os.path.join(airunner_path, "static"),
-            os.path.join(airunner_path, "text"),
-            os.path.join(airunner_path, "text/other"),
-            os.path.join(airunner_path, "text/other/documents"),
-            os.path.join(airunner_path, "text/other/ebooks"),
-            os.path.join(airunner_path, "text/other/research"),
-            os.path.join(airunner_path, "text/other/webpages"),
-            os.path.join(airunner_path, "text/models"),
-            os.path.join(airunner_path, "text/rag"),
-            os.path.join(airunner_path, "art"),
-            os.path.join(airunner_path, "art/models"),
-            os.path.join(airunner_path, "art/other"),
-            os.path.join(airunner_path, "art/other/images"),
-            os.path.join(airunner_path, "certs"),
-            os.path.join(os.path.expanduser("~"), ".triton/cache/"),
-            os.path.join(os.path.expanduser("~"), ".cache/airunner-rag/"),
-            os.path.join(os.path.expanduser("~"), "Desktop/"),
-            "/dev/",
-            "/proc/",
-            site_packages_path,
-            "/usr/share/zoneinfo/",
-            api_src_path,
-            model_src_path,
-            services_src_path,
-            native_src_path,
-            "/tmp/",
-            "/etc/",
-            "/var/log/airunner/",
-            os.path.join(os.path.expanduser("~"), "nltk_data/"),
-            os.path.join(
-                os.path.expanduser("~"),
-                "nltk_data/corpora/stopwords/english",
-            ),
-            os.path.join(
-                os.path.expanduser("~"),
-                "nltk_data/corpora/stopwords/",
-            ),
-            os.path.join(os.path.expanduser("~"), "nltk_data/corpora/"),
-            os.path.join(
-                os.path.expanduser("~"),
-                "nltk_data/corpora/stopwords",
-            ),
-            os.path.join(os.path.expanduser("~"), "nltk_data"),
-            os.path.join(os.path.expanduser("~"), "nltk_data/corpora"),
-        ],
-        "nullscream_whitelist": [
-            "transformers",
-            "diffusers",
-            "sentencepiece",
-        ],
-        "nullscream_blacklist": [
-            "huggingface_hub",
-            "google.cloud.storage",
-        ],
-    }
 
 
 def _parse_launcher_args(

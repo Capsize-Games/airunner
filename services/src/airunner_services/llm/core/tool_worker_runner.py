@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
 from threading import Event
 from typing import Any, Callable, Optional
 
@@ -103,12 +104,19 @@ def _build_payload(
     return _ipc.encode_frame(data), payload["cancel_token"]
 
 
-def _spawn_worker() -> subprocess.Popen[bytes]:
-    """Spawn one fresh worker interpreter (never fork)."""
+def _worker_command() -> list[str]:
+    """Return the argv list to spawn one confined tool worker."""
+    if getattr(sys, "frozen", False):
+        return [str(Path(sys.executable).resolve()), "--worker", "tool"]
     here = os.path.dirname(os.path.abspath(__file__))
     worker = os.path.join(here, "tool_worker.py")
+    return [sys.executable, worker]
+
+
+def _spawn_worker() -> subprocess.Popen[bytes]:
+    """Spawn one fresh worker interpreter (never fork)."""
     return subprocess.Popen(
-        [sys.executable, worker],
+        _worker_command(),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

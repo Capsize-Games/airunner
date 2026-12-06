@@ -274,8 +274,8 @@ async def generate_image(request: GenerationRequest, req: Request) -> Generation
     except HTTPException:
         raise
     except Exception as exc:
-        logger.error("Error starting generation: %s", exc)
+        logger.exception("Error starting generation")
         raise HTTPException(
             status_code=500,
-            detail=f"Error starting generation: {exc}",
+            detail="Error starting generation",
         ) from exc
