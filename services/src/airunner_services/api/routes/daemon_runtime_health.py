@@ -7,11 +7,15 @@ from typing import Any
 from fastapi import Request
 
 from airunner_common.contract_enums import ModelStatus
+from airunner_common.settings import AIRUNNER_LOG_LEVEL
 from airunner_services.database.models.llm_generator_settings import (
     LLMGeneratorSettings,
 )
 from airunner_services.runtimes.base import RuntimeClient
 from airunner_services.runtimes.contracts import RuntimeHealthStatus, RuntimeKind
+from airunner_services.utils.application import get_logger
+
+logger = get_logger(__name__, AIRUNNER_LOG_LEVEL)
 
 ART_MODEL_NAME = "SD"
 
@@ -51,7 +55,8 @@ def configured_llm_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
     settings = None
     try:
         settings = LLMGeneratorSettings.objects.first()
-    except Exception:
+    except Exception as exc:
+        logger.warning("Failed reading configured LLM settings: %s", exc)
         settings = None
     if settings is None:
         return merged

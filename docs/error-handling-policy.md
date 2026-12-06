@@ -200,6 +200,35 @@ Regression tests: `test_error_handling_2485.py` (slice-6 section, 3
 new tests; 39 total). Not re-measured; the delta is zero silent
 sites removed by construction (same fallbacks, added logs).
 
+## Fixed in slice 7 (API routes, 13 files / 21 handlers)
+
+All remaining unlogged `except Exception:` handlers across
+`services/src/airunner_services/api/routes/` now log cleanly (or use
+explicit narrowed `KeyError` + logging) while preserving documented
+fallback contracts:
+
+1. `legacy_llm_compat.py` — `_loaded_from_lifecycle`,
+   `_loaded_from_balancer`, `_loaded_from_worker` debug-log probe errors.
+2. `legacy_llm_helpers.py` — `parse_action` narrows to `KeyError` + debug
+   log; field-assignment ignores log at debug.
+3. `legacy_llm_stream_helpers.py` — `response_usage`,
+   `unregister_pending_request`, `is_suppressed_system_message` debug-log.
+4. `legacy_art_routes.py` — `_cleanup_signal_handlers` debug-logs.
+5. `stt_helpers.py` — invalid base64 frame decode debug-logs.
+6. `vram.py` — `config.json` and `safetensors` dtype probes debug-log.
+7. `events_handlers.py` — `roster` chatbot lookup warning-logs.
+8. `daemon_runtime_health.py` — `configured_llm_metadata` warning-logs.
+9. `llm_tool_execution_routes.py` — category/registry fallbacks debug-log.
+10. `llm_local_routes.py` — `_configured_model_id` warning-logs.
+11. `llm_backfill_routes.py` — `_emit_completed` best-effort signal
+    emission debug-logs.
+12. `llm_request_registry.py` — observer error and best-effort
+    `client.cancel` failure debug-log.
+13. `ollama_runtime_metadata.py` — path model-id resolver debug-logs.
+
+Regression tests & route-layer AST guard in
+`services/tests/test_error_handling_2485.py` (slice-7 section).
+
 ## Enumerated follow-ups (not fixed here)
 
 Remainder of the 285 trivial swallows, grouped for later slices. All

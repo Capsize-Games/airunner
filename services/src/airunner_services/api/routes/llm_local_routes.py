@@ -13,13 +13,16 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
+from airunner_common.settings import AIRUNNER_LOG_LEVEL
 from airunner_services.llm.local_capability import (
     build_local_capability,
 )
+from airunner_services.utils.application import get_logger
 
 from .llm_runtime import get_runtime_registry
 
 router = APIRouter()
+logger = get_logger(__name__, AIRUNNER_LOG_LEVEL)
 
 
 class GgufInfo(BaseModel):
@@ -117,7 +120,8 @@ def _configured_model_id() -> str:
         from .llm_model_routes import selected_model_id
 
         return selected_model_id(LLMGeneratorSettings.objects.first())
-    except Exception:
+    except Exception as exc:
+        logger.warning("Failed reading configured local LLM model id: %s", exc)
         return ""
 
 

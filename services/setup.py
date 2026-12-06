@@ -15,7 +15,7 @@ from pathlib import Path
 
 from setuptools import find_packages, setup
 
-_RELEASE_VERSION = "6.1.20"
+_RELEASE_VERSION = "6.1.21"
 VERSION = os.environ.get("AIRUNNER_BUILD_VERSION", _RELEASE_VERSION)
 
 # The project is Apache-2.0 (relicensed 2026-11-28, see RELICENSING.md):

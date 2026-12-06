@@ -15,11 +15,15 @@ import stat
 from typing import Any
 
 from airunner_common.contract_enums import ModelStatus, ModelType
+from airunner_common.settings import AIRUNNER_LOG_LEVEL
 from airunner_services.llm.provider_config import LLMProviderConfig
 from airunner_services.model_management.model_registry import ModelRegistry
 from airunner_services.model_management.model_registry import (
     ModelType as RegistryModelType,
 )
+from airunner_services.utils.application import get_logger
+
+logger = get_logger(__name__, AIRUNNER_LOG_LEVEL)
 
 _UTC = timezone.utc
 _ZERO_TIME = datetime.min.replace(tzinfo=_UTC)
@@ -360,7 +364,8 @@ def metadata_from_loaded_manager(
     if callable(resolver):
         try:
             model_id = str(resolver(str(active_path)) or "")
-        except Exception:
+        except Exception as exc:
+            logger.debug("Failed resolving Ollama model_id from path: %s", exc)
             model_id = ""
     if not model_id:
         settings = getattr(manager, "llm_settings", None)

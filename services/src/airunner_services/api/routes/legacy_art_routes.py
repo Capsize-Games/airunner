@@ -8,10 +8,12 @@ from typing import Any, Callable
 from fastapi import APIRouter, HTTPException, Request
 
 from airunner_common.contract_enums import SignalCode
+from airunner_common.settings import AIRUNNER_LOG_LEVEL
 from airunner_services.content_safety_gate import (
     evaluate_prompt_fields,
     rejection_message,
 )
+from airunner_services.utils.application import get_logger
 from airunner_services.utils.application.signal_mediator import SignalMediator
 
 from .art_contracts import (
@@ -24,6 +26,7 @@ from .legacy_common import get_airunner_app
 from .legacy_contracts import LegacyArtRequest
 
 router = APIRouter()
+logger = get_logger(__name__, AIRUNNER_LOG_LEVEL)
 
 
 def _bounded_int(value: Any, low: int, high: int, code: str) -> int:
@@ -163,8 +166,8 @@ def _cleanup_signal_handlers(
             on_image_generated,
         )
         mediator.unregister(SignalCode.APPLICATION_ERROR_SIGNAL, on_error)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Legacy art signal cleanup failed: %s", exc)
 
 
 def _encode_images_as_base64(images: list[Any]) -> list[str]:
