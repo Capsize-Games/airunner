@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import io
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from pydantic import BaseModel, Field
 from PIL import Image
 
@@ -13,13 +13,14 @@ router = APIRouter()
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _MAX_PNG_BYTES = 15_000_000
+_MAX_PNG_B64_CHARS = ((_MAX_PNG_BYTES + 2) // 3) * 4
 
 
 class PngValidateRequest(BaseModel):
     """Request payload for PNG validation."""
 
-    image_b64: str = Field(..., min_length=1)
-    max_bytes: int = Field(default=_MAX_PNG_BYTES, gt=0)
+    image_b64: str = Field(..., min_length=1, max_length=_MAX_PNG_B64_CHARS)
+    max_bytes: int = Field(default=_MAX_PNG_BYTES, gt=0, le=_MAX_PNG_BYTES)
 
 
 class PngValidateResponse(BaseModel):
@@ -72,6 +73,9 @@ async def validate_png(request: PngValidateRequest) -> PngValidateResponse:
     middleware. The payload is decoded in memory only and never
     written to disk.
     """
+    max_b64_chars = ((request.max_bytes + 2) // 3) * 4
+    if len(request.image_b64) > max_b64_chars:
+        return PngValidateResponse(valid=False, error="too_large")
     try:
         raw = base64.b64decode(request.image_b64, validate=True)
     except Exception:

@@ -7,10 +7,18 @@ Tests inject a fake backend — the service never needs weights.
 
 from __future__ import annotations
 
+import os
+import stat
+import tempfile
 import time
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Callable, Protocol, Sequence
 
+from airunner_services.runtimes.file_policy import (
+    PathPolicyError,
+    normalize_local_path,
+    resolve_existing_file,
+)
 from airunner_services.video.config import VideoConfig
 from airunner_services.video.contracts import VideoGenerationRequest
 from airunner_services.video.telemetry import (
@@ -19,6 +27,147 @@ from airunner_services.video.telemetry import (
 )
 
 ProgressFn = Callable[[float], None]
+
+ALLOWED_INPUT_IMAGE_SUFFIXES = frozenset(
+    {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+)
+MAX_INPUT_IMAGE_BYTES = 25 * 1024 * 1024
+MAX_INPUT_IMAGE_PIXELS = 4096 * 4096
+
+
+def _reject_symlink_components(candidate: Path, roots: list[Path]) -> None:
+    """Reject symlinks at the target path or any component below a root."""
+    if candidate.is_symlink():
+        raise PathPolicyError("Input image must not be a symlink")
+    for root in roots:
+        try:
+            rel = candidate.relative_to(root)
+        except ValueError:
+            continue
+        current = root
+        for part in rel.parts:
+            current = current / part
+            if current.is_symlink():
+                raise PathPolicyError(
+                    "Input image path must not traverse symlinks"
+                )
+        return
+
+
+def validate_input_image_path(
+    raw_path: str,
+    *,
+    allowed_roots: Sequence[str] | None = None,
+) -> str:
+    """Confine one video input image path to an approved input root."""
+    if not isinstance(raw_path, str):
+        raise PathPolicyError("Input image path must be a string")
+    value = raw_path.strip()
+    if not value:
+        raise PathPolicyError("Input image path is required")
+    if "\x00" in value or "$" in value:
+        raise PathPolicyError("Input image path contains invalid characters")
+    if ".." in value.replace("\\", "/").split("/"):
+        raise PathPolicyError("Input image path must not contain '..'")
+
+    roots = allowed_roots if allowed_roots is not None else (
+        VideoConfig.from_env().input_dir,
+    )
+    resolved_roots = [
+        Path(normalize_local_path(root, label="Input image root"))
+        for root in roots
+        if root
+    ]
+    raw_roots = [
+        Path(os.path.abspath(os.path.expanduser(root)))
+        for root in roots
+        if root
+    ]
+    if not resolved_roots:
+        raise PathPolicyError("Input image root is not configured")
+
+    expanded = Path(os.path.expanduser(value))
+    if not expanded.is_absolute():
+        unres_candidate = Path(os.path.abspath(raw_roots[0] / expanded))
+    else:
+        unres_candidate = Path(os.path.abspath(expanded))
+
+    resolved_candidate = Path(
+        normalize_local_path(str(unres_candidate), label="Input image")
+    )
+    if not any(
+        resolved_candidate.is_relative_to(root) for root in resolved_roots
+    ):
+        raise PathPolicyError(
+            "Input image must be inside an approved directory"
+        )
+
+    _reject_symlink_components(unres_candidate, raw_roots + resolved_roots)
+    return resolve_existing_file(
+        str(unres_candidate),
+        label="Input image",
+        allowed_suffixes=ALLOWED_INPUT_IMAGE_SUFFIXES,
+        allowed_roots=[str(root) for root in resolved_roots],
+    )
+
+
+def validate_input_image_file(
+    raw_path: str,
+    *,
+    allowed_roots: Sequence[str] | None = None,
+    max_bytes: int = MAX_INPUT_IMAGE_BYTES,
+    max_pixels: int = MAX_INPUT_IMAGE_PIXELS,
+) -> str:
+    """Validate path confinement, file size, and image dimensions."""
+    resolved = validate_input_image_path(raw_path, allowed_roots=allowed_roots)
+    st = os.stat(resolved)
+    if not stat.S_ISREG(st.st_mode):
+        raise PathPolicyError("Input image must be a regular file")
+    if st.st_size <= 0 or st.st_size > max_bytes:
+        raise PathPolicyError(
+            f"Input image exceeds maximum size ({max_bytes} bytes)"
+        )
+    from PIL import Image
+
+    try:
+        with Image.open(resolved) as image:
+            width, height = image.size
+    except Image.DecompressionBombError as exc:
+        raise PathPolicyError(
+            f"Input image exceeds maximum ({max_pixels} pixels)"
+        ) from exc
+    except OSError as exc:
+        raise PathPolicyError(f"Invalid input image: {exc}") from exc
+    if width <= 0 or height <= 0 or (width * height) > max_pixels:
+        raise PathPolicyError(
+            f"Input image dimensions exceed maximum ({max_pixels} pixels)"
+        )
+    return resolved
+
+
+def load_confined_input_image(
+    raw_path: str,
+    *,
+    allowed_roots: Sequence[str] | None = None,
+    max_bytes: int = MAX_INPUT_IMAGE_BYTES,
+    max_pixels: int = MAX_INPUT_IMAGE_PIXELS,
+):
+    """Validate and open one confined input image as RGB."""
+    resolved = validate_input_image_file(
+        raw_path,
+        allowed_roots=allowed_roots,
+        max_bytes=max_bytes,
+        max_pixels=max_pixels,
+    )
+    from PIL import Image
+
+    with Image.open(resolved) as image:
+        width, height = image.size
+        if width <= 0 or height <= 0 or (width * height) > max_pixels:
+            raise PathPolicyError(
+                f"Input image dimensions exceed maximum ({max_pixels} pixels)"
+            )
+        return image.convert("RGB")
 
 
 class WeightsMissingError(RuntimeError):
@@ -143,11 +292,10 @@ class LtxDiffusersBackend:
 
             kwargs: dict = {}
             if request.input_image_path:
-                from PIL import Image
-
-                kwargs["image"] = Image.open(
-                    request.input_image_path
-                ).convert("RGB")
+                kwargs["image"] = load_confined_input_image(
+                    request.input_image_path,
+                    allowed_roots=(self._config.input_dir,),
+                )
             # LTX requires multiples of 32; pad up, crop back after.
             pad_w = (request.width + 31) // 32 * 32
             pad_h = (request.height + 31) // 32 * 32
@@ -252,19 +400,38 @@ def _mux_mp4(frames, audio, fps: int, out: Path) -> None:
     import numpy as np
     from PIL import Image
 
-    frames_dir = out.parent / f"{out.stem}-frames"
-    frames_dir.mkdir(parents=True, exist_ok=True)
-    for index, frame in enumerate(frames):
-        array = np.asarray(frame)
-        Image.fromarray(array).save(frames_dir / f"{index:05d}.png")
-    cmd = ["ffmpeg", "-y", "-framerate", str(fps),
-           "-i", str(frames_dir / "%05d.png")]
-    if audio is not None:
-        wav = out.with_suffix(".wav")
-        import soundfile as sf
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix=f"{out.stem}-mux-",
+        dir=out.parent,
+    ) as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        frames_dir = tmp_path / "frames"
+        frames_dir.mkdir(parents=True, exist_ok=True)
+        for index, frame in enumerate(frames):
+            array = np.asarray(frame)
+            Image.fromarray(array).save(frames_dir / f"{index:05d}.png")
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-framerate",
+            str(fps),
+            "-i",
+            str(frames_dir / "%05d.png"),
+        ]
+        if audio is not None:
+            wav = tmp_path / f"{out.stem}.wav"
+            import soundfile as sf
 
-        sf.write(str(wav), audio, samplerate=24000)
-        cmd += ["-i", str(wav), "-shortest"]
-    cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", str(out)]
-    subprocess.run(cmd, check=True, capture_output=True, timeout=600)
+            sf.write(str(wav), audio, samplerate=24000)
+            cmd += ["-i", str(wav), "-shortest"]
+        cmd += [
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            str(out),
+        ]
+        subprocess.run(cmd, check=True, capture_output=True, timeout=600)

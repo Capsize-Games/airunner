@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import HTTPException
 from sqlalchemy.orm import Query
 
+from airunner_services.database.models.llm_tool import enforce_llm_tool_safety
 from airunner_services.database.session import session_scope
 
 from .domain_resource_contracts import DeleteRequest, MutationRequest, QueryRequest
@@ -73,6 +74,7 @@ def create_record(
     resource_model = model_class(domain, resource)
     with session_scope() as session:
         record = resource_model(**normalized_values(resource_model, body.values))
+        enforce_llm_tool_safety(record)
         session.add(record)
         session.flush()
         session.refresh(record)
@@ -93,6 +95,7 @@ def update_record(
             raise HTTPException(status_code=404, detail="Record not found")
         for key, value in normalized_values(resource_model, body.values).items():
             setattr(record, key, value)
+        enforce_llm_tool_safety(record)
         session.flush()
         session.refresh(record)
         return {"record": serialize_record(record, eager_load=body.eager_load)}

@@ -28,15 +28,36 @@ class VideoService:
     """Owns video jobs; exactly one runs at a time (single GPU)."""
 
     def __init__(self, config: VideoConfig | None = None,
-                 backend: VideoBackend | None = None) -> None:
+                 backend: VideoBackend | None = None,
+                 max_history: int | None = None) -> None:
         self._config = config or VideoConfig.from_env()
         self._backend = backend  # lazily built on first job
+        self._max_history = max(
+            0,
+            self._config.max_history if max_history is None else max_history,
+        )
         self._jobs: dict[str, VideoJobStatus] = {}
         self._requests: dict[str, VideoGenerationRequest] = {}
         self._outputs: dict[str, Path] = {}
+        self._terminal_order: list[str] = []
         self._lock = threading.Lock()
         self._worker: threading.Thread | None = None
         self._cancelled: set[str] = set()
+
+    def _record_terminal_locked(self, job_id: str) -> None:
+        """Track a terminal job id and evict oldest entries beyond cap."""
+        if job_id not in self._terminal_order:
+            self._terminal_order.append(job_id)
+        self._evict_terminal_jobs_locked()
+
+    def _evict_terminal_jobs_locked(self) -> None:
+        """Evict oldest terminal job records when history exceeds max_history."""
+        while len(self._terminal_order) > self._max_history:
+            oldest_id = self._terminal_order.pop(0)
+            self._jobs.pop(oldest_id, None)
+            self._requests.pop(oldest_id, None)
+            self._outputs.pop(oldest_id, None)
+            self._cancelled.discard(oldest_id)
 
     def _ensure_backend(self) -> VideoBackend:
         if self._backend is None:
@@ -54,8 +75,9 @@ class VideoService:
                 1 for j in self._jobs.values()
                 if j.status in ("queued", "running")
             )
-            if pending > self._config.max_queue:
+            if pending >= self._config.max_queue:
                 raise QueueFullError("video queue is full")
+            self._evict_terminal_jobs_locked()
             job_id = uuid.uuid4().hex[:16]
             self._jobs[job_id] = VideoJobStatus(
                 job_id=job_id, status="queued"
@@ -85,29 +107,35 @@ class VideoService:
             out = out_dir / f"{job.job_id}.mp4"
             started = time.perf_counter()
             try:
-                if job.job_id in self._cancelled:
+                with self._lock:
+                    cancelled = job.job_id in self._cancelled
+                if cancelled:
                     raise RuntimeError("cancelled")
                 result = self._ensure_backend().run(
                     request, out,
                     lambda p: setattr(job, "progress", p),
                 )
-                job.status = (
-                    "cancelled"
-                    if job.job_id in self._cancelled
-                    else "completed"
-                )
-                job.wall_time_s = result.wall_time_s
-                job.peak_vram_mb = result.peak_vram_mb
-                job.peak_rss_mb = result.peak_rss_mb
-                job.progress = 1.0
-                self._outputs[job.job_id] = result.path
+                with self._lock:
+                    job.status = (
+                        "cancelled"
+                        if job.job_id in self._cancelled
+                        else "completed"
+                    )
+                    job.wall_time_s = result.wall_time_s
+                    job.peak_vram_mb = result.peak_vram_mb
+                    job.peak_rss_mb = result.peak_rss_mb
+                    job.progress = 1.0
+                    self._outputs[job.job_id] = result.path
+                    self._record_terminal_locked(job.job_id)
             except Exception as exc:  # surfaced as job error, not crash
-                if job.job_id in self._cancelled:
-                    job.status = "cancelled"
-                else:
-                    job.status = "failed"
-                    job.error = str(exc)[:500]
-                job.wall_time_s = time.perf_counter() - started
+                with self._lock:
+                    if job.job_id in self._cancelled:
+                        job.status = "cancelled"
+                    else:
+                        job.status = "failed"
+                        job.error = str(exc)[:500]
+                    job.wall_time_s = time.perf_counter() - started
+                    self._record_terminal_locked(job.job_id)
 
     def status(self, job_id: str) -> VideoJobStatus:
         """Return one job's status or raise JobNotFoundError."""
@@ -125,11 +153,13 @@ class VideoService:
 
     def cancel(self, job_id: str) -> VideoJobStatus:
         """Mark a job cancelled (best-effort for a running job)."""
-        job = self.status(job_id)
-        self._cancelled.add(job_id)
-        if job.status == "queued":
-            job.status = "cancelled"
-        return job
+        with self._lock:
+            job = self.status(job_id)
+            self._cancelled.add(job_id)
+            if job.status == "queued":
+                job.status = "cancelled"
+                self._record_terminal_locked(job_id)
+            return job
 
     def list_models(self) -> list[VideoModelInfo]:
         """List known checkpoints with install state + VRAM estimate."""

@@ -143,11 +143,13 @@ async def get_result(job_id: str) -> Response:
     require_completed_job(job)
     try:
         return png_response(require_result_payload(job))
+    except HTTPException:
+        raise
     except Exception as exc:
-        logger.error("Error returning image: %s", exc)
+        logger.exception("Error returning image")
         raise HTTPException(
             status_code=500,
-            detail=f"Error returning image: {exc}",
+            detail="Error returning image",
         ) from exc
 
 
@@ -164,13 +166,15 @@ async def get_result_at_index(job_id: str, index: int) -> Response:
     require_completed_job(job)
     try:
         return indexed_png_response(require_result_payload(job), index)
+    except HTTPException:
+        raise
     except IndexError:
         raise HTTPException(status_code=404, detail="Image index out of range")
     except Exception as exc:
-        logger.error("Error returning image: %s", exc)
+        logger.exception("Error returning image")
         raise HTTPException(
             status_code=500,
-            detail=f"Error returning image: {exc}",
+            detail="Error returning image",
         ) from exc
 
 
