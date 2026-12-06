@@ -2,9 +2,62 @@
  "schema_version": 1,
  "status": "candidate-only; not activated",
  "target": "Linux x86_64, CPython 3.13.5; reviewed CORE runtime profile for isolated artifact acceptance",
- "selected_count": 53,
- "selected_lock_sha256": "2219fdf6f337b08ee504911dbd3c18e03ded4ea66153748a5e1130d266b3e969",
+ "selected_count": 61,
+ "selected_lock_sha256": "2fb10f6fff9e246d6c909ad5ea0c8a3d3898f843df2272568b1d2243927d4782",
  "artifact_sources": [
+  {
+   "filename": "aiohappyeyeballs-2.7.1-py3-none-any.whl",
+   "name": "aiohappyeyeballs",
+   "sha256": "9243213661e29250eb41368e5daa826fc017156c3b8a11440826b2e3ed376472",
+   "size_bytes": 15038,
+   "source": {
+    "filename": "aiohappyeyeballs-2.7.1-py3-none-any.whl",
+    "kind": "https",
+    "sha256": "9243213661e29250eb41368e5daa826fc017156c3b8a11440826b2e3ed376472",
+    "size_bytes": 15038,
+    "url": "https://files.pythonhosted.org/packages/71/43/1947f06babed6b3f1d7f38b0c767f52df66bfb2bc10b468c4a7de9eceff2/aiohappyeyeballs-2.7.1-py3-none-any.whl"
+   },
+   "version": "2.7.1",
+   "wheel_tags": [
+    "py3-none-any"
+   ]
+  },
+  {
+   "filename": "aiohttp-3.14.4-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "name": "aiohttp",
+   "sha256": "ff4b366510c733974adb7a4102c094e4a6308e6f369315a4cf14d2d0a619cf82",
+   "size_bytes": 1914740,
+   "source": {
+    "filename": "aiohttp-3.14.4-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+    "kind": "https",
+    "sha256": "ff4b366510c733974adb7a4102c094e4a6308e6f369315a4cf14d2d0a619cf82",
+    "size_bytes": 1914740,
+    "url": "https://files.pythonhosted.org/packages/69/c0/70667e82ec041f4122a17afce711bbcf94a71bec5888b69a49aed8817be2/aiohttp-3.14.4-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"
+   },
+   "version": "3.14.4",
+   "wheel_tags": [
+    "cp313-cp313-manylinux2014_x86_64",
+    "cp313-cp313-manylinux_2_17_x86_64",
+    "cp313-cp313-manylinux_2_28_x86_64"
+   ]
+  },
+  {
+   "filename": "aiosignal-1.4.0-py3-none-any.whl",
+   "name": "aiosignal",
+   "sha256": "053243f8b92b990551949e63930a839ff0cf0b0ebbe0597b0f3fb19e1a0fe82e",
+   "size_bytes": 7490,
+   "source": {
+    "filename": "aiosignal-1.4.0-py3-none-any.whl",
+    "kind": "https",
+    "sha256": "053243f8b92b990551949e63930a839ff0cf0b0ebbe0597b0f3fb19e1a0fe82e",
+    "size_bytes": 7490,
+    "url": "https://files.pythonhosted.org/packages/fb/76/641ae371508676492379f16e2fa48f4e2c11741bd63c48be4b12a6b09cba/aiosignal-1.4.0-py3-none-any.whl"
+   },
+   "version": "1.4.0",
+   "wheel_tags": [
+    "py3-none-any"
+   ]
+  },
   {
    "filename": "airunner_common-6.1.8-py3-none-any.whl",
    "name": "airunner-common",
@@ -103,6 +156,23 @@
     "url": "https://files.pythonhosted.org/packages/a9/16/7757fb84c819accc7d7e9af5291b261e4abb8627ee040f99e7d35ef2457a/anyio-4.16.0-py3-none-any.whl"
    },
    "version": "4.16.0",
+   "wheel_tags": [
+    "py3-none-any"
+   ]
+  },
+  {
+   "filename": "attrs-26.1.0-py3-none-any.whl",
+   "name": "attrs",
+   "sha256": "c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309",
+   "size_bytes": 67548,
+   "source": {
+    "filename": "attrs-26.1.0-py3-none-any.whl",
+    "kind": "https",
+    "sha256": "c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309",
+    "size_bytes": 67548,
+    "url": "https://files.pythonhosted.org/packages/64/b4/17d4b0b2a2dc85a6df63d1157e028ed19f90d4cd97c36717afef2bc2f395/attrs-26.1.0-py3-none-any.whl"
+   },
+   "version": "26.1.0",
    "wheel_tags": [
     "py3-none-any"
    ]
@@ -213,6 +283,25 @@
    ]
   },
   {
+   "filename": "frozenlist-1.8.0-cp313-cp313-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "name": "frozenlist",
+   "sha256": "fb30f9626572a76dfe4293c7194a09fb1fe93ba94c7d4f720dfae3b646b45027",
+   "size_bytes": 234391,
+   "source": {
+    "filename": "frozenlist-1.8.0-cp313-cp313-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+    "kind": "https",
+    "sha256": "fb30f9626572a76dfe4293c7194a09fb1fe93ba94c7d4f720dfae3b646b45027",
+    "size_bytes": 234391,
+    "url": "https://files.pythonhosted.org/packages/d5/4e/e4691508f9477ce67da2015d8c00acd751e6287739123113a9fca6f1604e/frozenlist-1.8.0-cp313-cp313-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl"
+   },
+   "version": "1.8.0",
+   "wheel_tags": [
+    "cp313-cp313-manylinux1_x86_64",
+    "cp313-cp313-manylinux_2_28_x86_64",
+    "cp313-cp313-manylinux_2_5_x86_64"
+   ]
+  },
+  {
    "filename": "greenlet-3.5.6-cp313-cp313-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl",
    "name": "greenlet",
    "sha256": "f98e8215e172f567ce80eeaed9107fb4d32b6c44f26983d9b8334658136a205a",
@@ -248,6 +337,23 @@
    ]
   },
   {
+   "filename": "httpcore-1.0.9-py3-none-any.whl",
+   "name": "httpcore",
+   "sha256": "2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55",
+   "size_bytes": 78784,
+   "source": {
+    "filename": "httpcore-1.0.9-py3-none-any.whl",
+    "kind": "https",
+    "sha256": "2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55",
+    "size_bytes": 78784,
+    "url": "https://files.pythonhosted.org/packages/7e/f5/f66802a942d491edb555dd61e3a9961140fd64c90bce1eafd741609d334d/httpcore-1.0.9-py3-none-any.whl"
+   },
+   "version": "1.0.9",
+   "wheel_tags": [
+    "py3-none-any"
+   ]
+  },
+  {
    "filename": "httptools-0.9.0-cp313-cp313-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
    "name": "httptools",
    "sha256": "088de1738e1af624466a01c35d652dbe6fb825be887c76d68aa850621d81db88",
@@ -264,23 +370,6 @@
     "cp313-cp313-manylinux1_x86_64",
     "cp313-cp313-manylinux_2_28_x86_64",
     "cp313-cp313-manylinux_2_5_x86_64"
-   ]
-  },
-  {
-   "filename": "httpcore-1.0.9-py3-none-any.whl",
-   "name": "httpcore",
-   "sha256": "2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55",
-   "size_bytes": 78784,
-   "source": {
-    "filename": "httpcore-1.0.9-py3-none-any.whl",
-    "kind": "https",
-    "sha256": "2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55",
-    "size_bytes": 78784,
-    "url": "https://files.pythonhosted.org/packages/7e/f5/f66802a942d491edb555dd61e3a9961140fd64c90bce1eafd741609d334d/httpcore-1.0.9-py3-none-any.whl"
-   },
-   "version": "1.0.9",
-   "wheel_tags": [
-    "py3-none-any"
    ]
   },
   {
@@ -405,6 +494,25 @@
    ]
   },
   {
+   "filename": "multidict-6.9.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "name": "multidict",
+   "sha256": "7fd79c521f6290c69125fa2b85fa65d9e657e6a8ffaf722dc881b926bef4aa5c",
+   "size_bytes": 336213,
+   "source": {
+    "filename": "multidict-6.9.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+    "kind": "https",
+    "sha256": "7fd79c521f6290c69125fa2b85fa65d9e657e6a8ffaf722dc881b926bef4aa5c",
+    "size_bytes": 336213,
+    "url": "https://files.pythonhosted.org/packages/93/f2/e06c8e42074d0a4b8419bfe92afbd1d262190b69549ecbcd2dffa4f103c2/multidict-6.9.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"
+   },
+   "version": "6.9.1",
+   "wheel_tags": [
+    "cp313-cp313-manylinux2014_x86_64",
+    "cp313-cp313-manylinux_2_17_x86_64",
+    "cp313-cp313-manylinux_2_28_x86_64"
+   ]
+  },
+  {
    "filename": "nltk-3.10.4-py3-none-any.whl",
    "name": "nltk",
    "sha256": "769ba5413f265b7d3e87cd163cc28efa01e29eeef8bb6080bc907949d9fcfb51",
@@ -489,6 +597,25 @@
    "version": "13.0.0",
    "wheel_tags": [
     "cp313-cp313-manylinux_2_27_x86_64",
+    "cp313-cp313-manylinux_2_28_x86_64"
+   ]
+  },
+  {
+   "filename": "propcache-0.5.4-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "name": "propcache",
+   "sha256": "f85915e00dcb1cd9f2f890ead064ed40a27df06f0db65be427b29482ae357572",
+   "size_bytes": 234316,
+   "source": {
+    "filename": "propcache-0.5.4-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+    "kind": "https",
+    "sha256": "f85915e00dcb1cd9f2f890ead064ed40a27df06f0db65be427b29482ae357572",
+    "size_bytes": 234316,
+    "url": "https://files.pythonhosted.org/packages/ed/74/08e6c1faf26ee2732023a3828787ba535557122774f4a386b1f715cbd8e0/propcache-0.5.4-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"
+   },
+   "version": "0.5.4",
+   "wheel_tags": [
+    "cp313-cp313-manylinux2014_x86_64",
+    "cp313-cp313-manylinux_2_17_x86_64",
     "cp313-cp313-manylinux_2_28_x86_64"
    ]
   },
@@ -930,20 +1057,39 @@
    "wheel_tags": [
     "py3-none-any"
    ]
+  },
+  {
+   "filename": "yarl-1.25.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "name": "yarl",
+   "sha256": "be80550d9bfe83d9b62398a37081a90434e6df2d978ec345c3d2820de6beddab",
+   "size_bytes": 117012,
+   "source": {
+    "filename": "yarl-1.25.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+    "kind": "https",
+    "sha256": "be80550d9bfe83d9b62398a37081a90434e6df2d978ec345c3d2820de6beddab",
+    "size_bytes": 117012,
+    "url": "https://files.pythonhosted.org/packages/0e/b7/a82a49bf88340b837ef6972b508a1604ae377b9e6904b46b10cf5f1cf925/yarl-1.25.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"
+   },
+   "version": "1.25.1",
+   "wheel_tags": [
+    "cp313-cp313-manylinux2014_x86_64",
+    "cp313-cp313-manylinux_2_17_x86_64",
+    "cp313-cp313-manylinux_2_28_x86_64"
+   ]
   }
  ],
  "prohibitions": [
   "This is a CI-only selected-wheel projection of package/constraints-linux-core.txt; it is not a replacement product lock.",
-  "No sdists or build hooks; stage only the 53 exact CORE-reviewed wheels.",
+  "No sdists or build hooks; stage only the 61 exact CORE-reviewed wheels.",
   "Install with --no-index --find-links --require-hashes --only-binary=:all:.",
   "Use as the artifact-gate dependency closure; install the candidate first-party wheel separately with --no-deps and verify its pip report provenance."
  ],
  "source_review": {
-  "status": "All 53 exact pins have completed source/license review and origin authorization for isolated candidate install.",
+  "status": "All 61 exact pins have completed source/license review and origin authorization for isolated candidate install.",
   "readiness_record": "package/core-input-readiness.json",
   "dependency_inventory": "release-planning/services/input-reviews/core-linux-dependency-inventory.json",
   "upstream_lock": "package/constraints-linux-core.txt",
-  "upstream_lock_sha256": "6290598f4b730b6e9e30b88c8ddfe920769aa10a2220f0c347632ba43eafa663",
+  "upstream_lock_sha256": "4152d1dc2c103544ec678bbcfeed0ff1defdce1bc72bbe4e37d620006be12469",
   "artifact_sources": "Rows reuse exact selected wheel artifacts from the reviewed V4 source manifest or reviewed builder manifest; each selected wheel digest is present in the source CORE lock.",
   "scope": "Dependency closure only for clean candidate artifact behavior checks. This does not record CORE runtime acceptance or artifact publication."
  }

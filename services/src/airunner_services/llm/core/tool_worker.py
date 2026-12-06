@@ -23,10 +23,17 @@ _SIBLINGS: dict[str, Any] = {}
 def _load_sibling(name: str) -> Any:
     """Load one sibling module by path, cached (no package import)."""
     if name not in _SIBLINGS:
+        import importlib
         import importlib.util
 
         here = os.path.dirname(os.path.abspath(__file__))
         path = os.path.join(here, name + ".py")
+        if not os.path.isfile(path) and getattr(sys, "frozen", False):
+            module = importlib.import_module(
+                f"airunner_services.llm.core.{name}"
+            )
+            _SIBLINGS[name] = module
+            return module
         spec = importlib.util.spec_from_file_location(f"w_{name}", path)
         if spec is None or spec.loader is None:
             raise ImportError(f"cannot load sibling {name}")

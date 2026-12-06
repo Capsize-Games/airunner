@@ -82,11 +82,13 @@ def test_normalized_values_moves_llm_provider_key(fake_keyring) -> None:
     )
 
 
-def test_serialize_record_injects_secret(fake_keyring) -> None:
+def test_serialize_record_redacts_secret(fake_keyring) -> None:
     secret_store.store_secret("civit_ai_api_key", "civit-sekrit")
     record = ApplicationSettings(civit_ai_api_key="", mode="image")
     payload = serialize_record(record)
-    assert payload["civit_ai_api_key"] == "civit-sekrit"
+    assert payload["civit_ai_api_key"] == "__REDACTED__"
+    assert payload["civit_ai_api_key_configured"] is True
+    assert secret_store.retrieve_secret("civit_ai_api_key", "") == "civit-sekrit"
 
 
 def test_roundtrip_through_persistence_layer(fake_keyring) -> None:
@@ -96,7 +98,9 @@ def test_roundtrip_through_persistence_layer(fake_keyring) -> None:
     )
     record = ApplicationSettings(**values)
     payload = serialize_record(record)
-    assert payload["civit_ai_api_key"] == "roundtrip-key"
+    assert payload["civit_ai_api_key"] == "__REDACTED__"
+    assert payload["civit_ai_api_key_configured"] is True
+    assert secret_store.retrieve_secret("civit_ai_api_key", "") == "roundtrip-key"
 
 
 def test_plaintext_fallback_requires_explicit_opt_in(monkeypatch) -> None:

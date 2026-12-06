@@ -64,14 +64,16 @@ When the required dependencies are available from an approved package source, an
 
 ```bash
 uv venv --python 3.13 .venv
-uv pip install --python .venv/bin/python -e "./services[development]" -e ./native
+uv pip install --python .venv/bin/python \
+  "https://github.com/Capsize-Games/airunner-common/releases/download/v6.1.8/airunner_common-6.1.8-py3-none-any.whl" \
+  -e "./services[development]" -e ./native
 ```
 
-`airunner-common~=6.1.8` is published on PyPI, so the editable install
-above resolves it from the public index — no token, no staged artifact,
-no direct-wheel workaround (the former GitHub-release wheel path is
-retired). The web repository still pins `airunner-common>=6.1.7`
-(`server/package_metadata.py`); it now resolves to 6.1.8 from PyPI.
+PyPI publication of `airunner-common` remains paused (see above), so the
+editable install cannot resolve `airunner-common~=6.1.8` from the public PyPI
+index alone. Install `airunner-common==6.1.8` from its reviewed GitHub release
+wheel URL above or pass `-c package/constraints-linux-core.txt` when resolving
+core dependencies.
 
 The editable install above is not a workaround for the dependency availability issues above. Check the package source and resolver result before using the environment.
 

@@ -59,6 +59,7 @@ def test_offline_install_rejected_before_work(client, monkeypatch):
 def test_missing_download_service_is_not_success(client, monkeypatch):
     http, payload = client
     monkeypatch.setattr(setup, "_resolve_download_jobs", lambda _: [{}])
+    monkeypatch.setattr(setup, "get_download_job_service", lambda _req: None)
     assert _post(http, payload).status_code == 503
 
 

@@ -165,7 +165,7 @@ def test_builder_tools_manifest_is_bound_to_exact_hash_lock() -> None:
 
 
 def test_packaging_core_manifest_projects_only_reviewed_core_wheels() -> None:
-    """Clean artifact probes receive a 53-wheel projection of the CORE graph."""
+    """Clean artifact probes receive a 61-wheel projection of the CORE graph."""
     lock_path = ROOT / CORE_CI_LOCK
     manifest = json.loads((ROOT / CORE_CI_MANIFEST).read_text(encoding="utf-8"))
     readiness = json.loads(
@@ -173,7 +173,7 @@ def test_packaging_core_manifest_projects_only_reviewed_core_wheels() -> None:
     )
     assert manifest["schema_version"] == 1
     assert manifest["status"] == "candidate-only; not activated"
-    assert manifest["selected_count"] == 53
+    assert manifest["selected_count"] == 61
     assert manifest["selected_lock_sha256"] == hashlib.sha256(
         lock_path.read_bytes()
     ).hexdigest()
@@ -181,9 +181,9 @@ def test_packaging_core_manifest_projects_only_reviewed_core_wheels() -> None:
     assert manifest["source_review"]["upstream_lock_sha256"] == readiness["lock"]["sha256"]
     assert manifest["source_review"]["readiness_record"] == "package/core-input-readiness.json"
     pins = _lock_rows(lock_path)
-    assert len(pins) == 53
+    assert len(pins) == 61
     rows = manifest["artifact_sources"]
-    assert len(rows) == 53
+    assert len(rows) == 61
     assert {row["name"]: row["version"] for row in rows} == {
         name: version for name, (version, _digest) in pins.items()
     }

@@ -14,10 +14,10 @@ check before installation. This permission does not establish artifact or
 runtime acceptance.
 
 The metadata-only resolution used CPython 3.13.5, Linux x86_64, and binary-only
-selection. It contains 53 distributions. The requirements input SHA-256 is
-`6c946b67872245c4c524a1cb430e683b71931a3ee18ab83770bd6422ca1eb362`; the
+selection. It contains 61 distributions. The requirements input SHA-256 is
+`bc74684cba35da9f9adb8fcd84d457bef4666de9a10a19e83229f7d18d0b7a42`; the
 hash-pinned lock SHA-256 is
-`6290598f4b730b6e9e30b88c8ddfe920769aa10a2220f0c347632ba43eafa663`.
+`4152d1dc2c103544ec678bbcfeed0ff1defdce1bc72bbe4e37d620006be12469`.
 `airunner-common==6.1.8` is included from its reviewed release wheel with
 the [upstream release asset](https://github.com/Capsize-Games/airunner-common/releases/download/v6.1.8/airunner_common-6.1.8-py3-none-any.whl),
 SHA-256

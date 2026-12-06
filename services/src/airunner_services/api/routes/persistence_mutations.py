@@ -6,6 +6,11 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from airunner_services.database.models.llm_tool import (
+    LLMTool,
+    enforce_llm_tool_safety,
+)
+from airunner_services.database.secret_store import MODEL_SECRET_COLUMNS
 from airunner_services.database.session import session_scope
 
 from .persistence_contracts import PersistenceRequest, PersistenceResponse
@@ -49,22 +54,18 @@ def _enforce_tool_safety(record: Any) -> None:
     ``safety_validated`` may only be True after ``validate_code_safety``
     actually passes; otherwise it is persisted as False (GitHub issue #2032).
     """
-    from airunner_services.database.models.llm_tool import LLMTool
-
-    if not isinstance(record, LLMTool):
-        return
-    is_safe, _message = record.validate_code_safety()
-    record.safety_validated = is_safe
+    enforce_llm_tool_safety(record)
 
 
 def _enforce_tool_code_values(model_cls: type[Any], values: dict[str, Any]) -> None:
-    """Re-run tool validation when a bulk update touches tool code."""
-    from airunner_services.database.models.llm_tool import LLMTool
-
-    if model_cls is not LLMTool or "code" not in values:
+    """Re-run tool validation on bulk updates; never trust safety_validated."""
+    if model_cls is not LLMTool:
         return
-    is_safe, _message = LLMTool(code=values["code"]).validate_code_safety()
-    values["safety_validated"] = is_safe
+    if "code" in values:
+        is_safe, _message = LLMTool(code=values["code"]).validate_code_safety()
+        values["safety_validated"] = is_safe
+    else:
+        values.pop("safety_validated", None)
 
 
 def create_record(
@@ -97,10 +98,12 @@ def get_or_create_record(
                 created=False,
             )
         create_values = normalized_values(
-            model_cls, body.defaults, allow_pk=True
+            model_cls,
+            {**body.defaults, **body.filters},
+            allow_pk=True,
         )
-        create_values.update(body.filters)
         result = model_cls(**create_values)
+        _enforce_tool_safety(result)
         session.add(result)
         session.flush()
         session.refresh(result)
@@ -116,13 +119,23 @@ def merge_record(
 ) -> PersistenceResponse:
     """Merge one detached ORM record into the service session."""
     with session_scope() as session:
-        result = session.merge(
-            model_cls(
-                **normalized_values(
-                    model_cls, body.values, allow_pk=True
-                )
-            )
+        values = normalized_values(
+            model_cls, body.values, allow_pk=True
         )
+        secret_columns = MODEL_SECRET_COLUMNS.get(model_cls.__name__, set())
+        if secret_columns and "id" in values and values["id"] is not None:
+            existing = (
+                session.query(model_cls)
+                .filter(model_cls.id == values["id"])
+                .first()
+            )
+            if existing is not None:
+                for secret_column in secret_columns:
+                    if secret_column not in values:
+                        values[secret_column] = getattr(
+                            existing, secret_column
+                        )
+        result = session.merge(model_cls(**values))
         _enforce_tool_safety(result)
         session.flush()
         session.refresh(result)
@@ -156,6 +169,8 @@ def update_by(
     with session_scope() as session:
         values = normalized_values(model_cls, body.values)
         _enforce_tool_code_values(model_cls, values)
+        if not values:
+            return PersistenceResponse(success=False, count=0)
         query = session.query(model_cls).filter_by(**body.filters)
         _check_bulk_row_cap(query.count())
         count = query.update(values, synchronize_session=False)

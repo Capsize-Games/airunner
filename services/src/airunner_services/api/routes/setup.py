@@ -24,6 +24,7 @@ from airunner_services.bootstrap.model_bootstrap_data import (
     model_bootstrap_data,
 )
 from airunner_common.settings import AIRUNNER_BASE_PATH
+from .downloads import get_download_job_service
 from .setup_nltk import install_nltk_data as _install_nltk_data
 
 router = APIRouter()
@@ -200,7 +201,7 @@ async def setup_install(
     jobs = _resolve_download_jobs(payload.enabled_models)
     if len(jobs) > 16:
         raise HTTPException(400, "too_many_setup_downloads")
-    download_service = getattr(request.app.state, "download_job_service", None)
+    download_service = get_download_job_service(request)
     if jobs and download_service is None:
         raise HTTPException(503, "download_service_unavailable")
 
