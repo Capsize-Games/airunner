@@ -1,3 +1,11 @@
+airunner (6.1.22-1) unstable; urgency=medium
+
+  * Fall back to recent release immutability check when GitHub Actions
+    GITHUB_TOKEN receives HTTP 403 on `/immutable-releases` while preserving
+    strict post-publish immutability verification.
+
+ -- Capsize LLC <contact@capsizegames.com>  Sun, 06 Dec 2026 15:37:00 -0700
+
 airunner (6.1.21-1) unstable; urgency=medium
 
   * Harden tool/video/persistence/setup paths and remediate audit findings
