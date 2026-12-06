@@ -221,6 +221,8 @@ class _GitHub:
         self.tag_object = _git(root, "rev-parse", "refs/tags/v1.2.3")
         self.publish_immutable = True
         self.immutable_releases_enabled = True
+        self.immutable_policy_status: int | None = None
+        self.prior_releases: list[dict[str, Any]] = []
         self.release: dict[str, Any] | None = None
         self.assets: dict[str, dict[str, Any]] = {}
         self.calls: list[tuple[str, str]] = []
@@ -235,6 +237,10 @@ class _GitHub:
         assert request.get_header("Authorization") == "Bearer fixture-token"
 
         if path.endswith("/immutable-releases") and method == "GET":
+            if self.immutable_policy_status is not None:
+                raise HTTPError(
+                    request.full_url, self.immutable_policy_status, "forbidden", Message(), None
+                )
             return _Response({"enabled": self.immutable_releases_enabled})
         if path.endswith("/git/ref/tags/v1.2.3"):
             return _Response({
@@ -246,7 +252,10 @@ class _GitHub:
                 raise HTTPError(request.full_url, 404, "missing", Message(), None)
             return _Response(self.release)
         if path.endswith("/releases") and method == "GET":
-            return _Response([self.release] if self.release is not None else [])
+            releases = list(self.prior_releases)
+            if self.release is not None:
+                releases.insert(0, self.release)
+            return _Response(releases)
         if path.endswith("/releases") and method == "POST":
             payload = json.loads(request.data)
             assert payload["tag_name"] == "v1.2.3"
@@ -489,6 +498,33 @@ def test_promotion_requires_immutable_policy_before_any_mutation(tmp_path: Path)
     root, sha, dirs, files = _fixture(tmp_path)
     api = _GitHub(root)
     api.immutable_releases_enabled = False
+    with pytest.raises(guard.ReleaseIdentityError, match="enabled before promotion"):
+        _promote(root, sha, dirs, files, api)
+    assert not any(method in {"POST", "PATCH", "PUT", "DELETE"} for method, _ in api.calls)
+
+
+def test_promotion_falls_back_when_immutable_policy_endpoint_returns_403(
+    tmp_path: Path,
+) -> None:
+    root, sha, dirs, files = _fixture(tmp_path)
+    api = _GitHub(root)
+    api.immutable_policy_status = 403
+    api.prior_releases = [{"id": 70, "tag_name": "v1.2.2", "draft": False, "immutable": True}]
+
+    release = _promote(root, sha, dirs, files, api)
+
+    assert release["draft"] is False
+    assert release["immutable"] is True
+
+
+def test_promotion_rejects_403_immutable_fallback_when_recent_release_is_mutable(
+    tmp_path: Path,
+) -> None:
+    root, sha, dirs, files = _fixture(tmp_path)
+    api = _GitHub(root)
+    api.immutable_policy_status = 403
+    api.prior_releases = [{"id": 70, "tag_name": "v1.2.2", "draft": False, "immutable": False}]
+
     with pytest.raises(guard.ReleaseIdentityError, match="enabled before promotion"):
         _promote(root, sha, dirs, files, api)
     assert not any(method in {"POST", "PATCH", "PUT", "DELETE"} for method, _ in api.calls)
