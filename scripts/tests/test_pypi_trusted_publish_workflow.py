@@ -32,6 +32,7 @@ class PypiTrustedPublishWorkflowTests(unittest.TestCase):
 
     def test_build_and_gate_job_is_decoupled_from_legacy_linux_candidate(self) -> None:
         job = self.workflow["jobs"]["build-and-gate"]
+        self.assertEqual(job["runs-on"], "ubuntu-24.04")
         self.assertEqual(job["permissions"], {"contents": "read"})
         runs = "\n".join(
             step.get("run", "") for step in job["steps"] if "run" in step
@@ -45,6 +46,7 @@ class PypiTrustedPublishWorkflowTests(unittest.TestCase):
 
     def test_publish_job_uses_oidc_trusted_publishing_only(self) -> None:
         job = self.workflow["jobs"]["publish-pypi"]
+        self.assertEqual(job["runs-on"], "ubuntu-24.04")
         self.assertEqual(job["needs"], ["build-and-gate"])
         self.assertEqual(job["environment"], "pypi")
         self.assertEqual(
