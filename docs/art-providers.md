@@ -58,17 +58,14 @@ fetches fail the request instead of returning partial data.
 Set these in the shell or in `.env` copied from `.env.example`.
 Every value below ships empty in `.env.example`.
 
-| Variable | Required | Default |
-| --- | --- | --- |
-| `MODEL_API_KEY` | Muse only | unset |
-| `AIRUNNER_MUSE_BASE_URL` | No | `https://api.meta.ai/v1` |
-| `AIRUNNER_MUSE_MODEL` | No | `muse-image-1.0` |
-| `AIRUNNER_MUSE_TIMEOUT_S` | No | client default |
-| `AIRUNNER_MUSE_MAX_IMAGES_PER_JOB` (default 8) and `AIRUNNER_MUSE_MAX_IMAGE_BYTES` | No | client default |
-
-Purposes, in table order: Meta API key; base URL override;
-model override; request timeout in seconds; maximum image
-size in bytes.
+| Variable | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `MODEL_API_KEY` | Muse only | unset | Meta API key |
+| `AIRUNNER_MUSE_BASE_URL` | No | `https://api.meta.ai/v1` | Base URL override |
+| `AIRUNNER_MUSE_MODEL` | No | `muse-image-1.0` | Model override |
+| `AIRUNNER_MUSE_TIMEOUT_S` | No | `120` | Request timeout in seconds |
+| `AIRUNNER_MUSE_MAX_IMAGE_BYTES` | No | `26214400` (25 MiB) | Maximum decoded size per image in bytes |
+| `AIRUNNER_MUSE_MAX_IMAGES_PER_JOB` | No | `8` | Maximum images per job |
 
 Notes:
 
@@ -80,10 +77,13 @@ Notes:
 - `AIRUNNER_MUSE_MODEL` replaces the default `muse-image-1.0`
   model name when a deployment must pin a different model.
 - `AIRUNNER_MUSE_TIMEOUT_S` bounds each Meta request and
-  each HTTPS fetch of a URL result.
-- `AIRUNNER_MUSE_MAX_IMAGES_PER_JOB` (default 8) and `AIRUNNER_MUSE_MAX_IMAGE_BYTES` caps the decoded size of
+  each HTTPS fetch of a URL result (default `120` seconds,
+  maximum `600`).
+- `AIRUNNER_MUSE_MAX_IMAGE_BYTES` caps the decoded byte size of
   each returned image, whether it arrived as base64 or via a
-  URL fetch.
+  URL fetch (default `26214400`, 25 MiB).
+- `AIRUNNER_MUSE_MAX_IMAGES_PER_JOB` caps the number of images
+  allowed per job (default `8`).
 
 ## Request and response shape
 
@@ -224,8 +224,9 @@ curl -sS -X POST https://api.meta.ai/v1/images/generations \
    Leave it empty to keep Muse disabled; local generation
    is unaffected.
 3. Optionally pin `AIRUNNER_MUSE_BASE_URL`,
-   `AIRUNNER_MUSE_MODEL`, `AIRUNNER_MUSE_TIMEOUT_S`, or
-   `AIRUNNER_MUSE_MAX_IMAGES_PER_JOB` (default 8) and `AIRUNNER_MUSE_MAX_IMAGE_BYTES`. Empty means default.
+   `AIRUNNER_MUSE_MODEL`, `AIRUNNER_MUSE_TIMEOUT_S`,
+   `AIRUNNER_MUSE_MAX_IMAGE_BYTES`, or
+   `AIRUNNER_MUSE_MAX_IMAGES_PER_JOB`. Empty means default.
 4. Restart the service so it picks up the environment.
 5. Send one `provider="local"` request and one
    `provider="muse"` request using the examples above.

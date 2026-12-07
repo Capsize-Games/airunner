@@ -2,7 +2,7 @@
 
 > Historical assessment (2026-08-16): assumes the PySide6 `src/` desktop
 > client removed on 2026-10-25. Current direction is the services-only
-> architecture in `release-planning/services/ARCHITECTURE.md`.
+> architecture in [release-planning/services/ARCHITECTURE.md](../../release-planning/services/ARCHITECTURE.md).
 
 Date: 2026-08-16
 Scope: post-C++-strip architecture assessment, simplification opportunities,
@@ -19,7 +19,7 @@ runtime supervision (llama.cpp / whisper.cpp sidecars, torch-based art/TTS),
 downloads, and persistence. That boundary is what makes headless, remote,
 and multi-machine deployment possible, and it should not be collapsed.
 
-The problems are **not** architectural — they are organizational:
+The problems are **not** architectural; they are organizational:
 duplicated modules across packages, two competing `airunner` entry points,
 undeclared cross-package dependencies, a crash-unfriendly GUI (no exception
 handler), documentation that describes packages and a distribution model
@@ -56,7 +56,7 @@ airunner (Python launcher)
 
 ### 2.3 Entry points (after the strip)
 
-- `airunner` console script — defined in **both** `setup.py`
+- `airunner` console script: defined in **both** `setup.py`
   (`airunner=airunner.launcher:main`) and `native/package_metadata.py`
   (`airunner=airunner_native.launcher:main`). The winner depends on
   editable-install order. This is a latent bug.
@@ -95,7 +95,7 @@ launcher.
 
 ## 4. Problems & Simplification Opportunities
 
-### P1 — Duplicated modules across packages (high value)
+### P1: Duplicated modules across packages (high value)
 
 | Module | Copies | Drift risk |
 |---|---|---|
@@ -108,35 +108,35 @@ launcher.
 The daemon-client duplication is the most expensive: two implementations of
 the same HTTP client contract that must be kept in lockstep.
 
-### P2 — Two `airunner` entry points (bug, not just smell)
+### P2: Two `airunner` entry points (bug, not just smell)
 
-`setup.py:73` and `native/package_metadata.py:24` both register `airunner`.
-Whichever editable install runs last overwrites the other's script. The GUI
-and headless dispatches live in different modules, so behavior silently
-depends on install order.
+The former root `setup.py` (line 73) and `native/package_metadata.py`
+(line 24) both register `airunner`. Whichever editable install runs last
+overwrites the other's script. The GUI and headless dispatches live in
+different modules, so behavior silently depends on install order.
 
-### P3 — Undeclared cross-package dependencies
+### P3: Undeclared cross-package dependencies
 
 `src/` imports `airunner_services` and `airunner_native` at runtime, but
 `setup.py`'s `install_requires` only lists PySide6 + facehuggershield.
 A bare `pip install airunner` produces a broken GUI, and there is no single
 place that states the true dependency graph.
 
-### P4 — No crash capture in the GUI
+### P4: No crash capture in the GUI
 
 There is **no `sys.excepthook`** in the launcher or app. The "Download
 Models" crash (a missing-import `NameError`) produced no on-disk log and
 took the whole app down. GUI exceptions are only visible in a terminal
 that usually does not exist for end users.
 
-### P5 — Documentation drift
+### P5: Documentation drift
 
 README and several `docs/architecture/*` files reference `api/` and
 `model/` packages that do not exist, plus a `single-package` / end-user
-bundle distribution model that has been removed. Partially cleaned in this
-session; a full pass is still needed.
+bundle distribution model that has been removed. Partially cleaned up; a
+full pass is still needed.
 
-### P6 — ~350k LOC with evident dead code
+### P6: ~350k LOC with evident dead code
 
 `gui_vulture_whitelist.py` and `services_vulture_whitelist.py` exist
 precisely because large portions of `src/` and `services/` are
@@ -144,16 +144,16 @@ unreferenced. The included scanners (`gui_dead_code_scanner.py`,
 `services_dead_code_scanner.py`, `remove_unused_imports.py`) are the tooling
 to prune this surface.
 
-### P7 — Install friction
+### P7: Install friction
 
 - `scripts/install.sh` forces a torch reinstall in `auto` mode unless torch
-  is already importable (mitigated this session), and always attempts a
+  is already importable (mitigated), and always attempts a
   network `git fetch` + rebuild of llama.cpp/whisper.cpp. Sidecar builds
   need `cmake` + network and can take tens of minutes.
 - `facehuggershield` is installed from a GitHub tarball URL (supply-chain
   fragility; should be published to PyPI or vendored).
 
-### P8 — Dev tooling sprawl
+### P8: Dev tooling sprawl
 
 `scripts/` contains ~25 ad-hoc analysis scripts (complexity, dead-code,
 unused-import scanners, reports). Useful, but they are a separate tool
@@ -169,7 +169,7 @@ console command.
    packages (P3, P2).
 3. **No GUI smoke test in CI.** `eval-tests.yml` covers runtime contracts
    and runtime smoke; nothing boots the PySide6 GUI headlessly.
-4. **Single machine of truth missing** for settings/layout defaults (P1).
+4. **Single source of truth missing** for settings/layout defaults (P1).
 5. **Unused/retired feature surface** (FHE/TenSEAL logging, `mslk.so`
    loading, cloud-deployment branches in `service_app.py`) suggests a
    merged/legacy code path that is never exercised locally; it should be
@@ -179,7 +179,7 @@ console command.
 
 ## 6. Solution Design (prioritized)
 
-### S1 — One `airunner` entry point + declared dependency graph (this week)
+### S1: One `airunner` entry point + declared dependency graph (this week)
 
 - Make `src/airunner/launcher.py` the single desktop entry.
 - Have `native/src/airunner_native/launcher.py` delegate to it
@@ -190,19 +190,19 @@ console command.
   (or in the `gui`/`desktop` extras that CI and docs already reference).
 - Verify with a clean-venv install in CI.
 
-### S2 — Global crash capture in the GUI (this week)
+### S2: Global crash capture in the GUI (this week)
 
 - In `src/airunner/launcher.py::main()` (and the native launcher), install
   before any Qt code:
-  - `sys.excepthook` → append traceback to
+  - `sys.excepthook` -> append traceback to
     `~/.local/share/airunner/logs/gui.log` and show a one-time error dialog.
   - `faulthandler.enable(file=...)` for native-level crashes.
   - A `sys.unraisablehook` for background-thread failures.
 - This converts today's silent crash (the "Download Models" `NameError`)
-  into a logged, user-visible failure — and would have surfaced the root
-  cause immediately.
+  into a logged, user-visible failure that surfaces the root cause
+  immediately.
 
-### S3 — Consolidate duplicated modules (next)
+### S3: Consolidate duplicated modules (next)
 
 - Introduce a small shared package, `airunner_common` (or reuse
   `airunner_services` as the dependency anchor), and move these there:
@@ -214,7 +214,7 @@ console command.
   canonical; convert `src/airunner/daemon_client/` mixins to thin re-exports
   or delete them and import directly from `airunner_services`.
 
-### S4 — Dead-code and legacy-surface pruning (next)
+### S4: Dead-code and legacy-surface pruning (next)
 
 - Run `scripts/gui_dead_code_scanner.py` /
   `scripts/services_dead_code_scanner.py`, review the vulture whitelists,
@@ -225,17 +225,17 @@ console command.
 - Remove the FHE/TenSEAL critical-logging code path or the dependency that
   triggers it.
 
-### S5 — CI and docs alignment (next)
+### S5: CI and docs alignment (next)
 
 - Add a headless GUI smoke job to `eval-tests.yml`
   (`QT_QPA_PLATFORM=offscreen`, instantiate `DownloadModelsDialog` /
-  `MainWindow`, assert no exception) — this would have caught the crash.
+  `MainWindow`, assert no exception) so crashes like this are caught early.
 - Add a clean-venv install test that exercises `scripts/install.sh
   --sidecars skip` + a minimal import check.
 - Finish removing `api/`, `model/`, `single-package` references from
   `README.md` and `docs/architecture/*`.
 
-### S6 — Install friction (backlog)
+### S6: Install friction (backlog)
 
 - Default `scripts/install.sh` to skip the sidecar rebuild when binaries
   are already present and pinned commits match (add a stamp check), making
@@ -251,7 +251,7 @@ console command.
   merging it would be a regression.
 - **Keep sidecars as runtime binaries.** They are model runtimes, not
   application distribution.
-- **Do not rebuild the packages.** Consolidate, prune, and declare — the
+- **Do not rebuild the packages.** Consolidate, prune, and declare; the
   layout is already correct.
 - **Make the GUI fail loudly and locally.** S2 is the single highest-impact
   fix for the user experience observed today.

@@ -21,8 +21,8 @@ custom venv layout.
 
 ## Install Layout
 
-Linux desktop bundles and distributed daemon installs are expected to keep the
-AIRunner install root separate from the writable runtime data root.
+Packaged Linux bundles and distributed daemon installs keep the
+AI Runner install root separate from the writable runtime data root.
 
 - Install root: the installed application directory, for example
    `~/.local/airunner`, `~/.local/airunner/distributed/daemon`, or
@@ -37,12 +37,11 @@ AIRunner install root separate from the writable runtime data root.
 - Runtime cache: `<data>/cache`
 - Models: `<data>/models`
 
-The desktop launchers created by the top-level installer export
-`AIRUNNER_BUNDLE_ROOT`, `AIRUNNER_PYTHON`, and the standardized runtime
-directory variables so the daemon and sidecars can discover the bundle and
-runtime roots predictably after relocation.
+The rendered systemd unit exports `AIRUNNER_BUNDLE_ROOT`, `AIRUNNER_PYTHON`,
+and the standardized runtime directory variables so the daemon and sidecars
+discover the bundle and runtime roots predictably after relocation.
 
-The distributed daemon installer passes the same resolved install root and
+The distributed daemon installer passes the resolved install root and
 Python path through `AIRUNNER_INSTALL_ROOT`, `AIRUNNER_TEMPLATE_ROOT`, and
 `AIRUNNER_PYTHON` before this renderer writes the systemd unit.
 
@@ -53,12 +52,7 @@ background service that starts automatically at system boot.
 
 ### Installation Steps
 
-1. **Render and install the service template:**
-   ```bash
-   sudo bash deployment/systemd/install.sh
-   ```
-
-2. **Optional overrides before rendering:**
+1. **Optional overrides before rendering:**
    - `AIRUNNER_BUNDLE_ROOT=/path/to/bundle`
    - `AIRUNNER_PYTHON=/path/to/python`
    - `AIRUNNER_DATA_DIR=/path/to/runtime-data`
@@ -67,17 +61,16 @@ background service that starts automatically at system boot.
    first executable under `<install>/venv`, `<install>/.venv`, then
    `<install>/bin` (same order `install_distributed.sh` resolves).
 
-3. **Reload systemd to recognize the new service:**
+2. **Render, install, and enable the service:**
    ```bash
-   sudo systemctl daemon-reload
+   sudo bash deployment/systemd/install.sh
    ```
+   The script verifies `airunner-headless` and `airunner_services.daemon`,
+   renders `/etc/systemd/system/airunner-headless.service`, creates the
+   runtime directories for the invoking user (`$SUDO_USER`), runs
+   `systemctl daemon-reload`, and enables the unit at boot.
 
-4. **Enable the service to start at boot:**
-   ```bash
-   sudo systemctl enable airunner-headless
-   ```
-
-5. **Start the service:**
+3. **Start the service:**
    ```bash
    sudo systemctl start airunner-headless
    ```
@@ -132,8 +125,8 @@ sudo systemctl restart airunner-headless
 
 **Permission issues:**
 ```bash
-# Ensure the service user can access the runtime data directory
-sudo chown -R airunner:airunner ~/.local/share/airunner
+# Ensure the service user (the invoking user configured in the unit) can access the runtime data directory
+sudo chown -R "$USER:$USER" ~/.local/share/airunner
 
 # Check if user can write to runtime logs
 ls -la ~/.local/share/airunner/runtime/
@@ -199,11 +192,6 @@ curl -N -X POST http://localhost:8080/llm/generate \
     "stream": true
   }'
 ```
-
-> Retired: the BookSite/RAG integration section was removed. It referenced
-> an external `booksite` Django path with no in-repo counterpart, and the
-> `POST /llm` with `{action: CHAT}` non-streaming shape above did not match
-> the legacy surface (`POST /llm/generate`, NDJSON).
 
 ## Uninstallation
 

@@ -20,7 +20,7 @@ AI Runner is Apache-2.0 licensed software. It is maintained by [Capsize LLC](htt
 | Path or project | Role |
 |---|---|
 | [`services/`](services/README.md) | Daemon, FastAPI routes, runtime orchestration, downloads, and persistence |
-| [`native/`](native/README.md) | Python launcher and runtime layout helpers |
+| [`native/`](native/README.md) | Python launcher, crash handlers, and repository path helpers |
 | [`airunner-common`](https://github.com/Capsize-Games/airunner-common) | Shared contracts and settings required by the service packages |
 | [`airunner-native`](https://github.com/Capsize-Games/airunner-native) | Builds and publishes the llama.cpp and whisper.cpp sidecars |
 
@@ -38,44 +38,20 @@ The package metadata currently declares these service extras:
 
 For the published distribution name, `airunner-services[development]` denotes the development extra. The local editable-install command below uses the checkout path instead.
 
-Some extras still cannot be resolved from the configured public indexes. PyPI
-publication of `airunner-common` and `facehuggershield` remains paused;
-`airunner-common==6.1.8` is available from its reviewed
-[GitHub release](https://github.com/Capsize-Games/airunner-common/releases/tag/v6.1.8),
-and FacehuggerShield is optional through the `legacy-shield` extra and excluded
-from `linux-release`. The evaluation workflow checks out pinned
-`airunner-common` source for compatibility tests. Separately, the TTS extras
-depend on `airunner-tts-vendor`; issue
-[#2413](https://github.com/Capsize-Games/airunner/issues/2413) records unresolved
-PyPI availability. `tts-python`, `headless`, `desktop`, `all`, `all_dev`,
-`all_native`, `all_dev_native`, and `windows` inherit that dependency and are not
-available from the configured public indexes. The validated offline V6 input
-lock for `linux-release` does not establish clean public-index resolution for
-other profiles.
+Package availability and release-profile boundaries:
 
-The Linux `linux-release` aggregate excludes `airunner-tts-vendor`; OpenVoice
-and Melo support are deferred from that release profile. Its V6 hash lock is
-generated and validated for 244 reviewed inputs; see the
-[V6 input validation record](release-planning/services/input-reviews/linux-release-v6-input-validation.md).
-This offline input validation is separate from clean public-index resolution for
-paused distributions, and from final frozen-artifact and model acceptance.
+- `airunner-common~=6.1.8` is published on PyPI, so the base and development installs resolve it directly from PyPI with no token or wheel workaround (the former GitHub-release wheel path is retired).
+- `facehuggershield==1.0.0` is optional via the `legacy-shield` extra and excluded from `linux-release`.
+- OpenVoice and Melo support (`airunner-tts-vendor`) are deferred from `linux-release`. The `linux-release` aggregate selects `tts-python-core` instead, while legacy extras (`tts-python`, `headless`, `desktop`, `all`, `all_dev`, `all_native`, `all_dev_native`, and `windows`) still reference `airunner-tts-vendor` and are not Linux release roots.
+- ML extras pin CUDA 12.9 PyTorch wheels from `https://download.pytorch.org/whl/cu129` (configured in `services/pyproject.toml`) and `llama-cpp-python==0.3.21+capsize.3` in `services/setup.py` (a staged CUDA wheel; PyPI carries `0.3.21`, which `services/pyproject.toml` uses as a `uv` override).
+- The `linux-release` V6 hash lock covers 244 reviewed inputs; see the [V6 input validation record](release-planning/services/input-reviews/linux-release-v6-input-validation.md). Offline input validation is separate from frozen-artifact and model acceptance.
 
-When the required dependencies are available from an approved package source, an isolated contributor environment can be created with `uv`:
+Create an isolated contributor environment with `uv`:
 
 ```bash
 uv venv --python 3.13 .venv
-uv pip install --python .venv/bin/python \
-  "https://github.com/Capsize-Games/airunner-common/releases/download/v6.1.8/airunner_common-6.1.8-py3-none-any.whl" \
-  -e "./services[development]" -e ./native
+uv pip install --python .venv/bin/python -e "./services[development]" -e ./native
 ```
-
-PyPI publication of `airunner-common` remains paused (see above), so the
-editable install cannot resolve `airunner-common~=6.1.8` from the public PyPI
-index alone. Install `airunner-common==6.1.8` from its reviewed GitHub release
-wheel URL above or pass `-c package/constraints-linux-core.txt` when resolving
-core dependencies.
-
-The editable install above is not a workaround for the dependency availability issues above. Check the package source and resolver result before using the environment.
 
 ## Docker Compose
 
@@ -94,19 +70,19 @@ docker compose -f docker-compose.release.yml run --rm --service-ports airunner
 
 The development build stages hash-pinned runtime, builder, and pip bootstrap wheels outside the checkout. The Dockerfile uses the reviewed pip wheel to bootstrap the system Python because these inputs do not include a reviewed `uv` executable; dependency installation then uses the staged hash locks without an index. Set `GH_TOKEN` in the environment with read access to this repository's Actions artifacts before staging; the command does not print or persist the token. The staging command copies only the reviewed release source files and notices into the prepared context. Compose fails with a message pointing here when `AIRUNNER_DOCKER_REVIEWED_INPUTS` is unset.
 
-Both compose files bind host port `127.0.0.1:8080` and mount the local AI Runner data and Hugging Face cache directories. `--service-ports` publishes the configured port for `docker compose run`. The release compose file references `ghcr.io/capsize-games/airunner/airunner:linux-headless`; registry availability and runtime behavior have not been verified in this documentation update.
+Both compose files bind host port `127.0.0.1:8080` and mount the local AI Runner data and Hugging Face cache directories. `--service-ports` publishes the configured port for `docker compose run`. The release compose file runs the `ghcr.io/capsize-games/airunner/airunner:linux-headless` image without source bind mounts.
 
 The headless CLI defaults to loopback. Binding it to a non-loopback address requires `AIRUNNER_API_KEY`; the `--insecure-no-auth` option bypasses that check and should not be used for a network-facing service. The health endpoint is `/health`.
 
 ## Development checks
 
-After resolving the required package dependencies, run focused service tests from the repository root:
+Run focused service tests from the repository root:
 
 ```bash
 .venv/bin/python -m pytest services/tests/test_service_bootstrap.py -q
 ```
 
-Runtime smoke and functional checks may require sidecars, model files, or GPU capacity. A test that skips or lacks those resources does not establish runtime support. See [CONTRIBUTING.md](CONTRIBUTING.md) for contributor setup and review guidance.
+Runtime smoke and functional checks require sidecars, model files, or GPU capacity and skip when those resources are absent. See [CONTRIBUTING.md](CONTRIBUTING.md) for contributor setup and review guidance.
 
 ## Project information
 

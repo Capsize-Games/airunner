@@ -8,31 +8,18 @@ Importable Python code is under `services/src/airunner_services/`. The main cons
 
 `services/setup.py` declares the `core`, `llm-native`, `stt-native`, `art-python`, `tts-python`, `tts-python-core`, `headless`, `desktop`, `linux-release`, and `development` extras, among others. `desktop` is a legacy package-extra name for a broader service profile; it does not include the retired Qt interface.
 
-The base package requires `airunner-common~=6.1.8`. Its reviewed wheel is published in the [common v6.1.8 GitHub release](https://github.com/Capsize-Games/airunner-common/releases/tag/v6.1.8); PyPI publication remains paused. FacehuggerShield is optional through the `legacy-shield` extra.
+The base package requires `airunner-common~=6.1.8`, which resolves from PyPI. FacehuggerShield is optional through the `legacy-shield` extra.
 
-The legacy `tts-python` extra requires `airunner-tts-vendor`; the `headless`,
-`desktop`, `all`, `all_dev`, `all_native`, `all_dev_native`, and `windows`
-aggregates inherit it. [Issue #2413](https://github.com/Capsize-Games/airunner/issues/2413)
-records unresolved PyPI availability, so these vendor-bearing profiles are not
-available from the configured public indexes. The current `linux-release`
-profile selects `tts-python-core`, which omits OpenVoice/Melo and the legacy
-pyttsx3 local-playback dependency. The headless eSpeak HTTP path uses the
-bounded eSpeak NG CLI renderer described below. Legacy `llm` and `tts-python`
-extras retain their playback dependency; they are not the Linux release profile.
-The V6 Linux release lock covers 244 reviewed inputs and passed offline
-installation, metadata, and notice checks; see the
-[V6 input validation record](../release-planning/services/input-reviews/linux-release-v6-input-validation.md).
-Source PostgreSQL acceptance has passed, but frozen PostgreSQL, final artifact,
-and model acceptance remain unfinished.
+The `linux-release` profile selects `tts-python-core`, which omits OpenVoice/Melo (`airunner-tts-vendor`) and the legacy `pyttsx3` local-playback dependency. OpenVoice and Melo remain deferred from `linux-release`; the headless eSpeak HTTP path uses the bounded eSpeak NG CLI renderer described below. Legacy extras (`tts-python`, `headless`, `desktop`, `all`, `all_dev`, `all_native`, `all_dev_native`, and `windows`) still reference `airunner-tts-vendor` and are not Linux release roots.
 
-For a local development environment, first confirm that the required dependencies are available from an approved source. Then create an isolated environment with `uv` and install the service package and development tools:
+ML extras pin CUDA 12.9 PyTorch wheels from `https://download.pytorch.org/whl/cu129` (configured in `services/pyproject.toml`) and `llama-cpp-python==0.3.21+capsize.3` in `services/setup.py` (a staged CUDA build; `services/pyproject.toml` overrides it to `0.3.21` for `uv lock`). The V6 Linux release lock covers 244 reviewed inputs and passed offline installation, metadata, and notice checks; see the [V6 input validation record](../release-planning/services/input-reviews/linux-release-v6-input-validation.md). Source PostgreSQL acceptance has passed, while frozen PostgreSQL, final artifact, and model acceptance remain in progress.
+
+For a local development environment, create an isolated environment with `uv` and install the service package and development tools:
 
 ```bash
 uv venv --python 3.13.5 .venv
 uv pip install --python .venv/bin/python -e "./services[development]"
 ```
-
-This command uses the current package metadata; it cannot supply dependencies that are unavailable from the configured indexes.
 
 ## Run the service
 
@@ -42,14 +29,18 @@ The `airunner-headless` console command supervises a daemon and exposes its HTTP
 
 Application content moderation is disabled by default. Set `AIRUNNER_CONTENT_POLICY_MODE=enforce` before starting the service to enable the existing text and image policy integration. The accepted values are exactly `disabled` and `enforce`; if the variable is set to any other value, service startup rejects the configuration. With enforcement enabled, unavailable policy data or image evaluators continue to fail closed. Set `AIRUNNER_CONTENT_SAFETY_ENFORCE_SIGNED=1` when the deployment requires a signed bundled policy corpus and trust store; packaged execution alone does not require them. This signing setting accepts `1`, `true`, `yes`, or `on` as true and `0`, `false`, `no`, or `off` as false, ignoring case and surrounding whitespace; other values are rejected.
 
-For a container-based checkout, use the development compose file. It builds from the repository and mounts the local service and native source. For the published-image configuration, use the release compose file, which has no source bind mounts:
+For a container-based checkout, stage reviewed inputs first and use the development compose file (it builds from the repository and mounts the local `services/` and `native/` source read-only). For the published-image configuration without source bind mounts, use the release compose file:
 
 ```bash
-docker compose -f docker-compose.dev.yml run --rm --service-ports airunner
+inputs="$(mktemp -d /tmp/airunner-docker-inputs.XXXXXX)"
+python scripts/stage_docker_release_inputs.py --output-dir "$inputs"
+AIRUNNER_DOCKER_REVIEWED_INPUTS="$inputs" \
+  docker compose -f docker-compose.dev.yml run --rm --service-ports airunner
+
 docker compose -f docker-compose.release.yml run --rm --service-ports airunner
 ```
 
-Both definitions bind port `127.0.0.1:8080` and mount the configured data and Hugging Face cache directories. The release compose file references `ghcr.io/capsize-games/airunner/airunner:linux-headless`; image publication and startup are not verified here. The repository's dependency publication gaps may also affect builds that request the `tts-python` extra.
+Both definitions bind port `127.0.0.1:8080` and mount the configured data and Hugging Face cache directories. The release compose file runs `ghcr.io/capsize-games/airunner/airunner:linux-headless`. See the [repository README](../README.md#docker-compose) for `GH_TOKEN` staging requirements.
 
 ## Native LLM backend selection
 

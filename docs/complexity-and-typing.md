@@ -9,15 +9,14 @@ non-gating role is explicit.
 The mypy configuration lives in the project [`[tool.mypy]`](../pyproject.toml)
 section (`python_version = "3.13"`, `ignore_missing_imports`,
 `follow_imports = "skip"`, `check_untyped_defs`, `no_implicit_optional`, and
-per-module `ignore_errors` overrides for `airunner.feather_rc` and
-`airunner_services.vendor.*`). That section is the single source of truth for
-mypy flags.
+a per-module `ignore_errors` override for `airunner.feather_rc`). That section
+is the single source of truth for mypy flags.
 
-Two equivalent entry points both resolve that configuration:
+Two equivalent invocations both resolve that configuration from the repo root:
 
 ```bash
-# Shortcut entry point (installed as `airunner-mypy`):
-airunner-mypy <file>
+# Shortcut script:
+python scripts/mypy_shortcut.py <file>
 
 # Bare mypy, from the repo root:
 mypy <path>
@@ -33,19 +32,16 @@ do not block merges on it.
 
 ## Complexity reports: advisory artifacts
 
-Both complexity report scripts are **advisory**: they surface hotspots for
-human review and are not a CI gate. The `Thresholds` dataclass values and the
+The complexity report script is **advisory**: it surfaces hotspots for
+human review and is not a CI gate. The `Thresholds` dataclass values and the
 `--max-*` / `--min-mi` flags are guidance, not enforcement.
 
+Install `radon` (and optionally `xenon`) in the active environment, then run
+the report from the repo root:
+
 ```bash
-# Services tree (the GUI report was deleted with the desktop client):
+uv pip install radon xenon
 python scripts/services_complexity_report.py
-```
-
-or, after installing the `[analysis]` extra (`pip install -e ".[analysis]"`):
-
-```bash
-airunner-services-complexity-report
 ```
 
 Outputs are written under `build/services_complexity/` (gitignored).

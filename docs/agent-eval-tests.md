@@ -1,13 +1,15 @@
 # Agent Eval Tests
 
-> Relocated: `services/tests/eval/` was removed in-tree (2026-09-17) and
-> extracted to the external `airunner-eval` repo (`scripts/README.md`
-> `--eval` already points there). This note is retained for history; run
-> evals from that repo, not from `services/tests/eval/`.
+The daemon-backed LLM agent evaluation suites were moved out of this
+repository on 2026-09-17 into the separate
+[Capsize-Games/airunner-eval](https://github.com/Capsize-Games/airunner-eval)
+repository (`python scripts/run_tests.py --eval` points there). This document
+describes the evaluation design, coverage matrix, and model notes; run the
+pytest commands below from an `airunner-eval` checkout rather than this
+repository.
 
-The suites under `services/tests/eval/` are service-owned, daemon-backed
-functional evals for the LLM agent path. They do not launch the GUI.
-Each case starts a temporary `airunner_services.daemon`, sends one
+Each evaluation case starts a temporary `airunner_services.daemon` (using the
+in-tree harness in `services/tests/llm_functional_support.py`), sends one
 request to `/llm/generate`, and asserts a stable workflow signal.
 
 ```mermaid
@@ -20,71 +22,59 @@ flowchart LR
     D --> G[LLM as judge scores]
 ```
 
-## Running The Suite
+## Running the Suite (in `airunner-eval`)
 
 Prerequisites:
 
-- Activate the project virtual environment.
-- Ensure the target model artifacts already exist locally.
-- Expect clean skips when a required model artifact is missing.
+- Activate a Python virtual environment with `airunner-services` and the
+  `airunner-eval` dependencies installed.
+- Ensure the target local model artifacts already exist on disk.
+- Cases skip cleanly when a required model artifact is missing.
 
-Recommended commands:
+Run the suites from the `airunner-eval` repository checkout (adjust the suite
+path to match that repository's layout):
 
 ```bash
-# Run the full agent-eval directory.
+# Run the full eval suite.
 AIRUNNER_TEST_NO_GUI_LAUNCH=1 \
-./venv/bin/python -m pytest services/tests/eval --tb=short -ra
+.venv/bin/python -m pytest -m eval --tb=short -ra
 
-# Run only eval-marked cases from the agent-eval directory.
+# Run a single eval file (for example tool execution or tool selection).
 AIRUNNER_TEST_NO_GUI_LAUNCH=1 \
-./venv/bin/python -m pytest services/tests/eval -m eval --tb=short -ra
+.venv/bin/python -m pytest test_agent_tool_eval.py --tb=short -ra
 
-# Run one suite.
 AIRUNNER_TEST_NO_GUI_LAUNCH=1 \
-./venv/bin/python -m pytest services/tests/eval/test_agent_tool_eval.py \
-  --tb=short -ra
+.venv/bin/python -m pytest test_agent_tool_selection_eval.py --tb=short -ra
 
-# Run non-forced tool-selection coverage.
+# Run attached-document retrieval slices.
 AIRUNNER_TEST_NO_GUI_LAUNCH=1 \
-./venv/bin/python -m pytest \
-  services/tests/eval/test_agent_tool_selection_eval.py \
-  --tb=short -ra
+.venv/bin/python -m pytest test_agent_document_eval.py --tb=short -ra
 
-# Run the full attached-document eval suite.
 AIRUNNER_TEST_NO_GUI_LAUNCH=1 \
-./venv/bin/python -m pytest services/tests/eval/test_agent_document_eval.py \
-  --tb=short -ra
-
-# Run the legacy markdown document-retrieval slice.
-AIRUNNER_TEST_NO_GUI_LAUNCH=1 \
-./venv/bin/python -m pytest services/tests/eval/test_agent_document_eval.py \
+.venv/bin/python -m pytest test_agent_document_eval.py \
   -k 'codename or numeric' --tb=short -ra
 
-# Run the tri-format Time Machine document-retrieval slice.
 AIRUNNER_TEST_NO_GUI_LAUNCH=1 \
-./venv/bin/python -m pytest services/tests/eval/test_agent_document_eval.py \
+.venv/bin/python -m pytest test_agent_document_eval.py \
   -k time_machine_results --tb=short -ra
 
-# Run only GPT-OSS-tagged cases across the eval directory.
+# Filter to GPT-OSS cases.
 AIRUNNER_TEST_NO_GUI_LAUNCH=1 \
-./venv/bin/python -m pytest services/tests/eval \
-  -k gpt-oss-20b --tb=short -ra
+.venv/bin/python -m pytest -k gpt-oss-20b --tb=short -ra
 
 # Run judged response evals with Groq as the external judge.
-# NOTE: GROQ_API_KEY must be exported for Python/pytest to see it.
-source ~/.bashrc
-export GROQ_API_KEY="$GROQ_API_KEY"
+# GROQ_API_KEY must be exported in the environment.
+export GROQ_API_KEY="<your-groq-api-key>"
 AIRUNNER_TEST_JUDGE_SERVICE=groq \
 AIRUNNER_TEST_JUDGE_MODEL=llama-3.3-70b-versatile \
 AIRUNNER_TEST_NO_GUI_LAUNCH=1 \
-./venv/bin/python -m pytest \
-  services/tests/eval/test_agent_response_eval.py \
+.venv/bin/python -m pytest test_agent_response_eval.py \
   -k 'plain-chat' --tb=short -ra
 ```
 
 ## Coverage Matrix
 
-| Suite | Current model coverage | What it proves |
+| Suite | Model coverage | What it proves |
 | --- | --- | --- |
 | `test_agent_flow_eval.py` | `qwen3.5-9b`, `gpt-oss-20b` | Baseline chat path plus one forced argument-bearing tool path |
 | `test_agent_mood_eval.py` | `qwen3.5-9b`, `gpt-oss-20b` | Mood updates from a persisted follow-up turn |
@@ -93,19 +83,18 @@ AIRUNNER_TEST_NO_GUI_LAUNCH=1 \
 | `test_agent_tool_selection_eval.py` | `qwen3.5-9b`, `gpt-oss-20b` | Non-forced routing quality for datetime, math, and search category selection |
 | `test_agent_document_eval.py` | `qwen3.5-9b`, `gpt-oss-20b` | Attached-document loading plus `rag_search` retrieval routed back into the workflow for the legacy markdown fixture and the vendored Time Machine EPUB/MOBI/PDF matrix |
 
-Current parity note: the five service-owned eval files now cover both
-`qwen3.5-9b` and `gpt-oss-20b`. The response-heavy GPT-OSS slices are
-still materially slower than the deterministic tool slices, but the
-coverage surface is now aligned.
+All six eval files cover both `qwen3.5-9b` and `gpt-oss-20b`. The
+response-heavy GPT-OSS slices are materially slower than the deterministic tool
+slices.
 
-## What The Tests Do
+## What the Tests Do
 
 Shared harness files:
 
-- `services/tests/llm_functional_support.py` starts a real headless daemon on
-  an ephemeral port, waits for `/health`, and tears it down after the
-  case finishes.
-- `services/tests/eval/agent_eval_support.py` builds stable request payloads,
+- `services/tests/llm_functional_support.py` (in this repo) starts a real
+  headless daemon on an ephemeral port, waits for `/health`, and tears it down
+  after the case finishes.
+- `agent_eval_support.py` (in `airunner-eval`) builds stable request payloads,
   posts them to `/llm/generate`, strips hidden thinking from the visible
   reply, and provides helper assertions.
 
@@ -152,10 +141,9 @@ turn. Selection assertions therefore rely on observed tool calls in the
 payload and daemon log, with message-text fallback parsing for model
 formats that emit pseudo-calls.
 
-Groq judged eval note: in this shell setup, `GROQ_API_KEY` can exist as
-a non-exported shell variable after `.bashrc` sourcing. Always export it
-before running Python/pytest or the judge provider will fail to resolve
-the key.
+Groq judged eval note: ensure `GROQ_API_KEY` is exported in the process
+environment (not just a non-exported shell variable) before invoking pytest,
+or the judge provider will fail to resolve the key.
 
 ## Strict Tool Inventory Matrix
 
@@ -252,24 +240,24 @@ instead of exact post-tool wording.
 
 ## GPT-OSS Notes
 
-Observed constraints from the current GPT-OSS eval bring-up:
+Observed constraints from GPT-OSS eval bring-up:
 
 - `gpt-oss-20b` runs these evals with `AIRUNNER_GGUF_N_CTX=4096` and
   `AIRUNNER_GGUF_N_GPU_LAYERS=0` in the shared harness.
 - `test_agent_document_eval.py` also hides CUDA for GPT-OSS document
   runs with `CUDA_VISIBLE_DEVICES=''`; leaving CUDA visible can fail
-  GGUF `llama_context` creation on this machine before the forced
+  GGUF `llama_context` creation on constrained GPUs before the forced
   `rag_search` workflow initializes.
 - Forced GPT-OSS tool cases use the raw Harmony prompting path with a
-  prefilled tool envelope. The current service parser now handles both a
-  single bare JSON argument object and duplicated adjacent JSON objects,
-  which showed up on `clear_chat_history` during parity bring-up.
-- Deterministic tool, mood, response, and attached-document slices now
-  pass through the same daemon-backed files as Qwen.
+  prefilled tool envelope. The service parser handles both a single bare
+  JSON argument object and duplicated adjacent JSON objects, which showed
+  up on `clear_chat_history` during parity bring-up.
+- Deterministic tool, mood, response, and attached-document slices run
+  through the same daemon-backed files as Qwen.
 
 ## Qwen Notes
 
-Observed constraints from the current Qwen eval bring-up:
+Observed constraints from Qwen eval bring-up:
 
 - `qwen3.5-9b` runs these evals with `AIRUNNER_GGUF_N_CTX=4096` and
   `AIRUNNER_GGUF_N_GPU_LAYERS=10` in the shared harness.
@@ -278,24 +266,24 @@ Observed constraints from the current Qwen eval bring-up:
   `AIRUNNER_GGUF_N_GPU_LAYERS=0` and
   `AIRUNNER_LOCAL_FALLBACK_TIMEOUT_SECONDS=900` because the document/RAG
   slice can otherwise fail GGUF `llama_context` creation or time out
-  before the bounded post-tool answer completes on this machine.
+  before the bounded post-tool answer completes.
 - Exact stylistic assertions are brittle. Qwen can split visible words
   such as `Cheerful`, so punctuation or judged-quality checks are more
   stable than style-word matching.
 - Forced tool cases are most reliable on deterministic tool surfaces.
 - Attached-document retrieval through `rag_search` is stable, but the
-  visible post-tool final answer is still less deterministic than the
+  visible post-tool final answer is less deterministic than the
   retrieved tool result. The document evals therefore assert on the
   service-owned retrieval signal in the daemon log rather than exact
   final wording.
 - The document eval request budget is kept short (`max_new_tokens=64`)
   so Qwen has enough room to emit the forced `rag_search` call while the
   follow-up answer turn stays bounded.
-- After a forced document retrieval succeeds, services now unbind tools
+- After a forced document retrieval succeeds, services unbind tools
   for the follow-up answer turn so Qwen answers from the retrieved tool
   result instead of recursively re-invoking `rag_search`.
 
-Recent local timings from validated slices:
+Sample local timings from validated slices:
 
 | Slice | Result |
 | --- | --- |
@@ -308,5 +296,5 @@ Recent local timings from validated slices:
 | `test_agent_flow_eval.py -k forced_math_tool_flow (Qwen-only)` | `1 passed in 52.25s` |
 | `test_agent_response_eval.py -k personality-prompt (Qwen-only)` | `1 passed, 1 deselected in 177.16s` |
 
-Treat those numbers as current local observations, not as a fixed
+Treat those timings as hardware-dependent reference observations, not a fixed
 benchmark contract.
