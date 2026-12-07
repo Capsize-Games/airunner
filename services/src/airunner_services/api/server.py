@@ -269,6 +269,41 @@ async def lifespan(app: FastAPI):
     )
 
 
+_DEFAULT_CORS_ORIGINS: Tuple[str, ...] = (
+    "http://localhost",
+    "http://localhost:*",
+    "http://127.0.0.1",
+    "http://127.0.0.1:*",
+    "https://uwuchat.com",
+    "https://www.uwuchat.com",
+)
+_LOOPBACK_ORIGIN_REGEX = r"^http://(localhost|127\.0\.0\.1)(:\d+)?$"
+
+
+def _resolve_allowed_origins(
+    allowed_origins: Optional[list],
+) -> list[str]:
+    """Merge default/explicit CORS origins with ``AIRUNNER_CORS_ORIGINS``."""
+    base = (
+        list(_DEFAULT_CORS_ORIGINS)
+        if allowed_origins is None
+        else list(allowed_origins)
+    )
+    extra = (os.environ.get("AIRUNNER_CORS_ORIGINS") or "").strip()
+    if extra:
+        for item in extra.split(","):
+            origin = item.strip().rstrip("/")
+            if origin and origin not in base:
+                base.append(origin)
+    if "*" in base:
+        raise ValueError(
+            "Refusing wildcard CORS origin with credentials enabled: "
+            "a '*' origin together with allow_credentials=True would "
+            "expose authenticated responses to any site."
+        )
+    return base
+
+
 def _configure_cors(
     app: FastAPI,
     allowed_origins: Optional[list],
@@ -280,21 +315,7 @@ def _configure_cors(
     allowed_tenants: set[str],
 ) -> list:
     """Configure CORS and stash the shared auth/tenant snapshot on state."""
-
-    if allowed_origins is None:
-        allowed_origins = [
-            "http://localhost",
-            "http://localhost:*",
-            "http://127.0.0.1",
-            "http://127.0.0.1:*",
-        ]
-
-    if "*" in allowed_origins:
-        raise ValueError(
-            "Refusing wildcard CORS origin with credentials enabled: "
-            "a '*' origin together with allow_credentials=True would "
-            "expose authenticated responses to any site."
-        )
+    resolved_origins = _resolve_allowed_origins(allowed_origins)
 
     # Stashed on app.state so the LLM WebSocket route (a separate ASGI
     # scope that FastAPI/Starlette HTTP middleware never runs for) can
@@ -302,22 +323,30 @@ def _configure_cors(
     app.state.api_key = api_key
     app.state.require_api_key = require_api_key
     app.state.insecure_no_auth = insecure_no_auth
-    app.state.allowed_origins = allowed_origins
+    app.state.allowed_origins = resolved_origins
     # Snapshot of the tenant allowlist shared with the WebSocket tenant
     # scoping in ws_auth, so HTTP and sockets cannot drift apart when
     # the environment changes after startup.
     app.state.allowed_tenants = allowed_tenants
 
     if enable_cors:
+        has_loopback_wild = any(
+            o in ("http://localhost:*", "http://127.0.0.1:*")
+            for o in resolved_origins
+        )
         app.add_middleware(
             CORSMiddleware,
-            allow_origins=allowed_origins,
+            allow_origins=resolved_origins,
+            allow_origin_regex=(
+                _LOOPBACK_ORIGIN_REGEX if has_loopback_wild else None
+            ),
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
+            allow_private_network=True,
         )
-        logger.info(f"CORS enabled with origins: {allowed_origins}")
-    return allowed_origins
+        logger.info(f"CORS enabled with origins: {resolved_origins}")
+    return resolved_origins
 
 
 def _register_routers(app: FastAPI) -> None:

@@ -107,17 +107,33 @@ def openai_models() -> dict[str, Any]:
 def _extract_prompt_and_system(
     messages: list[dict[str, Any]],
 ) -> tuple[str, str]:
-    """Return the last user prompt and latest system prompt."""
-    system_prompt = ""
-    last_user_content = ""
+    """Return the prompt transcript and latest system prompt.
+
+    Single-turn requests pass the user text verbatim; multi-turn histories
+    render prior user/assistant exchanges so stateless OpenAI clients keep
+    conversation context.
+    """
+    system_parts: list[str] = []
+    turns: list[tuple[str, str]] = []
     for message in messages:
-        role = message.get("role", "user")
-        content = message.get("content", "")
+        role = str(message.get("role", "user")).strip().lower()
+        content = str(message.get("content") or "").strip()
         if role == "system":
-            system_prompt = content
-        if role == "user":
-            last_user_content = content
-    return last_user_content, system_prompt
+            if content:
+                system_parts.append(content)
+            continue
+        if content:
+            turns.append((role, content))
+    system_prompt = "\n\n".join(system_parts)
+    if not turns:
+        return "", system_prompt
+    if len(turns) == 1 and turns[0][0] == "user":
+        return turns[0][1], system_prompt
+    lines = [
+        f"{'Assistant' if role == 'assistant' else 'User'}: {text}"
+        for role, text in turns
+    ]
+    return "\n\n".join(lines), system_prompt
 
 
 def _tool_description_lines(tool: dict[str, Any]) -> list[str]:
