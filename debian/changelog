@@ -1,13 +1,18 @@
-airunner (6.1.23-1) unstable; urgency=medium
+airunner (6.1.24-1) unstable; urgency=medium
 
-  * Add decoupled PyPI Trusted Publishing workflow and pin
-    pypa/gh-action-pypi-publish v1.14.3 for OIDC token exchange.
   * Allow uwuchat.com and airunner.art CORS/PNA origins, forward
     DaemonConfig.server.allowed_origins, preserve multi-turn OpenAI chat
     history, and accept optional mask_b64 inpainting inputs on local art
     generation.
 
- -- Capsize LLC <contact@capsizegames.com>  Tue, 08 Dec 2026 08:53:00 -0700
+ -- Capsize LLC <contact@capsizegames.com>  Tue, 08 Dec 2026 08:54:00 -0700
+
+airunner (6.1.23-1) unstable; urgency=medium
+
+  * Add decoupled PyPI Trusted Publishing workflow and pin
+    pypa/gh-action-pypi-publish v1.14.3 for OIDC token exchange.
+
+ -- Capsize LLC <contact@capsizegames.com>  Sun, 06 Dec 2026 16:51:00 -0700
 
 airunner (6.1.22-1) unstable; urgency=medium
 
