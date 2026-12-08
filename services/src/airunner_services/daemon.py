@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 from airunner_common.startup_env import (
     configure_early_torch_allocator_environment,
@@ -523,15 +523,33 @@ class AIRunnerDaemon:
         except Exception as e:
             logger.error(f"Failed to write heartbeat: {e}")
 
+    @staticmethod
+    def _resolve_server_allowed_origins(
+        server_config: dict,
+    ) -> Optional[list[str]]:
+        """Return configured CORS origins, or None to keep engine defaults."""
+        raw = server_config.get("allowed_origins")
+        if not raw:
+            return None
+        if isinstance(raw, str):
+            items = [item.strip() for item in raw.split(",") if item.strip()]
+            return items or None
+        items = [str(item).strip() for item in raw if str(item).strip()]
+        return items or None
+
     def _start_api_server(self):
         """Start FastAPI server."""
         server_config = self.config.config.get("server", {})
         host = server_config.get("host", "127.0.0.1")
         port = server_config.get("port", 8188)
+        allowed_origins = self._resolve_server_allowed_origins(server_config)
 
         try:
             self.api_server = APIServer(
-                host=host, port=port, app_instance=self.app
+                host=host,
+                port=port,
+                app_instance=self.app,
+                allowed_origins=allowed_origins,
             )
 
             self.server_thread = threading.Thread(

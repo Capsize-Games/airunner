@@ -47,6 +47,8 @@ def build_request_metadata(request: GenerationRequest) -> dict:
         metadata["strength"] = float(request.strength)
     if request.image_b64:
         metadata["image_b64"] = request.image_b64
+    if request.mask_b64:
+        metadata["mask_b64"] = request.mask_b64
     if request.skip_auto_export:
         metadata["skip_auto_export"] = True
     return metadata

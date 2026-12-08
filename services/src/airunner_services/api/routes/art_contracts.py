@@ -6,7 +6,13 @@ import os
 from typing import Any, List, Literal, Optional
 
 from PIL import Image
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from airunner_services.art.config.image_generator_capabilities import (
     ImageGeneratorCapabilities,
@@ -44,7 +50,30 @@ def _max_image_bytes() -> int:
     )
 
 
-def decode_input_image(value: str) -> Image.Image:
+def _validate_b64_image_field(
+    value: Optional[str],
+    field_name: str,
+) -> Optional[str]:
+    """Validate base64 encoding and decoded byte bound for an image field."""
+    if not value:
+        return value
+    try:
+        decoded_size = len(base64.b64decode(value, validate=True))
+    except Exception as exc:
+        raise ValueError(f"{field_name} is not valid base64") from exc
+    max_bytes = _max_image_bytes()
+    if decoded_size > max_bytes:
+        raise ValueError(
+            f"Decoded {field_name} ({decoded_size} bytes) exceeds the "
+            f"maximum allowed size ({max_bytes} bytes)"
+        )
+    return value
+
+
+def decode_input_image(
+    value: str,
+    field_name: str = "image_b64",
+) -> Image.Image:
     """Return one decoded input image, kept strictly in memory.
 
     The payload must be valid base64 within the decoded size bound and
@@ -59,11 +88,11 @@ def decode_input_image(value: str) -> Image.Image:
     try:
         raw = base64.b64decode(value, validate=True)
     except Exception as exc:
-        raise ValueError("image_b64 is not valid base64") from exc
+        raise ValueError(f"{field_name} is not valid base64") from exc
     max_bytes = _max_image_bytes()
     if len(raw) > max_bytes:
         raise ValueError(
-            f"Decoded input image ({len(raw)} bytes) exceeds the "
+            f"Decoded {field_name} ({len(raw)} bytes) exceeds the "
             f"maximum allowed size ({max_bytes} bytes)"
         )
     try:
@@ -71,7 +100,7 @@ def decode_input_image(value: str) -> Image.Image:
         image.load()
     except Exception as exc:
         raise ValueError(
-            "image_b64 does not decode to a supported image"
+            f"{field_name} does not decode to a supported image"
         ) from exc
     return image
 
@@ -126,6 +155,7 @@ class GenerationRequest(BaseModel):
         default=None, ge=0.0, le=1.0, allow_inf_nan=False
     )
     image_b64: Optional[str] = None
+    mask_b64: Optional[str] = None
     skip_auto_export: bool = False
 
     @model_validator(mode="before")
@@ -139,10 +169,14 @@ class GenerationRequest(BaseModel):
                 data["model"] = checkpoint
         return data
 
-    @field_validator("image_b64")
+    @field_validator("image_b64", "mask_b64")
     @classmethod
-    def _validate_image_b64_size(cls, value: Optional[str]) -> Optional[str]:
-        """Reject an input image whose decoded size exceeds the bound.
+    def _validate_image_b64_size(
+        cls,
+        value: Optional[str],
+        info: ValidationInfo,
+    ) -> Optional[str]:
+        """Reject an input image or mask whose decoded size exceeds the bound.
 
         Checked against the decoded byte size (not the base64 string
         length) so the actual payload the runtime would receive is what
@@ -150,19 +184,9 @@ class GenerationRequest(BaseModel):
         whether the payload decodes to a real image is checked at the
         route's input-image screen via :func:`decode_input_image`.
         """
-        if not value:
-            return value
-        try:
-            decoded_size = len(base64.b64decode(value, validate=True))
-        except Exception as exc:
-            raise ValueError("image_b64 is not valid base64") from exc
-        max_bytes = _max_image_bytes()
-        if decoded_size > max_bytes:
-            raise ValueError(
-                f"Decoded input image ({decoded_size} bytes) exceeds the "
-                f"maximum allowed size ({max_bytes} bytes)"
-            )
-        return value
+        return _validate_b64_image_field(
+            value, info.field_name or "image_b64"
+        )
 
     @model_validator(mode="after")
     def _validate_pixel_count(self) -> "GenerationRequest":
