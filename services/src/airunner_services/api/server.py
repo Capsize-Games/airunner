@@ -276,6 +276,8 @@ _DEFAULT_CORS_ORIGINS: Tuple[str, ...] = (
     "http://127.0.0.1:*",
     "https://uwuchat.com",
     "https://www.uwuchat.com",
+    "https://airunner.art",
+    "https://www.airunner.art",
 )
 _LOOPBACK_ORIGIN_REGEX = r"^http://(localhost|127\.0\.0\.1)(:\d+)?$"
 
