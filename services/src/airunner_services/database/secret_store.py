@@ -148,7 +148,9 @@ def clear_secret(column_key: str, db_value: str) -> str:
             _keyring.delete_password(_KEYRING_SERVICE, key_name)
         except Exception as exc:
             # Nothing stored under this key; nothing to clear.
-            logger.debug("Keyring delete for %s skipped: %s", key_name, exc)
+            logger.debug(
+                "Keyring delete for %s skipped (%s)", key_name, type(exc).__name__
+            )
     return db_value
 
 
