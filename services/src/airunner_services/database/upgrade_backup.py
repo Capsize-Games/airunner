@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 from dataclasses import asdict, dataclass
@@ -22,6 +23,8 @@ from pathlib import Path
 from alembic.runtime.migration import MigrationContext
 from sqlalchemy.engine import url as sa_url
 from airunner_services.database.db.engine import create_metadata_engine
+
+logger = logging.getLogger(__name__)
 
 
 class UpgradeBackupError(RuntimeError):
@@ -131,8 +134,8 @@ def _snapshot_record(db_url: str, dest: Path) -> BackupRecord:
     _snapshot_sqlite(_sqlite_path(db_url), dest)
     try:
         os.chmod(dest, 0o600)
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.warning("Could not chmod backup snapshot %s: %s", dest, exc)
     return BackupRecord(
         str(dest),
         _sha256_of(dest),
@@ -149,8 +152,8 @@ def _prepare_backup_dir(backup_dir: str | Path, stem: str) -> Path:
     target_dir.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(target_dir, 0o700)
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.warning("Could not chmod backup dir %s: %s", target_dir, exc)
     return target_dir / f"{stem}-{_utc_stamp()}.db"
 
 
