@@ -1,11 +1,14 @@
 # Versioning and compatibility policy
 
-> Historical snapshot (written 2026-09-17): the "Current state" section
-> below describes the pre-split tree (root `setup.py`, single-sourced
-> `VERSION` under `shared/`). The tree now versions `services` (6.1.11)
-> and `native` (6.1.4) independently with `airunner-common~=6.1.8` pins
-> (see `services/setup.py`, `native/setup.py`); there is no root
-> `setup.py`. Policy decisions below still apply unless superseded.
+> Historical snapshot (written 2026-09-17): the "Baseline (pre-split)"
+> section below describes the pre-split tree (root `setup.py`, single-sourced
+> `VERSION` under `shared/`, and the former GPL-3.0-only license). The
+> repository now versions `services` (`services/setup.py`, `6.1.20`) and
+> `native` (`native/setup.py`, `6.1.4`) independently under Apache-2.0
+> (relicensed 2026-11-28; see `RELICENSING.md`), both pinning
+> `airunner-common~=6.1.8`; there is no root `setup.py` or desktop `src/`
+> package. The independent versioning and compatibility policy decisions
+> below still apply.
 
 Status: policy decision for the repo-split work tracked in
 [#2185](https://github.com/Capsize-Games/airunner/issues/2185). No
@@ -16,7 +19,7 @@ code changes required by this document alone; it is the answer that
 orchestration) build the mechanics for. Written 2026-09-17 against
 `8577ffdd3`.
 
-## Current state
+## Baseline (pre-split)
 
 `shared/airunner_common/package_metadata.py` single-sources one
 `VERSION = "6.1.3"` for all four in-tree distributions. The root
@@ -27,12 +30,13 @@ pattern via a `sys.path` insert into `shared/`.
 
 That file also single-sources three things that are not the version:
 
-- `FACEHUGGERSHIELD_REQUIREMENT` -- a supply-chain-hardening pin
+- `FACEHUGGERSHIELD_REQUIREMENT`: a supply-chain-hardening pin
   (issue #2036), documented in the file as intentionally shared so no
   distribution can carry a weaker pin than the others.
-- `LICENSE_CLASSIFIERS` -- the GPL-3.0-only classifier every
-  distribution's `setup()` call must agree with (issue #2058).
-- `DEVELOPMENT_REQUIREMENTS` -- shared dev/test tooling (`pytest`,
+- `LICENSE_CLASSIFIERS`: the license classifier every distribution's
+  `setup()` call must agree with (issue #2058; GPL-3.0-only at the time
+  of this snapshot, now Apache-2.0).
+- `DEVELOPMENT_REQUIREMENTS`: shared dev/test tooling (`pytest`,
   `black`, `mypy`, ...), used by more than one surface's install.
 
 Exact-equality pins are the right call inside one repository: one
@@ -50,8 +54,8 @@ would make the project strictly worse than the monorepo it replaces.
 **Decision: `airunner-common`, `airunner-native` and
 `airunner-tts-vendor` version independently.
 `airunner` and `airunner-services` also version independently of each
-other**, with the coupling that matters -- which exact pair was tested
-together -- enforced by the release lockfile (#2200), not by sharing a
+other**, with the coupling that matters (which exact pair was tested
+together) enforced by the release lockfile (#2200), not by sharing a
 version number.
 
 Reasoning:
@@ -65,9 +69,9 @@ Reasoning:
   reason tied to their own content.
 - `airunner` and `airunner-services` are more tempting to keep
   coupled, since they ship together as one product. But they already
-  change at different rates today -- `services/` carries roughly four
+  change at different rates (`services/` carries roughly four
   times the desktop's line count and the bulk of the Linux v1 release
-  work (#2083) -- and forcing them to share a version number recreates
+  work, #2083), and forcing them to share a version number recreates
   the exact problem this policy exists to avoid: a services-only fix
   would force a version bump (and a release) of the desktop
   application too. The daemon/desktop compatibility question this
@@ -86,7 +90,7 @@ Reasoning:
 | `airunner-services` -> `airunner-tts-vendor` | `~=X.Y` | The fork's public surface (issue #2195) is small and deliberately kept stable. |
 | `airunner` -> `airunner-common` | `~=X.Y` | Same reasoning. |
 | `airunner` -> `airunner-native` | `~=X.Y` | The desktop only needs the launcher/crash-handler surface, which changes rarely. |
-| `airunner` -> `airunner-services` | Exact (`==X.Y.Z`) in the **released bundle only**; `~=X.Y` in ordinary development | This is the one wire contract with real compatibility risk (issue #2192). Development should not need a matching services release for every desktop commit, but the shipped bundle must not resolve a range at install time -- see the shipped-artifact constraint below. |
+| `airunner` -> `airunner-services` | Exact (`==X.Y.Z`) in the **released bundle only**; `~=X.Y` in ordinary development | This is the one wire contract with real compatibility risk (issue #2192). Development should not need a matching services release for every desktop commit, but the shipped bundle must not resolve a range at install time (see the shipped-artifact constraint below). |
 
 `~=X.Y` (PEP 440 compatible release) means "any version compatible
 with `X.Y`", which allows patch and minor updates but not a breaking
@@ -153,39 +157,24 @@ needs to reason about `airunner-services`' version number directly.
 Once `airunner-common` is its own repository (#2197), the other three
 single-sourced constants move as follows:
 
-- **`FACEHUGGERSHIELD_REQUIREMENT`** moves with `VERSION` -- it stays
-  in the published `airunner-common` package. It is exactly the kind
-  of cross-cutting, security-relevant pin this policy's independent
-  foundation-package versioning exists to keep synchronized without
-  coupling it to the application's release cadence.
+- **`FACEHUGGERSHIELD_REQUIREMENT`** moves with `VERSION` and stays
+  in the published `airunner-common` package. It is a cross-cutting,
+  security-relevant pin that independent foundation-package versioning
+  keeps synchronized without coupling it to the application's release
+  cadence.
 - **`LICENSE_CLASSIFIERS`** also moves with `VERSION` and stays
-  published. Every consumer importing it at build time and asserting
-  it matches their own `setup()` call is a cheap, mechanical way to
-  keep GPL-3.0 declared consistently across six repositories instead
-  of five separate places it could silently drift (issue #2058 is
-  exactly the failure mode this prevents recurring).
+  published. Keeping the classifier synchronized across repositories
+  prevents license metadata from drifting (issue #2058; updated to
+  Apache-2.0 across packages on 2026-11-28).
 - **`DEVELOPMENT_REQUIREMENTS`** does **not** belong in a runtime
   distribution's metadata and should not move with the other two. It
   is build/test tooling (`pytest`, `black`, `mypy`, `pyinstaller`),
   not something a runtime consumer of `airunner-common` needs.
   Recommendation: each repository declares its own `development`
   extra in its own `setup.py`, accepting that the tool *versions* may
-  drift slightly between repositories (already possible today within
-  a single repo's own extras, since nothing enforces one `black`
-  pin project-wide beyond this file). If keeping a single shared
-  set of tool pins turns out to matter in practice, a small
-  `airunner-dev-requirements` package is the option to reach for --
-  not bundling it into the foundation package every runtime consumer
-  installs.
-
-## Known documentation staleness found while writing this policy
-
-`docs/architecture/package_split_contract.md` states "Shared runtime
-contracts and enums live in `airunner_services.contract_enums`". That
-module does not exist; the real location is
-`shared/airunner_common/contract_enums.py` (confirmed: `find
-services/src/airunner_services -maxdepth 1 -iname contract_enums.py`
-returns nothing). That document predates the `shared/` package split
-and was not updated when `contract_enums` moved. Corrected in the
-same commit as this policy since both touch the same document
-neighborhood.
+  drift slightly between repositories (already possible within a
+  single repo's own extras, since nothing enforces one `black` pin
+  project-wide beyond this file). If keeping a single shared set of
+  tool pins turns out to matter in practice, use a small
+  `airunner-dev-requirements` package rather than bundling it into the
+  foundation package every runtime consumer installs.

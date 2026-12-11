@@ -114,8 +114,8 @@ def _detect_model_dtype_from_config(model_path: str) -> str | None:
             value = config.get(key)
             if value:
                 return str(value).replace("torch.", "")
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Failed reading model dtype from %s: %s", config_path, exc)
     return None
 
 
@@ -126,8 +126,8 @@ def _detect_model_dtype_from_safetensors(file_path: str) -> str | None:
             for key in sf.keys():
                 tensor = sf.get_tensor(key)
                 return str(tensor.dtype).replace("torch.", "")
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Failed reading safetensors dtype from %s: %s", file_path, exc)
     return None
 
 

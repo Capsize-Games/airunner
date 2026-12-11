@@ -38,7 +38,7 @@ deliberately not rewritten, so distrust (not deletion) is the remediation.
 AI Runner includes a best-effort content-safety layer to reduce the risk of
 prohibited content flowing through generation. It is defense-in-depth, not a
 guarantee: the governing policy remains the prohibition set out in the
-the project's content policy.
+project's content policy.
 Where the automated layer and the content policy disagree, the content policy
 controls, and users remain responsible for how they use the software.
 
@@ -46,11 +46,11 @@ controls, and users remain responsible for how they use the software.
 
 Prompts are checked against a hash-based policy-terms data set at the daemon
 generation boundary, so the same gate applies to every entry point that
-reaches generation: the GUI, the HTTP API, legacy paths, and the LLM image
-tool. The matcher normalizes text (case, separators, diacritics, simple
+reaches generation: the HTTP API, legacy paths, and the LLM image tool.
+The matcher normalizes text (case, separators, diacritics, simple
 obfuscation) and compares hashes only; it never stores or logs prompt
 content. A match produces a single generic rejection message with no side
-effects -- no model unload, no job creation, and no echo of the matched text.
+effects: no model unload, no job creation, and no echo of the matched text.
 
 ### Optional semantic input layer
 

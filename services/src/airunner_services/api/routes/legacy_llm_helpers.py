@@ -3,7 +3,9 @@
 from typing import Any, Callable, Dict, Optional
 
 from airunner_common.contract_enums import LLMActionType
+from airunner_common.settings import AIRUNNER_LOG_LEVEL
 from airunner_services.llm.llm_request import LLMRequest
+from airunner_services.utils.application import get_logger
 
 from .legacy_contracts import LegacyLLMGenerateRequest
 from .legacy_sampling_bounds import (
@@ -11,12 +13,15 @@ from .legacy_sampling_bounds import (
     in_range as _in_range,
 )
 
+logger = get_logger(__name__, AIRUNNER_LOG_LEVEL)
+
 
 def parse_action(action_str: str) -> LLMActionType:
     """Parse the legacy string action into one LLM action enum."""
     try:
         return LLMActionType[action_str]
-    except Exception:
+    except KeyError as exc:
+        logger.debug("Unknown legacy LLM action %r (%s); using CHAT", action_str, exc)
         return LLMActionType.CHAT
 
 
@@ -183,8 +188,8 @@ def _populate_llm_fields(data: Dict[str, Any], llm_request: LLMRequest) -> None:
             continue
         try:
             setattr(llm_request, key, value)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignoring legacy LLM field %s assignment error: %s", key, exc)
 
 
 def _apply_remote_provider_model_rules(llm_request: LLMRequest) -> None:

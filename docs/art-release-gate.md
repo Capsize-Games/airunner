@@ -14,7 +14,8 @@ the optional cloud art route only. The local route is unchanged.
 - The API key comes only from the `MODEL_API_KEY` environment
   variable. Overrides: `AIRUNNER_MUSE_BASE_URL`,
   `AIRUNNER_MUSE_MODEL`, `AIRUNNER_MUSE_TIMEOUT_S`,
-  `AIRUNNER_MUSE_MAX_IMAGE_BYTES`.
+  `AIRUNNER_MUSE_MAX_IMAGE_BYTES`, and
+  `AIRUNNER_MUSE_MAX_IMAGES_PER_JOB`.
 - Success uses `ResponseEnvelope` with
   `payload = {images: [b64, ...]}` and
   `metadata = {provider, model, image_count}`. The key and the
@@ -43,7 +44,7 @@ flag requires a process restart (see Rollback).
 ## Compose evidence
 
 Both compose files use an explicit `environment:` list, not a
-generic passthrough and not `env_file:`. They now forward
+generic passthrough and not `env_file:`. They forward
 `MODEL_API_KEY` plus `AIRUNNER_MUSE_BASE_URL`, `AIRUNNER_MUSE_MODEL`,
 `AIRUNNER_MUSE_TIMEOUT_S`, `AIRUNNER_MUSE_MAX_IMAGE_BYTES`, and
 `AIRUNNER_MUSE_MAX_IMAGES_PER_JOB` (all defaulting to empty), so a
@@ -93,11 +94,10 @@ Run after enabling the flag, before calling the gate passed:
    `services/tests/test_art_muse_bootstrap_gate.py` (predicate,
    route absent without key, route present with key, blank key
    rejected, missing client module fails closed).
-2. W1 Muse client is present
-   (`airunner_services.runtimes.muse_art_client`) and registers
-   provider `muse` / deployment `cloud`. Until W1 lands, the
-   route-present test exercises a stand-in module with the same
-   registration contract.
+2. The Muse client module
+   (`airunner_services.runtimes.muse_art_client`) is present and
+   registers provider `muse` / deployment `cloud` via
+   `register_muse_art_client`.
 3. Compose passthrough for `MODEL_API_KEY` is in place for the
    target deployment (see Compose evidence) and no secret is
    committed.
@@ -105,14 +105,3 @@ Run after enabling the flag, before calling the gate passed:
    deployment, including the rollback drill (unset + restart).
 5. No key or prompt appears in metadata, logs, or errors in
    the smoke evidence.
-
-## Open dependencies
-
-- W1: real `muse_art_client` module and its
-  `register_muse_art_client` helper. Bootstrap imports it
-  lazily and fails closed while it is absent.
-- W2: also edits `bootstrap.py`; the W5 bootstrap change is
-  limited to the `muse_art_enabled` predicate, the
-  `_register_muse_art_client` helper, and the two-line gated
-  call at the end of `build_runtime_registry`. Expect a small
-  merge conflict there and keep the gated call last.

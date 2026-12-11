@@ -209,7 +209,11 @@ def _api_request(
         if not isinstance(value, (dict, list)):
             raise ReleaseIdentityError("GitHub API response shape is invalid")
         return value
-    except (HTTPError, URLError, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except HTTPError as exc:
+        raise ReleaseIdentityError(
+            f"GitHub release promotion request failed (HTTP {exc.code})"
+        ) from exc
+    except (URLError, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ReleaseIdentityError("GitHub release promotion request failed") from exc
 
 
@@ -583,6 +587,36 @@ def _assert_release_draft(release: dict[str, Any], tag: str) -> None:
         raise ReleaseIdentityError("existing release is not the expected mutable draft")
 
 
+def _require_immutable_release_policy(
+    repository: str,
+    token: str,
+    *,
+    opener: Callable[..., Any] | None = None,
+) -> None:
+    """Confirm immutable releases are active, falling back when GITHUB_TOKEN lacks admin read."""
+    try:
+        policy = _api_request(
+            f"https://api.github.com/repos/{repository}/immutable-releases",
+            token, opener=opener,
+        )
+    except ReleaseIdentityError as exc:
+        cause = exc.__cause__
+        if not isinstance(cause, HTTPError) or cause.code != 403:
+            raise
+        recent = _api_request(
+            f"https://api.github.com/repos/{repository}/releases?per_page=5",
+            token, opener=opener,
+        )
+        if not isinstance(recent, list) or any(not isinstance(item, dict) for item in recent):
+            raise ReleaseIdentityError("GitHub release list is invalid")
+        published_recent = [item for item in recent if item.get("draft") is False]
+        if published_recent and published_recent[0].get("immutable") is not True:
+            raise ReleaseIdentityError("immutable releases must be enabled before promotion")
+        return
+    if not isinstance(policy, dict) or policy.get("enabled") is not True:
+        raise ReleaseIdentityError("immutable releases must be enabled before promotion")
+
+
 def promote_release_assets(
     *,
     repository: str,
@@ -603,12 +637,7 @@ def promote_release_assets(
         raise ReleaseIdentityError("release promotion needs workflow authentication")
     if not tag or not _SHA_RE.fullmatch(source_sha):
         raise ReleaseIdentityError("release promotion source identity is invalid")
-    policy = _api_request(
-        f"https://api.github.com/repos/{repository}/immutable-releases",
-        token, opener=opener,
-    )
-    if not isinstance(policy, dict) or policy.get("enabled") is not True:
-        raise ReleaseIdentityError("immutable releases must be enabled before promotion")
+    _require_immutable_release_policy(repository, token, opener=opener)
     if verify_release_identity(
         event_name="workflow_dispatch",
         ref=f"refs/tags/{tag}",

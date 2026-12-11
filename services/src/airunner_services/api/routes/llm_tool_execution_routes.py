@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request
 
+from airunner_common.settings import AIRUNNER_LOG_LEVEL
+from airunner_services.utils.application import get_logger
+
 from .llm_contracts import (
     ToolCategoriesResponse,
     ToolExecuteRequest,
@@ -16,6 +19,7 @@ from .llm_runtime import (
 )
 
 router = APIRouter()
+logger = get_logger(__name__, AIRUNNER_LOG_LEVEL)
 
 # Seeded cheap-stage categories (matches web tool_execution_stage).
 _SEEDED = frozenset({"system", "math", "research", "search"})
@@ -27,7 +31,8 @@ def _all_categories() -> list[str]:
         from airunner_services.llm.core.tool_registry import ToolCategory
 
         return sorted(cat.value for cat in ToolCategory)
-    except Exception:
+    except Exception as exc:
+        logger.debug("Falling back to seeded tool categories: %s", exc)
         return sorted(_SEEDED)
 
 
@@ -91,7 +96,8 @@ async def execute_tool_loop(
             except ValueError:
                 continue
         tools = ToolRegistry.get_tools_by_categories(enums)
-    except Exception:
+    except Exception as exc:
+        logger.debug("Tool registry lookup failed; using empty list: %s", exc)
         tools = []
 
     tool_defs: list[dict] = []
@@ -99,8 +105,8 @@ async def execute_tool_loop(
     try:
         for info in tools:  # type: ignore[attr-defined]
             pass
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignoring non-iterable tool list: %s", exc)
 
     # If no tools, still delegate to LLM for clarification note.
     client = resolve_llm_client(require_runtime_registry(req))

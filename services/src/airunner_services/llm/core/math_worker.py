@@ -73,10 +73,16 @@ def _load_confine() -> Any:
     """Load tool_worker_confine by path (no service-package import)."""
     global _CONFINE
     if _CONFINE is None:
+        import importlib
         import importlib.util
 
         here = os.path.dirname(os.path.abspath(__file__))
         path = os.path.join(here, "tool_worker_confine.py")
+        if not os.path.isfile(path) and getattr(sys, "frozen", False):
+            _CONFINE = importlib.import_module(
+                "airunner_services.llm.core.tool_worker_confine"
+            )
+            return _CONFINE
         spec = importlib.util.spec_from_file_location(
             "w_math_confine", path
         )

@@ -47,8 +47,27 @@ def resolve_seed_value(seed: Optional[int]) -> int:
     return secrets.randbelow(2**31 - 1)
 
 
+def _decode_request_inputs(request: GenerationRequest) -> list:
+    """Decode any provided input image and mask in memory for screening."""
+    fields = (
+        ("image_b64", request.image_b64),
+        ("mask_b64", request.mask_b64),
+    )
+    decoded_images = []
+    for field_name, payload in fields:
+        if not payload:
+            continue
+        try:
+            decoded_images.append(
+                decode_input_image(payload, field_name=field_name)
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return decoded_images
+
+
 def _screen_request_input_image(request: GenerationRequest) -> None:
-    """Screen one request's input image through the mandatory seam.
+    """Screen input image/mask payloads through the mandatory seam.
 
     Runs after the text gate and before any side effect. A text-only
     request skips the image gate; the trace line records which gate
@@ -57,26 +76,22 @@ def _screen_request_input_image(request: GenerationRequest) -> None:
     never preview or export the input.
 
     Raises:
-        HTTPException: 400 when the input image is undecodable or the
+        HTTPException: 400 when an input image/mask is undecodable or the
             mandatory evaluator withholds it (blocked or unavailable).
     """
-    if not request.image_b64:
+    decoded_images = _decode_request_inputs(request)
+    if not decoded_images:
         logger.info(
             "Input-image screen trace (path=api, text_gate=pass, "
             "input_images=0, image_gate=skipped_no_inputs)"
         )
         return
-    try:
-        decoded = decode_input_image(request.image_b64)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=400, detail=str(exc)
-        ) from exc
-    _outputs, _withheld, batch = check_images_mandatory([decoded])
+    _outputs, _withheld, batch = check_images_mandatory(decoded_images)
     if batch.all_allowed:
         logger.info(
             "Input-image screen trace (path=api, text_gate=pass, "
-            "input_images=1, image_gate=pass)"
+            "input_images=%d, image_gate=pass)",
+            len(decoded_images),
         )
         return
     logger.warning(
@@ -98,21 +113,22 @@ def _reject_muse_incompatible(request: GenerationRequest) -> None:
     """Reject Muse-incompatible fields before job admission (400)."""
     if request.provider != "muse":
         return
-    bad = []
-    if request.negative_prompt:
-        bad.append("negative_prompt")
-    if request.image_b64:
-        bad.append("image_b64")
-    if request.version:
-        bad.append("version")
-    if request.pipeline:
-        bad.append("pipeline")
+    unsupported = (
+        "negative_prompt",
+        "image_b64",
+        "mask_b64",
+        "version",
+        "pipeline",
+    )
+    bad = [name for name in unsupported if getattr(request, name)]
     model = request.model or ""
     if "/" in model or "\\" in model:
         bad.append("model")
     if bad:
-        raise HTTPException(status_code=400,
-            detail=f"Unsupported for provider muse: {', '.join(bad)}")
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported for provider muse: {', '.join(bad)}",
+        )
 
 
 def _resolve_provider_client(
@@ -274,8 +290,8 @@ async def generate_image(request: GenerationRequest, req: Request) -> Generation
     except HTTPException:
         raise
     except Exception as exc:
-        logger.error("Error starting generation: %s", exc)
+        logger.exception("Error starting generation")
         raise HTTPException(
             status_code=500,
-            detail=f"Error starting generation: {exc}",
+            detail="Error starting generation",
         ) from exc

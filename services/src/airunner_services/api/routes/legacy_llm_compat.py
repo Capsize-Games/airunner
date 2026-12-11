@@ -49,7 +49,8 @@ def _loaded_from_lifecycle(lifecycle: Optional[Any]) -> Optional[bool]:
         return None
     try:
         current = status_getter()
-    except Exception:
+    except Exception as exc:
+        logger.debug("Lifecycle LLM status probe failed: %s", exc)
         return None
     if current is None:
         return None
@@ -65,7 +66,8 @@ def _loaded_from_balancer(app: Any) -> bool:
         return False
     try:
         loaded_models = balancer.get_loaded_models() or []
-    except Exception:
+    except Exception as exc:
+        logger.debug("Model balancer loaded-model query failed: %s", exc)
         return False
     return ModelType.LLM in loaded_models
 
@@ -86,7 +88,8 @@ def _loaded_from_worker(app: Any) -> Optional[bool]:
     if callable(status_getter):
         try:
             current = status_getter()
-        except Exception:
+        except Exception as exc:
+            logger.debug("Worker LLM status probe failed: %s", exc)
             current = None
         if current is not None:
             # A known lifecycle state supersedes cached pointers and the

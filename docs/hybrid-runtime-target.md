@@ -41,7 +41,8 @@ runtime target is being productized:
 
 Those modes share the same package split:
 
-- `native/` owns the headless launcher entry point and bundle layout helpers
+- `native/` owns the headless launcher entry point, crash handlers, and
+  repository path helpers
 - `services/` owns the daemon and orchestration layer
 - `scripts/` owns developer tooling such as the services test runner and
   quality reports (the UI build helpers were removed with the desktop

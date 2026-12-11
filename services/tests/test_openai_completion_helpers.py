@@ -6,6 +6,8 @@ long-function threshold. These tests pin the callback filtering
 and the completion assembly.
 """
 
+import json
+
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -77,3 +79,49 @@ def test_assemble_replace_clears_prior():
     ]
     body = _assemble_openai_completion("m", "r1", events, "p", None)
     assert body["choices"][0]["message"]["content"] == "new"
+
+
+def test_parse_embedded_tool_call_with_nested_arguments():
+    """The documented embedded-call format parses with nested args."""
+    from airunner_services.api.routes.legacy_openai_compat import (
+        _parse_tool_calls_from_response,
+    )
+
+    tools = [{"type": "function", "function": {"name": "lookup_train"}}]
+    text = (
+        '{"tool_call": {"name": "lookup_train", '
+        '"arguments": {"route": "R7", "service_date": "2031-04-12"}}}'
+    )
+    content, calls = _parse_tool_calls_from_response(text, tools)
+    assert content is None
+    assert len(calls) == 1
+    assert calls[0]["function"]["name"] == "lookup_train"
+    assert json.loads(calls[0]["function"]["arguments"]) == {
+        "route": "R7",
+        "service_date": "2031-04-12",
+    }
+
+
+def test_parse_embedded_tool_call_strips_call_keeps_prose():
+    """Surrounding prose survives while the call is extracted."""
+    from airunner_services.api.routes.legacy_openai_compat import (
+        _parse_tool_calls_from_response,
+    )
+
+    tools = [{"type": "function", "function": {"name": "a"}}]
+    text = 'note {"tool_call": {"name": "a", "arguments": {}}} tail'
+    content, calls = _parse_tool_calls_from_response(text, tools)
+    assert len(calls) == 1
+    assert content == "note  tail"
+
+
+def test_parse_plain_answer_returns_no_calls():
+    """Prose without a call shape returns no tool calls."""
+    from airunner_services.api.routes.legacy_openai_compat import (
+        _parse_tool_calls_from_response,
+    )
+
+    tools = [{"type": "function", "function": {"name": "a"}}]
+    content, calls = _parse_tool_calls_from_response("plain answer", tools)
+    assert content == "plain answer"
+    assert calls == []

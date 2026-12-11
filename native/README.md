@@ -1,37 +1,35 @@
 # Native
 
-The `native/` package owns AIRunner's Python launcher entry point and
-runtime layout helpers.
+The `native/` package owns AI Runner's Python launcher entry point, crash
+handlers, and repository path helpers.
 
-AIRunner is a Python application. There is no compiled C++ launcher and no
-bundle/installer packaging; the desktop app runs directly from the installed
-Python packages.
+AI Runner runs as a headless Python service directly from installed Python
+packages. There is no compiled C++ launcher and no desktop GUI in this
+repository (the former PySide6 `src/` client was retired on 2026-10-25).
 
-The `llama.cpp` / `whisper.cpp` sidecar binaries this launcher's runtime
-depends on are no longer built here -- that build uses a different
-toolchain (`cmake`/`mingw-w64`/`ninja`) and changes on its own cadence,
-unrelated to this Python code, so it lives in its own repository,
-[Capsize-Games/airunner-native](https://github.com/Capsize-Games/airunner-native).
-`./scripts/install.sh` downloads the pinned bundle from there (see
-`.github/native-sidecar-version` at the repo root for which release).
+The `llama.cpp` and `whisper.cpp` sidecar binaries are built in a separate
+repository, [Capsize-Games/airunner-native](https://github.com/Capsize-Games/airunner-native),
+using a CMake/Ninja toolchain on its own release cadence.
+`./scripts/install.sh` downloads the pinned sidecar bundle from there (see
+`.github/native-sidecar-version` at the repo root for the pinned tag).
 
 ```mermaid
 flowchart LR
 	Python[airunner_native launcher] --> Services[services/ daemon entry points]
 	Services --> Sidecars[llama.cpp / whisper.cpp sidecars]
 	Sidecars -.pinned bundle from.-> NativeRepo[Capsize-Games/airunner-native]
-	Python --> RuntimeLayout[runtime layout helpers]
+	Python --> RepoPaths[repo path and crash helpers]
 ```
-
-> Retired: the `src/` desktop app was removed (2026-10-25). The diagram
-> above no longer shows a GUI node, and there is no `gui-client` role.
 
 ## What This Package Owns
 
-- the `airunner-native` launcher entry point provided by `airunner_native`
-  (the retired GUI package previously owned the primary `airunner` command; issue #2042)
-- repo and runtime layout helpers (`repo_paths`, `linux_bundle_layout`)
-- startup environment and early torch/allocator configuration
+- the `airunner-native` launcher entry point provided by `airunner_native.launcher`
+  (dispatches to `airunner_services.bin.airunner_headless`)
+- process crash handlers (`airunner_native.crash_handler`)
+- repository path helpers (`airunner_native.repo_paths`)
+
+Runtime layout and early torch/allocator helpers live in `airunner-common`
+(`airunner_common.linux_bundle_layout` and `airunner_common.startup_env`).
 
 Importable native code lives under `native/src/airunner_native/`.
 
@@ -82,11 +80,10 @@ the built sidecars:
 ./venv/bin/python -m pytest services/tests/test_stt_transcribe_functional.py -v --timeout=1200
 ```
 
-Building the sidecars themselves from source (for a CUDA build, or to
-work on the build script) happens in
-[Capsize-Games/airunner-native](https://github.com/Capsize-Games/airunner-native)
-now: `./scripts/install.sh --sidecars-cuda` clones the pinned tag and
-builds it there automatically.
+`./scripts/install.sh --sidecars-cuda` stages the pinned prebuilt CUDA profile
+(`.github/native-cuda-profile-pin.json`) alongside the CPU sidecars using
+`scripts/stage_native_runtime_payload.py`. Building sidecars from source
+happens in [Capsize-Games/airunner-native](https://github.com/Capsize-Games/airunner-native).
 
 Use the package split contract in
 [docs/architecture/package_split_contract.md](../docs/architecture/package_split_contract.md)

@@ -6,7 +6,7 @@ MCP hosts such as Claude Desktop, Muse, or any MCP client.
 
 ## Architecture
 
-`airunner-mcp` is a thin client over the daemon's public art HTTP API —
+`airunner-mcp` is a thin client over the daemon's public art HTTP API:
 it carries no model weights and needs no GPU. The daemon keeps doing
 the heavy lifting: Z-Image/SD pipelines, content-safety gates,
 capacity admission, and PNG export.
@@ -21,9 +21,8 @@ MCP host --stdio--> airunner-mcp --HTTP--> daemon :8188
                                     POST /api/v1/art/remove-background
 ```
 
-There is no local MCP runtime before this: the only prior tools were
-the in-LLM `generate_image` LangChain tool and the HTTP routes above.
-This server bridges them for external agents.
+This server bridges the daemon's HTTP art routes for external MCP hosts
+alongside the in-LLM `generate_image` LangChain tool.
 
 ## Install
 
@@ -35,7 +34,7 @@ uv pip install -e "./services[mcp]"
 
 The server starts a local daemon on demand: when the first tool
 call finds no daemon listening on a loopback `AIRUNNER_DAEMON_URL`,
-it launches one (the same `airunner-daemon` the GUI supervises) and
+it launches one (the same `airunner-daemon` entry point) and
 waits for its health endpoint before issuing the art call. A daemon
 that is already running is used as-is and never relaunched. If you
 prefer to manage the daemon yourself, start it first (it serves the
@@ -85,12 +84,12 @@ console script.)
 
 `remove_background` takes an `input_image_path`, posts it to
 `POST /api/v1/art/remove-background`, and saves the RGBA result as
-`<name>-nobg.png` under the output dir. It is synchronous — no job
-polling — and the same input-image screening applies.
+`<name>-nobg.png` under the output dir. It is synchronous (no job
+polling), and the same input-image screening applies.
 
 Defaults target Z-Image Turbo: one detailed prompt, guidance
 (`cfg_scale`) `0.0`, ~9 steps. Negative prompts are accepted by the
-schema but Z-Image ignores them — put everything in `prompt`.
+schema, but Z-Image ignores them; put everything in `prompt`.
 
 `provider` defaults to `"local"` so prompts stay on the host. Passing
 `"muse"` sends the prompt (and any input image) to Meta; there is no

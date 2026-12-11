@@ -38,6 +38,7 @@ import threading
 import contextvars
 import math
 from fractions import Fraction
+from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 
 from airunner_common.settings import AIRUNNER_LOG_LEVEL
@@ -350,6 +351,13 @@ class SafePythonExecutor:
         here = os.path.dirname(os.path.abspath(__file__))
         return os.path.join(here, "math_worker.py")
 
+    @classmethod
+    def _worker_command(cls) -> list[str]:
+        """Return the argv list to spawn one confined math worker."""
+        if getattr(sys, "frozen", False):
+            return [str(Path(sys.executable).resolve()), "--worker", "math"]
+        return [sys.executable, cls._worker_path()]
+
     def _replay_history(self, session_id: str) -> List[str]:
         """Return the accepted snippets to replay for one session."""
         if session_id == "global":
@@ -450,7 +458,7 @@ class SafePythonExecutor:
         """Spawn the confined math worker process, or None on failure."""
         try:
             proc = subprocess.Popen(
-                [sys.executable, self._worker_path()],
+                self._worker_command(),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

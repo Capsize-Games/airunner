@@ -11,7 +11,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import WebSocketDisconnect
+from airunner_common.settings import AIRUNNER_LOG_LEVEL
 from airunner_services.ipc.messages import EnvelopeStatus
+from airunner_services.utils.application import get_logger
+
+logger = get_logger(__name__, AIRUNNER_LOG_LEVEL)
 
 
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -259,7 +263,8 @@ async def _supervise_owned_stream(
             # CONNECTED until another ASGI event arrives.
             try:
                 observer_closed = bool(receive_task.result())
-            except Exception:
+            except Exception as exc:
+                logger.debug("WebSocket observer task ended with error: %s", exc)
                 disconnected = True
                 break
             if observer_closed or websocket.client_state.name != "CONNECTED":
@@ -296,8 +301,8 @@ async def _teardown_owned_stream(
             await asyncio.wait_for(
                 asyncio.to_thread(client.cancel, request_id), timeout=5.0
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Best-effort LLM stream cancel failed for %s: %s", request_id, exc)
     if not stream_task.done():
         stream_task.cancel()
         await asyncio.gather(stream_task, return_exceptions=True)

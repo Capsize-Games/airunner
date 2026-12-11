@@ -15,11 +15,12 @@ Contract v1 covers every router registered in
 |---|---|---|
 | `/api/v1` | `health` | `GET /health`, `GET /health/daemon` |
 | `/api/v1/daemon` | `daemon` (+`hardware`, `geolocation`) | `GET /status`, `GET /runtimes`, `GET /runtimes/{name}`, `POST /runtimes/{name}/{load,unload,cancel}`, `GET /hardware`, `GET /geolocation/{zipcode}` |
-| `/api/v1/llm` | `llm` (generation, local, model, rag, stream) + `conversations` | `POST /chat`, `POST /completion`, `GET /local-inference`, `GET /models`, `POST /{load,unload}`, `POST /rag/{index,reindex,index/cancel}`, `GET /rag/index/status`, `WS /stream`, conversations CRUD + select/session/summary |
+| `/api/v1/llm` | `llm` (generation, local, model, rag, stream, checkpoints, tools, turns) + `conversations` | `POST /chat`, `POST /completion`, `POST /dialogue`, `GET /local-inference`, `GET /models`, `POST /{load,unload}`, `POST /rag/{index,reindex,index/cancel,backfill,backfill/vectors}`, `GET /rag/{index,backfill}/status`, `POST /checkpoint/{save,list,versions}`, `GET /checkpoint/load`, `POST /tools/{execute,classify}`, `WS /stream`, conversations CRUD + select/session/summary |
 | `/api/v1/state`, `/api/v1/persistence` | `persistence` | `POST /{domain}/{model_name}` on both mounts |
 | `/api/v1/settings`, `/api/v1/catalog`, `/api/v1/library`, `/api/v1/workspace` | `domain_resources` | per-domain `resources` CRUD/query/singleton/layers; plus `GET /catalog/bootstrap` |
-| `/api/v1/art` | `art` (generation, management, catalog, +catalog bootstrap) | `POST /generate`, `GET /status/{job_id}`, `GET /result/{job_id}[/{index}]`, `DELETE /cancel/{job_id}`, `POST /remove-background`, component `{load,unload}`, `DELETE /unload`, `GET /vram-estimate`, `GET /models`, `GET /models/registry`, `GET /bootstrap` |
+| `/api/v1/art` | `art` (generation, management, catalog, +catalog bootstrap) | `POST /generate`, `GET /status/{job_id}`, `GET /result/{job_id}[/{index}]`, `DELETE /cancel/{job_id}`, `POST /remove-background`, `POST /png/validate`, component `{load,unload}`, `DELETE /unload`, `GET /vram-estimate`, `GET /models`, `GET /models/registry`, `GET /bootstrap` |
 | `/api/v1/video` | `video` | `POST /generate`, `GET /status/{job_id}`, `GET /result/{job_id}`, `DELETE /cancel/{job_id}`, `GET /models` |
+| `/api/v1/world` | `world_tick_routes` | `GET /status`, `POST /tick`, `POST /schedule` |
 | `/api/v1/downloads` | `downloads` | `POST /{huggingface,huggingface/file,url,nltk,civitai/file,civitai/info,civitai/models,civitai/model,civitai/image}`, `GET /status/{job_id}`, `DELETE /cancel/{job_id}` |
 | `/api/v1/stream` | `pii_stream` | `POST /pii` (buffered streaming placeholder restore, caller-supplied vault) |
 | `/api/v1` | `setup` | `POST /install` |
@@ -51,7 +52,7 @@ must check all three, not just the package version:
   distribution, falls back to the checkout metadata).
 - `airunner-common` is pinned `~=6.1.8` (compatible-release,
   `services/setup.py`); the wire-compat rule is
-  `is_compatible_contract_version` — same major agrees,
+  `is_compatible_contract_version`: same major agrees, and a
   major bump refuses at connection time
   (`test_contract_version_handshake.py`).
 - Package versions (`services`, `native`, `airunner-common`)
@@ -90,8 +91,8 @@ must check all three, not just the package version:
 `app.openapi()`. It stamps the snapshot with the service
 version and contract version. Run it inside an environment
 with the service dependencies installed; it performs no
-I/O besides writing the snapshot. The snapshot itself is
-NOT hand-edited — regenerate on every contract change.
+I/O besides writing the snapshot. Do not hand-edit the
+snapshot; regenerate it on every contract change.
 
 Note: `/docs`, `/redoc`, and `/openapi.json` answer 404 to
 non-loopback callers unless `AIRUNNER_DEBUG=1`
@@ -104,23 +105,15 @@ served.
 `services/tests/test_openapi_contract_v1.py` fetches the
 served spec over loopback and asserts the v1 route table
 above is present, plus the health `contract_version` field.
-It mirrors the existing `test_contract_version_`
-`handshake.py` pattern (Starlette `TestClient`). Any route
-addition or removal must update the test in the same
-change; CI fails otherwise.
+It mirrors the `test_contract_version_handshake.py` pattern
+(Starlette `TestClient`). Any route addition or removal must
+update the test in the same change; CI fails otherwise.
 
-## Acceptance status
+## Snapshot and verification
 
-Delivered uncommitted by worker-contract-slices: this
-policy, the export script, the rendered `openapi-v1.json`
-snapshot (121 paths, stamped `x-airunner-service-version`
-plus `x-airunner-contract: v1`), and the expanded contract
-test (28 GET + 32 POST + 7 DELETE + 2 PUT pins plus the
-WS-absence pin and the health `contract_version` pin, every
-entry verified against the rendered snapshot).
-
-Deliberately NOT run (static-care rules): `pytest`, docker,
-installs. Remaining for the verifier, not this change: one
-green `test_openapi_contract_v1.py` run in the service
-environment, then maintainer sign-off on the versioning and
-deprecation policy above. No commit per build-phase rules.
+- Snapshot: [`docs/api/openapi-v1.json`](openapi-v1.json) (144 paths,
+  stamped `x-airunner-service-version` and `x-airunner-contract: v1`).
+- Contract test: `services/tests/test_openapi_contract_v1.py` pins 32
+  GET, 51 POST, 8 DELETE, and 2 PUT routes, asserts that WebSocket
+  routes stay absent from the HTTP OpenAPI spec, and checks that
+  `HealthResponse` requires `version` and `contract_version`.

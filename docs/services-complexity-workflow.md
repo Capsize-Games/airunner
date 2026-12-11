@@ -6,17 +6,13 @@ cleanup issues.
 
 ## Setup
 
-From the repository root, install the optional analysis tools:
+Install the optional analysis tools in your environment:
 
 ```bash
-pip install -e ".[analysis]"
+uv pip install radon xenon
 ```
 
-If you do not want to install the extra set, install the tools directly:
-
-```bash
-pip install radon xenon
-```
+(Plain `pip install radon xenon` also works.)
 
 ## Generate the Report
 
@@ -24,12 +20,6 @@ Run the dedicated report script from the repository root:
 
 ```bash
 python scripts/services_complexity_report.py
-```
-
-Or use the console entry point after installation:
-
-```bash
-airunner-services-complexity-report
 ```
 
 By default this writes two ignored outputs under
@@ -76,7 +66,7 @@ python scripts/services_complexity_report.py --fail-on-hotspot
 ```
 
 `KNOWN_HOTSPOT_EXCEPTIONS` in the script lists accepted hotspot paths
-(currently empty — no broad exceptions are granted). Entries that stop
+(currently empty; no broad exceptions are granted). Entries that stop
 matching any hotspot are stale and also fail the gate, so the list
 cannot silently rot. The JSON payload records `excepted_hotspots` and
 `unexcepted_hotspots` counts, and the Markdown report gains a

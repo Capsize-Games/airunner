@@ -1107,3 +1107,95 @@ def test_conversation_create_current_pointer_failure_warns(
     assert (
         "Could not mark conversation 7 current" in caplog.text
     )
+# --- 17. API routes (slice 7, issue #2485): no silent except-Exception ---
+
+
+def test_slice7_api_routes_log_on_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Slice 7 route helpers keep fallbacks while emitting structured logs."""
+    from airunner_common.contract_enums import LLMActionType
+    from airunner_services.api.routes import (
+        legacy_llm_compat,
+        legacy_llm_helpers,
+        legacy_llm_stream_helpers,
+    )
+
+    with caplog.at_level(logging.DEBUG, logger=legacy_llm_helpers.logger.name):
+        assert legacy_llm_helpers.parse_action("NONEXISTENT_ACTION") is LLMActionType.CHAT
+    assert "Unknown legacy LLM action" in caplog.text
+
+    broken_lifecycle = SimpleNamespace(
+        current_llm_model_status=lambda: (_ for _ in ()).throw(
+            RuntimeError("lifecycle probe failed")
+        )
+    )
+    with caplog.at_level(logging.DEBUG, logger=legacy_llm_compat.logger.name):
+        assert legacy_llm_compat._loaded_from_lifecycle(broken_lifecycle) is None
+    assert "Lifecycle LLM status probe failed" in caplog.text
+
+    class _ExplodingResp:
+        @property
+        def prompt_tokens(self):
+            raise RuntimeError("usage exploded")
+
+    with caplog.at_level(
+        logging.DEBUG, logger=legacy_llm_stream_helpers.logger.name
+    ):
+        assert legacy_llm_stream_helpers.response_usage(_ExplodingResp()) is None
+    assert "Failed to extract legacy stream usage" in caplog.text
+
+
+def test_api_routes_have_no_unlogged_except_exception_swallows() -> None:
+    """All except-Exception handlers in api/routes/ log, raise, or return HTTP errors."""
+    import ast
+    from pathlib import Path
+
+    routes_dir = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "airunner_services"
+        / "api"
+        / "routes"
+    )
+    allowed_signals = (
+        "log",
+        "logger",
+        "print",
+        "emit",
+        "traceback",
+        "raise",
+        "HTTPException",
+        "fail_art_job",
+        "_send_chat_error",
+        "send_json",
+    )
+    offenders: list[str] = []
+    for py_file in sorted(routes_dir.glob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ExceptHandler) or node.type is None:
+                continue
+            is_exception = (
+                isinstance(node.type, ast.Name) and node.type.id == "Exception"
+            ) or (
+                isinstance(node.type, ast.Tuple)
+                and any(
+                    isinstance(elt, ast.Name) and elt.id == "Exception"
+                    for elt in node.type.elts
+                )
+            )
+            if not is_exception:
+                continue
+            body_src = ast.unparse(ast.Module(body=node.body, type_ignores=[]))
+            if any(sig in body_src for sig in allowed_signals):
+                continue
+            offenders.append(f"{py_file.name}:{node.lineno}")
+    # Check only exact known benign/disconnect/client-validation exclusions if any.
+    known_exclusions = {
+        "art_validation_routes.py:56",
+        "art_validation_routes.py:81",
+    }
+    unexpected = [item for item in offenders if item not in known_exclusions]
+    assert unexpected == [], f"Unlogged except-Exception handlers: {unexpected}"
