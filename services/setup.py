@@ -250,7 +250,7 @@ SEARCH_REQUIREMENTS = [
 
 # Optional keyless web search backend for search_web (opt-in: the
 # search/web_provider setting plus the privacy/allow_webrouter switch).
-WEBROUTER_REQUIREMENTS = ["webrouter>=0.18"]
+WEBROUTER_REQUIREMENTS = ["webrouter>=0.18,<0.19"]
 
 # No module under services/src or native/src imports these (verified
 # by test: grep for pyautogui/pygetwindow/pyscreeze finds nothing), so

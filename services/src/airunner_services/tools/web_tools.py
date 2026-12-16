@@ -191,6 +191,20 @@ def validate_scrape_url(url: str) -> str:
 	return parsed.geturl()
 
 
+def _web_search_allowed() -> bool:
+	"""Return whether the chosen web search backend may be contacted."""
+	if _web_search_provider() == "webrouter":
+		return is_webrouter_allowed()
+	return is_duckduckgo_allowed()
+
+
+def _web_search_fetcher():
+	"""Return the results function of the chosen web search backend."""
+	if _web_search_provider() == "webrouter":
+		return _webrouter_web_results
+	return _duckduckgo_web_results
+
+
 @tool(
 	name="search_web",
 	category=ToolCategory.SEARCH,
@@ -214,17 +228,7 @@ def search_web(
 ) -> str:
 	"""Search the internet for information using DuckDuckGo."""
 
-	provider_name = _web_search_provider()
-	if provider_name == "webrouter":
-		allowed = is_webrouter_allowed()
-		provider_label = "WebRouter"
-		fetch_results = _webrouter_web_results
-	else:
-		allowed = is_duckduckgo_allowed()
-		provider_label = "DuckDuckGo"
-		fetch_results = _duckduckgo_web_results
-
-	if not allowed:
+	if not _web_search_allowed():
 		logger.info("Web search disabled by privacy settings")
 		return {
 			"results": [],
@@ -243,20 +247,19 @@ def search_web(
 			summarize_text(query, label="query"),
 		)
 
-		web_results = fetch_results(query, num_results=10)
+		web_results = _web_search_fetcher()(query, num_results=10)
 		raw_result_count = len(web_results)
 		web_results = _filter_injection_search_results(
 			web_results, "web search result"
 		)
 		logger.info(
-			"Retained %d %s results; filtered %d matching known patterns",
+			"Retained %d web results; filtered %d matching known patterns",
 			len(web_results),
-			provider_label,
 			raw_result_count - len(web_results),
 		)
 
 		if not web_results:
-			logger.warning("Empty %s results list", provider_label)
+			logger.warning("Empty web search results list")
 			return {"results": []}
 
 		formatted = _format_web_results(query, web_results)
