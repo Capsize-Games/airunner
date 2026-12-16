@@ -248,6 +248,10 @@ SEARCH_REQUIREMENTS = [
     "trafilatura==2.0.0",
 ]
 
+# Optional keyless web search backend for search_web (opt-in: the
+# search/web_provider setting plus the privacy/allow_webrouter switch).
+WEBROUTER_REQUIREMENTS = ["webrouter>=0.18"]
+
 # No module under services/src or native/src imports these (verified
 # by test: grep for pyautogui/pygetwindow/pyscreeze finds nothing), so
 # they stay Linux-gated AND out of the desktop release aggregate until
@@ -373,6 +377,7 @@ def _base_extras_require() -> dict[str, list[str]]:
         "openvoice_tw": OPENVOICE_TW_REQUIREMENTS,
         "gruut_support": GRUUT_SUPPORT_REQUIREMENTS,
         "search": SEARCH_REQUIREMENTS,
+        "webrouter": WEBROUTER_REQUIREMENTS,
         "computer_use": COMPUTER_USE_REQUIREMENTS,
         "computer-use": COMPUTER_USE_REQUIREMENTS,
     }

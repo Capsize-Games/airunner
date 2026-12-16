@@ -13,7 +13,10 @@ from airunner_services.llm.tools.research_validation_tools_helpers import (
 	prompt_content_rejection_reason,
 )
 from airunner_common.settings import AIRUNNER_LOG_LEVEL
-from airunner_services.downloads.policy import is_duckduckgo_allowed
+from airunner_services.downloads.policy import (
+	is_duckduckgo_allowed,
+	is_webrouter_allowed,
+)
 from airunner_services.utils.application.get_logger import get_logger
 from airunner_services.utils.application.log_hygiene import (
 	fingerprint_value,
@@ -25,6 +28,12 @@ logger = get_logger(__name__, AIRUNNER_LOG_LEVEL)
 _last_search_time = 0
 _SEARCH_COOLDOWN = 2.0
 _cooldown_lock = threading.Lock()
+
+# Local setting that picks the web search backend for search_web.
+# "duckduckgo" (default) or "webrouter" (opt-in, keyless; also needs the
+# privacy/allow_webrouter switch and the optional "webrouter" extra).
+WEB_SEARCH_PROVIDER_KEY = "search/web_provider"
+_WEB_SEARCH_PROVIDERS = ("duckduckgo", "webrouter")
 
 
 def _respect_search_cooldown(search_label: str) -> None:
@@ -94,6 +103,26 @@ def _duckduckgo_web_results(query: str, num_results: int = 10) -> list[dict]:
 	)
 
 	provider = DuckDuckGoProvider()
+	return _run_provider_coro(
+		lambda: provider.search(query, num_results=num_results)
+	)
+
+
+def _web_search_provider() -> str:
+	"""Return the configured web search backend, DuckDuckGo by default."""
+	from airunner_services.config.local_settings_store import get_setting
+
+	value = get_setting(WEB_SEARCH_PROVIDER_KEY, "duckduckgo").strip().lower()
+	return value if value in _WEB_SEARCH_PROVIDERS else "duckduckgo"
+
+
+def _webrouter_web_results(query: str, num_results: int = 10) -> list[dict]:
+	"""Return keyless WebRouter web results for one query."""
+	from airunner_services.tools.search_providers.webrouter_provider import (
+		WebRouterProvider,
+	)
+
+	provider = WebRouterProvider()
 	return _run_provider_coro(
 		lambda: provider.search(query, num_results=num_results)
 	)
@@ -185,7 +214,17 @@ def search_web(
 ) -> str:
 	"""Search the internet for information using DuckDuckGo."""
 
-	if not is_duckduckgo_allowed():
+	provider_name = _web_search_provider()
+	if provider_name == "webrouter":
+		allowed = is_webrouter_allowed()
+		provider_label = "WebRouter"
+		fetch_results = _webrouter_web_results
+	else:
+		allowed = is_duckduckgo_allowed()
+		provider_label = "DuckDuckGo"
+		fetch_results = _duckduckgo_web_results
+
+	if not allowed:
 		logger.info("Web search disabled by privacy settings")
 		return {
 			"results": [],
@@ -204,23 +243,24 @@ def search_web(
 			summarize_text(query, label="query"),
 		)
 
-		ddg_results = _duckduckgo_web_results(query, num_results=10)
-		raw_result_count = len(ddg_results)
-		ddg_results = _filter_injection_search_results(
-			ddg_results, "web search result"
+		web_results = fetch_results(query, num_results=10)
+		raw_result_count = len(web_results)
+		web_results = _filter_injection_search_results(
+			web_results, "web search result"
 		)
 		logger.info(
-			"Retained %d DuckDuckGo results; filtered %d matching known patterns",
-			len(ddg_results),
-			raw_result_count - len(ddg_results),
+			"Retained %d %s results; filtered %d matching known patterns",
+			len(web_results),
+			provider_label,
+			raw_result_count - len(web_results),
 		)
 
-		if not ddg_results:
-			logger.warning("Empty DuckDuckGo results list")
+		if not web_results:
+			logger.warning("Empty %s results list", provider_label)
 			return {"results": []}
 
-		formatted = _format_web_results(query, ddg_results)
-		return {"results": ddg_results, "summary": formatted}
+		formatted = _format_web_results(query, web_results)
+		return {"results": web_results, "summary": formatted}
 	except Exception as exc:
 		logger.error("Web search error: %s", exc, exc_info=True)
 		return f"Error searching web: {str(exc)}"
