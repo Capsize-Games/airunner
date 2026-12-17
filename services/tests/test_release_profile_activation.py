@@ -68,7 +68,8 @@ def test_docker_default_uses_release_profile_and_blocks_vendor_profiles_early() 
     apt_install = dockerfile.index("apt-get update && apt-get install")
     assert guard < apt_install
     assert "reviewed Docker inputs cover only AIRUNNER_INSTALL_PROFILES=linux-release" in dockerfile
-    assert "profile_match 'stt-native|tts-python-core|linux-release" in dockerfile
+    assert "ffmpeg libsndfile1 portaudio19-dev" in dockerfile
+    assert "pulseaudio libasound2-dev" in dockerfile
     assert "--no-index --find-links=/tmp/release-inputs/runtime" in dockerfile
     assert "pip-26.2.2-py3-none-any.whl" in dockerfile
     assert "https://bootstrap.pypa.io/get-pip.py" not in dockerfile

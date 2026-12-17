@@ -71,17 +71,11 @@ RUN --network=none \
 # release-planning/services/input-reviews/docker-os-closure-24.04.md. Do not
 # extend this list without updating that review.
 RUN set -e; \
-    profile_match() { \
-        printf '%s' ",${AIRUNNER_INSTALL_PROFILES}," | \
-            grep -Eq ",($1),"; \
-    }; \
     packages="software-properties-common curl wget git build-essential"; \
     packages="$packages cmake pkg-config libprotobuf-dev"; \
     packages="$packages protobuf-compiler"; \
-    if profile_match 'stt-native|tts-python-core|linux-release|headless|desktop|all|all_dev|all_native|all_dev_native'; then \
-        packages="$packages ffmpeg libsndfile1 portaudio19-dev"; \
-        packages="$packages pulseaudio libasound2-dev"; \
-    fi; \
+    packages="$packages ffmpeg libsndfile1 portaudio19-dev"; \
+    packages="$packages pulseaudio libasound2-dev"; \
     apt-get update && apt-get install -y $packages && \
     rm -rf /var/lib/apt/lists/*
 

@@ -46,9 +46,10 @@ Python toolchain (separate mutable origin):
 1. Record the exact resolved versions, archive sizes, SHA-256 values and
    authenticated index identities for every retained package above.
 2. ~~Remove the unreachable `mecab` branch~~ — done 2026-12-02
-   (dead branch deleted from `Dockerfile`). Remaining: collapse the
-   vestigial `profile_match` conditional to the unconditional
-   `linux-release` set, or record why each entry is retained.
+   (dead branch deleted from `Dockerfile`). ~~Collapse the vestigial
+   `profile_match` conditional to the unconditional `linux-release` set~~
+   — done 2026-12-17. Remaining: record per-package retention rationale
+   for audio/build packages when pinning the offline closure.
 3. Stage the retained `.deb` set before the image build and install it
    offline (`--no-download`, hash-checked), rejecting missing, changed or
    unsupported inputs before their package scripts run.
