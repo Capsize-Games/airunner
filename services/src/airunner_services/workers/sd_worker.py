@@ -221,9 +221,9 @@ class SDSignalHandlersMixin:
             return
         if self._model_manager is None:
             return
-        if self.__requested_action is ModelAction.CLEAR:
+        if self._requested_action is ModelAction.CLEAR:
             self.on_unload_art_signal()
-        self.__requested_action = ModelAction.NONE
+        self._requested_action = ModelAction.NONE
 
     def start_worker_thread(self) -> None:
         """Start the worker thread and load the model when enabled."""
@@ -1214,7 +1214,7 @@ class SDWorker(
 		)
 		super().__init__()
 		apply_cudnn_benchmark(self.memory_settings)
-		self.__requested_action = ModelAction.NONE
+		self._requested_action = ModelAction.NONE
 		self._threads = []
 		self._workers = []
 

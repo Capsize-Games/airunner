@@ -109,3 +109,26 @@ def test_internal_sidecar_launchers_enforce_loopback_auth(
         assert "AIRUNNER_API_KEY" not in env
         assert env["AIRUNNER_REQUIRE_API_KEY"] == "0"
         assert env["AIRUNNER_INSECURE_NO_AUTH"] == "0"
+
+
+def test_sd_signal_handler_uses_shared_requested_action_attr() -> None:
+    """SDSignalHandlersMixin reads SDWorker _requested_action cleanly."""
+    from airunner_common.contract_enums import ModelType
+    from airunner_services.workers.sd_worker import (
+        ModelAction,
+        SDSignalHandlersMixin,
+    )
+
+    class DummyWorker(SDSignalHandlersMixin):
+        def __init__(self) -> None:
+            self._model_manager = object()
+            self._requested_action = ModelAction.CLEAR
+            self.unloaded = False
+
+        def on_unload_art_signal(self) -> None:
+            self.unloaded = True
+
+    worker = DummyWorker()
+    worker.on_model_status_changed_signal({"model": ModelType.SD})
+    assert worker.unloaded is True
+    assert worker._requested_action is ModelAction.NONE
