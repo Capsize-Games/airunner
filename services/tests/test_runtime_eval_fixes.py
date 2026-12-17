@@ -17,6 +17,18 @@ from airunner_services.llm.managers.mixins.node_prompt_assembly_helper import (
     NodePromptAssemblyHelper,
 )
 from airunner_services.llm.workflow_manager import _build_token_counter
+from airunner_services.runtimes.art_daemon_runtime_settings import (
+    resolve_art_daemon_runtime_settings,
+)
+from airunner_services.runtimes.sidecar_art_launcher import (
+    SidecarArtLauncher,
+)
+from airunner_services.runtimes.sidecar_tts_launcher import (
+    SidecarTTSLauncher,
+)
+from airunner_services.runtimes.tts_daemon_runtime_settings import (
+    resolve_tts_daemon_runtime_settings,
+)
 
 
 def test_resolve_max_history_tokens_scales_with_model_context() -> None:
@@ -80,3 +92,20 @@ def test_database_models_configure_mappers_with_file_logging_enabled() -> None:
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+def test_internal_sidecar_launchers_enforce_loopback_auth(
+    monkeypatch, tmp_path
+) -> None:
+    """Art/TTS sidecars strip parent API keys and enforce loopback auth."""
+    monkeypatch.setenv("AIRUNNER_REQUIRE_API_KEY", "1")
+    monkeypatch.setenv("AIRUNNER_API_KEY", "parent-secret-token")
+    monkeypatch.setenv("AIRUNNER_INSECURE_NO_AUTH", "1")
+    monkeypatch.setenv("AIRUNNER_BASE_PATH", str(tmp_path))
+
+    art = SidecarArtLauncher(resolve_art_daemon_runtime_settings())
+    tts = SidecarTTSLauncher(resolve_tts_daemon_runtime_settings())
+    for env in (art._environment(), tts._environment()):
+        assert "AIRUNNER_API_KEY" not in env
+        assert env["AIRUNNER_REQUIRE_API_KEY"] == "0"
+        assert env["AIRUNNER_INSECURE_NO_AUTH"] == "0"

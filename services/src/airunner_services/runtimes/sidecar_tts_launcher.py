@@ -233,9 +233,12 @@ class SidecarTTSLauncher:
         layout.ensure_exists()
         environment = os.environ.copy()
         environment.update(layout.as_environment(self._config_path))
+        environment.pop("AIRUNNER_API_KEY", None)
         environment.update(
             {
                 "AIRUNNER_HEADLESS": "1",
+                "AIRUNNER_REQUIRE_API_KEY": "0",
+                "AIRUNNER_INSECURE_NO_AUTH": "0",
                 "AIRUNNER_HTTP_HOST": self.settings.host,
                 "AIRUNNER_HTTP_PORT": str(self.settings.port),
                 "AIRUNNER_LLM_ON": "0",
