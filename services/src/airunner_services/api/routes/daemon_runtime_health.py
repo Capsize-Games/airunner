@@ -12,7 +12,11 @@ from airunner_services.database.models.llm_generator_settings import (
     LLMGeneratorSettings,
 )
 from airunner_services.runtimes.base import RuntimeClient
-from airunner_services.runtimes.contracts import RuntimeHealthStatus, RuntimeKind
+from airunner_services.runtimes.contracts import (
+    RuntimeHealthStatus,
+    RuntimeKind,
+    RuntimeMode,
+)
 from airunner_services.utils.application import get_logger
 
 logger = get_logger(__name__, AIRUNNER_LOG_LEVEL)
@@ -75,7 +79,10 @@ def prefer_local_llm_worker_status(
     metadata: dict[str, Any],
 ) -> tuple[str, str, dict[str, Any], bool]:
     """Prefer the daemon's live local LLM worker status when available."""
-    if client.descriptor.runtime is not RuntimeKind.LLM:
+    if (
+        client.descriptor.runtime is not RuntimeKind.LLM
+        or client.descriptor.mode is RuntimeMode.SIDECAR
+    ):
         return status, details, metadata, False
     worker_status = local_llm_worker_status(request)
     override = {
