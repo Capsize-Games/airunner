@@ -25,6 +25,9 @@ _REPOSITORY = "Capsize-Games/airunner"
 _WORKFLOW = ".github/workflows/pypi-dispatch.yml"
 _PROMOTION_JOB = "publish-release-assets"
 _MANIFEST_ASSET = "airunner-apt-release.json"
+_CORE_WORKFLOW = ".github/workflows/core-debian-candidate.yml"
+_CORE_PROMOTION_JOB = "publish-core-release"
+_CORE_MANIFEST_ASSET = "airunner-core-release.json"
 _MAX_CANDIDATES_PER_POLL = 20
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _HEX_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -45,6 +48,33 @@ _REQUIRED_MANIFEST_KEYS = {
     "filename",
     "size",
     "sha256",
+}
+
+
+_REQUIRED_CORE_MANIFEST_KEYS = {
+    "schema_version",
+    "profile",
+    "tag",
+    "source_sha",
+    "workflow",
+    "promotion_workflow_run_id",
+    "candidate_workflow_run_id",
+    "candidate_run_attempt",
+    "debian_filename",
+    "debian_sha256",
+    "debian_version",
+    "architecture",
+    "requirements_sha256",
+    "lock_sha256",
+    "build_status",
+    "clean_install_smoke",
+    "upgrade_smoke",
+    "upgrade_validation_sha256",
+    "clean_install_validation_sha256",
+    "notices_path",
+    "notices_sha256",
+    "candidate_run_receipt_sha256",
+    "scope",
 }
 
 
@@ -306,6 +336,60 @@ def _strict_json_object(data: bytes) -> dict[str, Any]:
     return value
 
 
+def validate_core_manifest(
+    manifest: Any,
+    *,
+    release: dict[str, Any],
+    run: dict[str, Any],
+    run_jobs: Any,
+    expected_run_id: int,
+    deb_size: int,
+) -> dict[str, Any]:
+    """Validate one CORE Debian release manifest and normalize its shape."""
+    if (
+        not isinstance(manifest, dict)
+        or set(manifest) != _REQUIRED_CORE_MANIFEST_KEYS
+    ):
+        raise PublisherError("CORE Debian release manifest shape is invalid")
+    if (
+        isinstance(manifest["schema_version"], bool)
+        or manifest["schema_version"] != 1
+        or manifest["profile"] != "linux-services-core"
+        or manifest["workflow"] != _CORE_WORKFLOW
+        or manifest["build_status"] != "passed"
+        or manifest["clean_install_smoke"] != "passed"
+        or manifest["upgrade_smoke"] != "passed"
+    ):
+        raise PublisherError("CORE Debian release manifest checks are incomplete")
+    if isinstance(deb_size, bool) or not isinstance(deb_size, int):
+        raise PublisherError("CORE Debian release asset size is invalid")
+    normalized = {
+        "schema": 2,
+        "repository": _REPOSITORY,
+        "tag": manifest["tag"],
+        "source_commit": manifest["source_sha"],
+        "workflow": _CORE_WORKFLOW,
+        "workflow_event": "workflow_dispatch",
+        "promotion_job": _CORE_PROMOTION_JOB,
+        "workflow_run_id": manifest["promotion_workflow_run_id"],
+        "package": "airunner",
+        "version": manifest["debian_version"],
+        "architecture": manifest["architecture"],
+        "filename": manifest["debian_filename"],
+        "size": deb_size,
+        "sha256": manifest["debian_sha256"],
+    }
+    return _validate_normalized_manifest(
+        normalized,
+        release=release,
+        run=run,
+        run_jobs=run_jobs,
+        expected_run_id=expected_run_id,
+        expected_workflow=_CORE_WORKFLOW,
+        expected_promotion_job=_CORE_PROMOTION_JOB,
+    )
+
+
 def validate_manifest(
     manifest: Any,
     *,
@@ -317,6 +401,27 @@ def validate_manifest(
     """Bind release, successful workflow run, source commit, and .deb bytes."""
     if not isinstance(manifest, dict) or set(manifest) != _REQUIRED_MANIFEST_KEYS:
         raise PublisherError("Debian release manifest shape is invalid")
+    return _validate_normalized_manifest(
+        manifest,
+        release=release,
+        run=run,
+        run_jobs=run_jobs,
+        expected_run_id=expected_run_id,
+        expected_workflow=_WORKFLOW,
+        expected_promotion_job=_PROMOTION_JOB,
+    )
+
+
+def _validate_normalized_manifest(
+    manifest: dict[str, Any],
+    *,
+    release: dict[str, Any],
+    run: dict[str, Any],
+    run_jobs: Any,
+    expected_run_id: int,
+    expected_workflow: str,
+    expected_promotion_job: str,
+) -> dict[str, Any]:
     if not isinstance(release, dict) or not isinstance(run, dict):
         raise PublisherError("GitHub release or workflow metadata is invalid")
     if (
@@ -341,9 +446,9 @@ def validate_manifest(
     ):
         raise PublisherError("release tag, source, or Debian version disagrees")
     if (
-        manifest["workflow"] != _WORKFLOW
+        manifest["workflow"] != expected_workflow
         or manifest["workflow_event"] != "workflow_dispatch"
-        or manifest["promotion_job"] != _PROMOTION_JOB
+        or manifest["promotion_job"] != expected_promotion_job
     ):
         raise PublisherError("release manifest names an unexpected workflow")
     run_id = manifest["workflow_run_id"]
@@ -351,7 +456,7 @@ def validate_manifest(
         raise PublisherError("release manifest workflow run does not match")
     if (
         run.get("id") != expected_run_id
-        or run.get("path") != _WORKFLOW
+        or run.get("path") != expected_workflow
         or run.get("event") != "workflow_dispatch"
         or run.get("head_sha") != sha
         or run.get("status") != "completed"
@@ -361,7 +466,7 @@ def validate_manifest(
     jobs = run_jobs.get("jobs") if isinstance(run_jobs, dict) else None
     promotion_jobs = [
         job for job in jobs
-        if isinstance(job, dict) and job.get("name") == _PROMOTION_JOB
+        if isinstance(job, dict) and job.get("name") == expected_promotion_job
     ] if isinstance(jobs, list) else []
     if len(promotion_jobs) != 1 or (
         promotion_jobs[0].get("status") != "completed"
@@ -586,7 +691,11 @@ def _download_candidate(config: Config) -> tuple[dict[str, Any], Path] | None:
         assets = release.get("assets")
         if not isinstance(assets, list):
             raise PublisherError("GitHub release asset list is invalid")
-        manifests = [item for item in assets if isinstance(item, dict) and item.get("name") == _MANIFEST_ASSET]
+        manifests = [
+            item for item in assets
+            if isinstance(item, dict)
+            and item.get("name") in {_MANIFEST_ASSET, _CORE_MANIFEST_ASSET}
+        ]
         if not manifests:
             continue
         inspected_candidates += 1
@@ -594,6 +703,7 @@ def _download_candidate(config: Config) -> tuple[dict[str, Any], Path] | None:
             break
         if len(manifests) != 1:
             raise PublisherError("release has duplicate Debian manifests")
+        is_core_manifest = manifests[0].get("name") == _CORE_MANIFEST_ASSET
         try:
             raw = _asset_bytes(manifests[0], limit=256 * 1024)
             manifest_digest = manifests[0].get("digest")
@@ -602,7 +712,10 @@ def _download_candidate(config: Config) -> tuple[dict[str, Any], Path] | None:
             manifest = _strict_json_object(raw)
         except PublisherError:
             raise
-        run_id = manifest.get("workflow_run_id") if isinstance(manifest, dict) else None
+        run_id_key = (
+            "promotion_workflow_run_id" if is_core_manifest else "workflow_run_id"
+        )
+        run_id = manifest.get(run_id_key) if isinstance(manifest, dict) else None
         if isinstance(run_id, bool) or not isinstance(run_id, int):
             raise PublisherError("Debian release manifest run id is invalid")
         run = _api_json(f"{config.api_base}/actions/runs/{run_id}")
@@ -613,10 +726,27 @@ def _download_candidate(config: Config) -> tuple[dict[str, Any], Path] | None:
         run_jobs = _api_json(
             f"{config.api_base}/actions/runs/{run_id}/jobs?per_page=100"
         )
-        candidate = validate_manifest(
-            manifest, release=release, run=run, run_jobs=run_jobs,
-            expected_run_id=run_id
-        )
+        if is_core_manifest:
+            deb_name = manifest.get("debian_filename")
+            deb_matches = [
+                item for item in assets
+                if isinstance(item, dict) and item.get("name") == deb_name
+            ]
+            if len(deb_matches) != 1:
+                raise PublisherError("release is missing its exact Debian package asset")
+            candidate = validate_core_manifest(
+                manifest,
+                release=release,
+                run=run,
+                run_jobs=run_jobs,
+                expected_run_id=run_id,
+                deb_size=deb_matches[0].get("size"),
+            )
+        else:
+            candidate = validate_manifest(
+                manifest, release=release, run=run, run_jobs=run_jobs,
+                expected_run_id=run_id
+            )
         debs = [
             item for item in assets
             if isinstance(item, dict) and item.get("name") == candidate["filename"]

@@ -41,12 +41,18 @@ the replacement and enables the polling timer. It does not publish a package.
 Only one dispatch promotes a tag at a time: `pypi-dispatch.yml` serializes
 promotion runs per ref (`concurrency: release-promotion-${{ github.ref }}`),
 so concurrent dispatches queue instead of racing the draft/attach/publish
-sequence for an immutable release. The host publisher additionally accepts a
-package only when the exact `pypi-dispatch.yml` dispatch run and its
-`publish-release-assets` job completed successfully for that tag and commit,
-the annotated tag points to the recorded commit, the release is stable and
-immutable, and GitHub's release asset digest matches the manifest
-(`packaging/apt/release_manifest.py`, schema 2).
+sequence for an immutable release. The host publisher accepts an immutable
+stable release carrying either:
+
+- `airunner-core-release.json` (schema 1) promoted by
+  `.github/workflows/core-debian-candidate.yml` (`publish-core-release`), with
+  `build_status`, `clean_install_smoke`, and `upgrade_smoke` all `"passed"`, or
+- `airunner-apt-release.json` (schema 2) promoted by
+  `.github/workflows/pypi-dispatch.yml` (`publish-release-assets`).
+
+In both cases the publisher verifies the workflow run, promotion job,
+annotated tag commit on the default branch, immutable stable release state,
+and exact GitHub asset SHA-256 digest before staging or promoting.
 
 ## Debian runtime profile
 

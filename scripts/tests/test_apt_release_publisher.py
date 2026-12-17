@@ -753,3 +753,112 @@ def test_successful_transaction_recreates_only_configured_container_and_keeps_ne
     assert compose_calls == ["recreate"]
     assert json.loads((config.state_dir / "last-published.json").read_text())["tag"] == "v6.1.9"
     assert not list(config.repo_root.parent.glob(".airunner-apt-previous-*"))
+
+
+def _core_manifest() -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "profile": "linux-services-core",
+        "tag": "v6.1.27",
+        "source_sha": "b" * 40,
+        "workflow": ".github/workflows/core-debian-candidate.yml",
+        "promotion_workflow_run_id": 50026400775,
+        "candidate_workflow_run_id": 50024988387,
+        "candidate_run_attempt": 1,
+        "debian_filename": "airunner_6.1.27-1_amd64.deb",
+        "debian_sha256": hashlib.sha256(b"core-deb\n").hexdigest(),
+        "debian_version": "6.1.27-1",
+        "architecture": "amd64",
+        "requirements_sha256": "c" * 64,
+        "lock_sha256": "d" * 64,
+        "build_status": "passed",
+        "clean_install_smoke": "passed",
+        "upgrade_smoke": "passed",
+        "upgrade_validation_sha256": "e" * 64,
+        "clean_install_validation_sha256": "f" * 64,
+        "notices_path": "/usr/lib/airunner/legal",
+        "notices_sha256": "1" * 64,
+        "candidate_run_receipt_sha256": "2" * 64,
+        "scope": "frozen services CORE package",
+    }
+
+
+def _core_run() -> dict[str, object]:
+    return {
+        "id": 50026400775,
+        "path": ".github/workflows/core-debian-candidate.yml",
+        "event": "workflow_dispatch",
+        "head_branch": "v6.1.27",
+        "head_sha": "b" * 40,
+        "status": "completed",
+        "conclusion": "success",
+    }
+
+
+def _core_run_jobs() -> dict[str, object]:
+    return {
+        "jobs": [
+            {
+                "name": "publish-core-release",
+                "status": "completed",
+                "conclusion": "success",
+            }
+        ]
+    }
+
+
+def test_validate_core_manifest_accepts_verified_core_release() -> None:
+    """A verified CORE Debian release manifest normalizes to publisher shape."""
+    release = {
+        "tag_name": "v6.1.27",
+        "draft": False,
+        "prerelease": False,
+        "immutable": True,
+    }
+    normalized = publisher.validate_core_manifest(
+        _core_manifest(),
+        release=release,
+        run=_core_run(),
+        run_jobs=_core_run_jobs(),
+        expected_run_id=50026400775,
+        deb_size=9,
+    )
+    assert normalized["tag"] == "v6.1.27"
+    assert normalized["version"] == "6.1.27-1"
+    assert normalized["filename"] == "airunner_6.1.27-1_amd64.deb"
+    assert normalized["workflow"] == ".github/workflows/core-debian-candidate.yml"
+    assert normalized["promotion_job"] == "publish-core-release"
+    assert normalized["size"] == 9
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("clean_install_smoke", "failed"),
+        ("upgrade_smoke", "skipped"),
+        ("build_status", "failed"),
+        ("profile", "other"),
+        ("workflow", ".github/workflows/pypi-dispatch.yml"),
+    ],
+)
+def test_validate_core_manifest_rejects_unverified_checks(
+    field: str, value: object
+) -> None:
+    """CORE release promotion fails closed if any smoke or profile check fails."""
+    manifest = _core_manifest()
+    manifest[field] = value
+    release = {
+        "tag_name": "v6.1.27",
+        "draft": False,
+        "prerelease": False,
+        "immutable": True,
+    }
+    with pytest.raises(publisher.PublisherError):
+        publisher.validate_core_manifest(
+            manifest,
+            release=release,
+            run=_core_run(),
+            run_jobs=_core_run_jobs(),
+            expected_run_id=50026400775,
+            deb_size=9,
+        )
