@@ -44,7 +44,7 @@ DEVELOPMENT_REQUIREMENTS = [
     "responses>=0.25.0",
     "httpx>=0.27",
     "coverage==7.8.0",
-    "black==26.3.1",
+    "black==26.10.1",
     "pyinstaller==6.12.0",
     "flake8==7.2.0",
     "mypy==1.16.0",
