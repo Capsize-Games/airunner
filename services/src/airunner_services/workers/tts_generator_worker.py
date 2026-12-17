@@ -7,8 +7,6 @@ import threading
 from typing import Any, Dict, Optional, Type
 from uuid import uuid4
 
-import soundfile as sf
-
 from airunner_common.contract_enums import (
 	LLMActionType,
 	ModelStatus,
@@ -974,6 +972,8 @@ class TTSGeneratorWorker(TTSStreamSignalsMixin, TTSDaemonAccessMixin, Worker):
 
 	@staticmethod
 	def _decode_daemon_audio(audio_bytes: bytes):
+		import soundfile as sf
+
 		audio, _sample_rate = sf.read(io.BytesIO(audio_bytes), dtype="float32")
 		if getattr(audio, "ndim", 1) > 1:
 			return audio[:, 0]

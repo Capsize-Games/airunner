@@ -207,3 +207,27 @@ def test_handle_generation_results_does_not_mutate_pipeline_data() -> None:
     data = {"prompt": "hello", "num_images_per_prompt": 2}
     assert DummyMgr()._handle_generation_results(data, {"images": [object()]})
     assert "current_prompt" not in data
+
+
+def test_local_fallback_tts_loads_espeak_cli_without_worker(
+    monkeypatch,
+) -> None:
+    """Headless eSpeak load/unload succeeds via CLI when worker is absent."""
+    from airunner_services.ipc.messages import EnvelopeStatus
+    from airunner_services.runtimes.local_fallback import (
+        LocalFallbackTTSClient,
+    )
+
+    client = LocalFallbackTTSClient(
+        signal_source=SimpleNamespace(emit_signal=lambda *a, **k: None)
+    )
+    monkeypatch.setattr(
+        client._espeak_cli_renderer, "catalogue", lambda: ("en",)
+    )
+    loaded = client._load_model("req-espeak", "Espeak")
+    assert loaded.status is EnvelopeStatus.SUCCEEDED
+    assert client._espeak_cli_ready is True
+
+    unloaded = client._unload_model("req-espeak-off")
+    assert unloaded.status is EnvelopeStatus.SUCCEEDED
+    assert client._espeak_cli_ready is False

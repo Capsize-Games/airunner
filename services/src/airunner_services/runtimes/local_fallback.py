@@ -624,21 +624,47 @@ class LocalFallbackTTSClient(LocalFallbackTTSHealthMixin, _SignalRuntimeClient):
         requested_model_type: Optional[str] = None,
     ) -> ResponseEnvelope:
         """Enable and load the local TTS model."""
-
-        if is_deferred_tts_model_type(
+        selected_model = (
             requested_model_type or os.environ.get("AIRUNNER_TTS_MODEL_TYPE")
-        ):
+        )
+        if is_deferred_tts_model_type(selected_model):
             return self._failure_response(
                 request_id,
                 TTS_BACKEND_UNAVAILABLE_CODE,
                 OPENVOICE_DEFERRED_DETAILS,
             )
 
+        is_espeak = self._is_espeak_model_type(selected_model)
         worker = self._headless_tts_worker()
         if worker is not None:
-            return self._load_model_on_worker(request_id, worker)
+            response = self._load_model_on_worker(request_id, worker)
+            if response.status is EnvelopeStatus.SUCCEEDED or not is_espeak:
+                return response
+            return self._load_espeak_cli(request_id)
+
+        if is_espeak:
+            return self._load_espeak_cli(request_id)
 
         return self._wait_for_tts_load(request_id)
+
+    def _load_espeak_cli(self, request_id: str) -> ResponseEnvelope:
+        """Mark the headless eSpeak NG CLI renderer loaded after probing it."""
+        from airunner_common.contract_enums import ModelStatus
+
+        try:
+            self._espeak_cli_renderer.catalogue()
+        except EspeakRenderError as exc:
+            return self._failure_response(
+                request_id, "tts_load_failed", str(exc)
+            )
+        self._espeak_cli_ready = True
+        self._cache_status(ModelStatus.LOADED)
+        return ResponseEnvelope(
+            request_id=request_id,
+            status=EnvelopeStatus.SUCCEEDED,
+            payload={"model_status": _model_status_value(ModelStatus.LOADED)},
+            metadata=self._status_metadata(),
+        )
 
     def _load_model_on_worker(
         self, request_id: str, worker
@@ -712,6 +738,18 @@ class LocalFallbackTTSClient(LocalFallbackTTSHealthMixin, _SignalRuntimeClient):
         """Disable and unload the local TTS model."""
         from airunner_common.contract_enums import ModelStatus, SignalCode
 
+        was_espeak_cli = bool(self._espeak_cli_ready)
+        self._espeak_cli_ready = False
+        if was_espeak_cli:
+            self._cache_status(ModelStatus.UNLOADED)
+            return ResponseEnvelope(
+                request_id=request_id,
+                status=EnvelopeStatus.SUCCEEDED,
+                payload={
+                    "model_status": _model_status_value(ModelStatus.UNLOADED)
+                },
+                metadata=self._status_metadata(),
+            )
         worker = self._headless_tts_worker()
         if worker is not None:
             unload_tts = getattr(worker, "_unload_tts", None)
