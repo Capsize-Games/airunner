@@ -153,6 +153,7 @@ exclude_modules = [
     "tornado",
     "trafilatura",
     "twisted",
+    "web_router",
 ]
 
 # Product features that need a separately provisioned model/native runtime do
