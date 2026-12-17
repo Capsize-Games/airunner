@@ -1,3 +1,20 @@
+airunner (6.1.28-1) unstable; urgency=medium
+
+  * Remediate all 22 open CodeQL alerts (path-injection, emoji regex range,
+    and URL-substring checks; #239-#262).
+  * Fix full GPU offload for llama.cpp b9523 (999 layers), scale 32k chat
+    history budget with sidecar /tokenize counting, and avoid premature ORM
+    mapper init when AIRUNNER_SAVE_LOG_TO_FILE=1 (#2149, #2147).
+  * Fix internal art/TTS sidecar loopback auth, SDWorker mixin attribute
+    name-mangling, multi-image num_images>1 batching and sidecar result
+    fetching, headless eSpeak CLI load/unload, sidecar LLM health/VRAM handoff
+    before art, and HandlerState.READY cleanup after CUDA OOM (#2122, #2453,
+    #2146).
+  * Accept verified CORE Debian release manifests in host APT publisher
+    (#2251) and collapse vestigial profile_match branch in Dockerfile (#2449).
+
+ -- Capsize LLC <contact@capsizegames.com>  Thu, 17 Dec 2026 05:34:01 -0700
+
 airunner (6.1.27-1) unstable; urgency=medium
 
   * Keep services-bundle-spec.toml importer_scoped aligned with reviewed
