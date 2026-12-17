@@ -1067,6 +1067,33 @@ class SidecarLLMClient(
 			metadata=self._metadata(),
 		)
 
+	def tokenize(
+		self,
+		text: str,
+		*,
+		expected_binding: Optional[str] = None,
+	) -> list[int]:
+		"""Tokenize text through the ready sidecar's active model."""
+		with self._active_requests_lock:
+			if (
+				expected_binding is not None
+				and self._bound_model_token != expected_binding
+			):
+				raise _SidecarRequestError(
+					"The local LLM runtime binding is no longer active"
+				)
+		if not self._launcher.is_ready():
+			raise _SidecarRequestError("The local LLM sidecar is not ready")
+		payload = {"content": text, "add_special": False}
+		with self._open_request(payload, endpoint_path="/tokenize") as resp:
+			data = json.loads(resp.read().decode("utf-8"))
+		tokens = data.get("tokens") if isinstance(data, dict) else None
+		if not isinstance(tokens, list):
+			raise _SidecarRequestError(
+				"The local LLM sidecar returned invalid token data"
+			)
+		return tokens
+
 	def _invoke_openai_request(
 		self,
 		request_id: str,

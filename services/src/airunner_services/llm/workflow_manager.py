@@ -44,6 +44,41 @@ class WorkflowState(TypedDict, total=False):
     workflow_continuation: bool
 
 
+def _message_text(message: Any) -> str:
+    """Extract plain text content from one message for token counting."""
+    content = getattr(message, "content", "")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = [
+            item.get("text", "") if isinstance(item, dict) else str(item)
+            for item in content
+        ]
+        return "\n".join(parts)
+    return str(content or "")
+
+
+def _build_token_counter(chat_model: Any) -> Callable[[Any], int]:
+    """Build a model-aware token counter with approximate fallback."""
+    def _count(messages: Any) -> int:
+        llama = getattr(chat_model, "_llama", None)
+        tokenize = getattr(llama, "tokenize", None)
+        if callable(tokenize):
+            items = messages if isinstance(messages, list) else [messages]
+            try:
+                total = 0
+                for msg in items:
+                    text = _message_text(msg)
+                    tokens = tokenize(text.encode("utf-8"))
+                    total += len(tokens) + 4
+                return total
+            except Exception:
+                pass
+        return count_tokens_approximately(messages)
+
+    return _count
+
+
 class WorkflowManager(
     ToolManagementMixin,
     ToolExecutionMixin,
@@ -75,7 +110,7 @@ class WorkflowManager(
         self._chat_model = chat_model
         self._tools = tools or []
         self._max_history_tokens = max_history_tokens
-        self._token_counter = lambda msgs: count_tokens_approximately(msgs)
+        self._token_counter = _build_token_counter(chat_model)
         self._conversation_id = conversation_id
         self._memory = DatabaseCheckpointSaver(conversation_id)
         self._response_format = None

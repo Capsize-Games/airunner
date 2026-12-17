@@ -87,6 +87,21 @@ class SidecarLlamaServerProxy:
 		"""Forward preformatted prompts through this adapter's model binding."""
 		return self._request("/v1/completions", payload)
 
+	def tokenize(self, prompt: bytes | str) -> list[int]:
+		"""Tokenize text using the sidecar's active model tokenizer."""
+		if self._binding_token is None:
+			raise RuntimeError(
+				"The selected LLM backend must be loaded before tokenizing"
+			)
+		text = (
+			prompt.decode("utf-8", errors="replace")
+			if isinstance(prompt, bytes)
+			else str(prompt)
+		)
+		return self._client.tokenize(
+			text, expected_binding=self._binding_token
+		)
+
 	def _request(self, endpoint_path: str, payload: dict[str, Any]) -> Any:
 		if self._binding_token is None:
 			raise RuntimeError(

@@ -61,7 +61,10 @@ def _settings(model_path: Path) -> LlamaCppRuntimeSettings:
     )
 
 
-@pytest.mark.parametrize("requested,cli_value", [(-1, "-2"), (-2, "-2"), (0, "0"), (8, "8")])
+@pytest.mark.parametrize(
+    "requested,cli_value",
+    [(-1, "999"), (-2, "999"), (0, "0"), (8, "8")],
+)
 def test_launcher_preserves_full_offload_intent_at_native_cli_boundary(
     tmp_path, requested, cli_value
 ):

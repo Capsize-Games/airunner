@@ -32,6 +32,7 @@ from airunner_services.api.loopback_token import (
 
 HealthOpener = Callable[..., Any]
 ProcessFactory = Callable[..., subprocess.Popen]
+FULL_GPU_OFFLOAD_LAYERS = 999
 
 
 class SidecarLauncher:
@@ -69,9 +70,14 @@ class SidecarLauncher:
 	def command(self) -> list[str]:
 		"""Build the llama-server command line for the current settings."""
 		model_path = self._required_model_path()
-		# Service negative values request full offload; the native CLI uses -1
-		# for auto placement and -2 for all layers, including appended MTP blocks.
-		gpu_layers = -2 if self.settings.n_gpu_layers < 0 else self.settings.n_gpu_layers
+		# Service negative values request full GPU offload. Native llama.cpp
+		# b9523 with --fit off mis-assigns layer 0 of Qwen3.5 Gated Delta Net
+		# models to CPU when passed -2 or 'all', breaking multi-batch streams.
+		gpu_layers = (
+			FULL_GPU_OFFLOAD_LAYERS
+			if self.settings.n_gpu_layers < 0
+			else self.settings.n_gpu_layers
+		)
 		command = [
 			self.settings.executable,
 			"--host",

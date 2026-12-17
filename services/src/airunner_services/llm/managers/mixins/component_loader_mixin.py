@@ -202,7 +202,7 @@ class ComponentLoaderMixin:
                 system_prompt=self.system_prompt,
                 chat_model=self._chat_model,
                 tools=tools_to_use,
-                max_history_tokens=8000,
+                max_history_tokens=self._resolve_max_history_tokens(),
                 conversation_id=None,
                 llm_settings=(
                     self.llm_settings
@@ -220,6 +220,14 @@ class ComponentLoaderMixin:
                 f"Error loading workflow manager: {e}", exc_info=True
             )
             self._workflow_manager = None
+
+    def _resolve_max_history_tokens(self) -> int:
+        """Derive the message-history budget from the loaded model context."""
+        n_ctx = getattr(self._chat_model, "n_ctx", None)
+        if isinstance(n_ctx, int) and n_ctx > 0:
+            reserve = min(1024, max(256, n_ctx // 16))
+            return max(512, n_ctx - reserve)
+        return 8000
 
     def _workflow_tools(self):
         """Return tools for one workflow run based on function calling."""

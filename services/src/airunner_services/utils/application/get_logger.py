@@ -16,15 +16,20 @@ from airunner_common.get_logger import set_log_base_path_resolver
 def _path_settings_resolver() -> str:
     """Return the user-configured persistent log base path.
 
-    Imported lazily so merely importing this shim never pulls in the database
-    layer (and the GUI process never registers this resolver at all).
+    Reads the ``path_settings`` table with SQLAlchemy Core so invoking the
+    logger during package imports never triggers premature ORM mapper
+    configuration before sibling relationship targets are imported.
     """
-    from airunner_services.database.models.path_settings import PathSettings
+    from sqlalchemy import select
 
-    settings = PathSettings.objects.first()
-    base_path = getattr(settings, "base_path", None)
+    from airunner_services.database.models.path_settings import PathSettings
+    from airunner_services.database.session import session_scope
+
+    stmt = select(PathSettings.__table__.c.base_path).limit(1)
+    with session_scope() as session:
+        base_path = session.execute(stmt).scalar_one_or_none()
     if base_path:
-        return base_path
+        return str(base_path)
     raise ValueError("PathSettings has no base_path")
 
 
