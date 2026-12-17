@@ -182,7 +182,9 @@ def test_provider_is_keyless_and_maps_results(monkeypatch) -> None:
         [
             ("https://python.org/downloads", "Download Python", "x" * 900),
             ("/go/v1/relative", "Relative link", "dropped"),
-            ("https://docs.python.org/3/", "", "", "Body text"),
+            ("https://", "Empty host", "dropped"),
+            ("javascript:alert(1)", "Bad scheme", "dropped"),
+            ("HTTPS://docs.python.org/3/", "", "", "Body text"),
         ],
     )
 
@@ -194,11 +196,45 @@ def test_provider_is_keyless_and_maps_results(monkeypatch) -> None:
     assert calls["closed"] is True
     assert [r["link"] for r in results] == [
         "https://python.org/downloads",
-        "https://docs.python.org/3/",
+        "HTTPS://docs.python.org/3/",
     ]
     assert len(results[0]["snippet"]) == 500
-    assert results[1]["title"] == "https://docs.python.org/3/"
+    assert results[1]["title"] == "HTTPS://docs.python.org/3/"
     assert results[1]["snippet"] == "Body text"
+
+
+def test_provider_handles_non_positive_limit_and_empty_response(
+    monkeypatch,
+) -> None:
+    from airunner_services.tools.search_providers import WebRouterProvider
+
+    calls = _install_fake_web_router(monkeypatch, [])
+    assert asyncio.run(WebRouterProvider().search("q", num_results=0)) == []
+    assert calls == {}
+    assert WebRouterProvider()._to_results(None, 5) == []
+
+
+def test_search_web_resolves_provider_once(
+    online, no_cooldown, monkeypatch
+) -> None:
+    providers = iter(["duckduckgo", "webrouter"])
+    monkeypatch.setattr(
+        web_tools, "_web_search_provider", lambda: next(providers)
+    )
+    monkeypatch.setattr(
+        web_tools,
+        "_duckduckgo_web_results",
+        lambda *_a, **_k: [_ordinary("https://a.test")],
+    )
+    monkeypatch.setattr(
+        web_tools,
+        "_webrouter_web_results",
+        lambda *_a, **_k: pytest.fail("provider must not switch mid-call"),
+    )
+
+    result = web_tools.search_web("ordinary query")
+
+    assert result["results"] == [_ordinary("https://a.test")]
 
 
 def test_provider_reports_missing_package(monkeypatch) -> None:

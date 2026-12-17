@@ -112,7 +112,8 @@ def _web_search_provider() -> str:
 	"""Return the configured web search backend, DuckDuckGo by default."""
 	from airunner_services.config.local_settings_store import get_setting
 
-	value = get_setting(WEB_SEARCH_PROVIDER_KEY, "duckduckgo").strip().lower()
+	raw = get_setting(WEB_SEARCH_PROVIDER_KEY, "duckduckgo")
+	value = str(raw or "duckduckgo").strip().lower()
 	return value if value in _WEB_SEARCH_PROVIDERS else "duckduckgo"
 
 
@@ -191,16 +192,16 @@ def validate_scrape_url(url: str) -> str:
 	return parsed.geturl()
 
 
-def _web_search_allowed() -> bool:
+def _web_search_allowed(provider: str) -> bool:
 	"""Return whether the chosen web search backend may be contacted."""
-	if _web_search_provider() == "webrouter":
+	if provider == "webrouter":
 		return is_webrouter_allowed()
 	return is_duckduckgo_allowed()
 
 
-def _web_search_fetcher():
+def _web_search_fetcher(provider: str):
 	"""Return the results function of the chosen web search backend."""
-	if _web_search_provider() == "webrouter":
+	if provider == "webrouter":
 		return _webrouter_web_results
 	return _duckduckgo_web_results
 
@@ -226,9 +227,10 @@ def _web_search_fetcher():
 def search_web(
 	query: Annotated[str, "Search query to look up on the internet"],
 ) -> str:
-	"""Search the internet for information using DuckDuckGo."""
+	"""Search the internet using the configured web search provider."""
 
-	if not _web_search_allowed():
+	provider = _web_search_provider()
+	if not _web_search_allowed(provider):
 		logger.info("Web search disabled by privacy settings")
 		return {
 			"results": [],
@@ -247,7 +249,7 @@ def search_web(
 			summarize_text(query, label="query"),
 		)
 
-		web_results = _web_search_fetcher()(query, num_results=10)
+		web_results = _web_search_fetcher(provider)(query, num_results=10)
 		raw_result_count = len(web_results)
 		web_results = _filter_injection_search_results(
 			web_results, "web search result"
