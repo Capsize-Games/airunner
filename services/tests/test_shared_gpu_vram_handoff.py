@@ -124,3 +124,46 @@ def test_unload_llm_before_art_raises_503_when_sidecar_unload_fails() -> None:
     with pytest.raises(HTTPException) as exc:
         asyncio.run(unload_llm_before_art(req, source="art_generate"))
     assert exc.value.status_code == 503
+
+
+def test_handle_generate_signal_resets_state_after_oom_error() -> None:
+    """An OOM in _generate must reset _current_state so later jobs run."""
+    from airunner_services.art.managers.stablediffusion.mixins import (
+        sd_image_generation_mixin as mod,
+    )
+
+    HandlerState = mod.HandlerState
+
+    class _DummySDManager(mod.SDImageGenerationMixin):
+        def __init__(self) -> None:
+            self._current_state = HandlerState.READY
+            self.scheduler_name = "Flow Match Euler"
+            self.logger = SimpleNamespace(
+                debug=lambda *a: None, info=lambda *a: None
+            )
+            self.calls = 0
+
+        def _load_scheduler(self, _name: str) -> None:
+            return None
+
+        def _clear_cached_properties(self) -> None:
+            return None
+
+        def handle_requested_action(self) -> None:
+            return None
+
+        def _generate(self) -> None:
+            self.calls += 1
+            self._current_state = HandlerState.GENERATING
+            if self.calls == 1:
+                raise RuntimeError("CUDA out of memory")
+
+    mgr = _DummySDManager()
+    req = SimpleNamespace(scheduler="Flow Match Euler")
+    with pytest.raises(RuntimeError, match="CUDA out of memory"):
+        mgr.handle_generate_signal({"image_request": req})
+    assert mgr._current_state is HandlerState.READY
+    assert mgr.image_request is None
+    mgr.handle_generate_signal({"image_request": req})
+    assert mgr.calls == 2
+    assert mgr._current_state is HandlerState.READY

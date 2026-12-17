@@ -89,14 +89,13 @@ class SDImageGenerationMixin:
                 self._generate()
             except ContentSafetyDenied as denied:
                 self._deny_generate(denied)
-            else:
+            finally:
                 self._current_state = HandlerState.READY
                 clear_memory()
+                self.image_request = None
+        else:
+            self.image_request = None
         self.handle_requested_action()
-
-        # Clear the image request so that we no longer
-        # use its values in the next request.
-        self.image_request = None
 
     def interrupt_image_generation(self):
         """
