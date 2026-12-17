@@ -1,3 +1,11 @@
+airunner (6.1.27-1) unstable; urgency=medium
+
+  * Keep services-bundle-spec.toml importer_scoped aligned with reviewed
+    warning-disposition evidence while retaining optional web_router
+    exclusion in services-core-bundle-spec.toml.
+
+ -- Capsize LLC <contact@capsizegames.com>  Thu, 17 Dec 2026 02:51:30 -0700
+
 airunner (6.1.26-1) unstable; urgency=medium
 
   * Exclude optional web_router module from the CORE Debian PyInstaller bundle

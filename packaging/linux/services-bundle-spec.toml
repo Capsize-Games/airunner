@@ -1299,8 +1299,6 @@ importer_scoped = [
     { module = "tsfile.constants", importers = ["datasets.packaged_modules.tsfile.tsfile"] },
     { module = "tvm_ffi", importers = ["torch._vendor.quack.cache.jit"] },
     { module = "uri_template", importers = ["jsonschema._format"] },
-    # webrouter is an opt-in optional extra; neither CORE nor linux-release installs it.
-    { module = "web_router", importers = ["airunner_services.tools.search_providers.webrouter_provider"] },
     { module = "webcolors", importers = ["jsonschema._format"] },
     { module = "xlstm", importers = ["transformers.models.xlstm.configuration_xlstm"] },
     { module = "xlstm.xlstm_large", importers = ["transformers.models.xlstm.modeling_xlstm"] },
