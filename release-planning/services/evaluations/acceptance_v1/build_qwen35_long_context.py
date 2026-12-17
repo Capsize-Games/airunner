@@ -38,7 +38,12 @@ def count(tokenizer, text: str) -> int:
 
 def repeat_near(tokenizer, prefix: str, repeated: str, suffix: str, target: int) -> str:
     """Choose a repeated filler count whose complete rendered text nears target."""
-    low, high = 0, max(2, target // max(1, count(tokenizer, repeated)) + 4)
+    # Headroom scales with target: BPE merges across filler junctions
+    # make joined text shorter than the sum of parts, so a fixed +4
+    # cap strands large targets below tolerance (issue #2149).
+    headroom = max(4, target // 200)
+    low = 0
+    high = max(2, target // max(1, count(tokenizer, repeated)) + headroom)
     while low < high:
         middle = (low + high + 1) // 2
         size = count(tokenizer, prefix + repeated * middle + suffix)
