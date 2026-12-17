@@ -132,3 +132,78 @@ def test_sd_signal_handler_uses_shared_requested_action_attr() -> None:
     worker.on_model_status_changed_signal({"model": ModelType.SD})
     assert worker.unloaded is True
     assert worker._requested_action is ModelAction.NONE
+
+
+def test_sidecar_art_result_payload_fetches_all_batch_images() -> None:
+    """SidecarArtClient fetches indexed /result/{job_id}/{i} for batches."""
+    import base64
+    from airunner_services.runtimes.sidecar_art_client import SidecarArtClient
+
+    seen_paths: list[str] = []
+    client = object.__new__(SidecarArtClient)
+
+    def fake_request(method: str, path: str, expect_json: bool = True):
+        assert method == "GET" and expect_json is False
+        seen_paths.append(path)
+        return f"png:{path}".encode("ascii")
+
+    client._request = fake_request
+    payload = client._result_payload("job-9", image_count=2)
+    assert seen_paths == ["/result/job-9/0", "/result/job-9/1"]
+    assert payload["image_count"] == 2
+    assert [base64.b64decode(x) for x in payload["images"]] == [
+        b"png:/result/job-9/0",
+        b"png:/result/job-9/1",
+    ]
+
+
+def test_local_fallback_art_batch_uses_single_sample_loop() -> None:
+    """API num_images=2 uses images_per_batch=2 with n_samples=1."""
+    from queue import Queue
+    from airunner_services.runtimes.contracts import ArtInvocationRequest
+    from airunner_services.runtimes.local_fallback import (
+        LocalFallbackArtClient,
+    )
+
+    client = object.__new__(LocalFallbackArtClient)
+    req = client._construct_image_request(
+        ArtInvocationRequest(prompt="test", num_images=2), {}, Queue()
+    )
+    assert req.n_samples == 1
+    assert req.images_per_batch == 2
+
+
+def test_handle_generation_results_does_not_mutate_pipeline_data() -> None:
+    """Export metadata must not leak into pipeline kwargs dict."""
+    from airunner_services.art.managers.stablediffusion.mixins import (
+        sd_image_generation_mixin as mod,
+    )
+
+    class DummyMgr(mod.SDImageGenerationMixin):
+        def __init__(self) -> None:
+            self.image_request = SimpleNamespace(steps=8, callback=None)
+            self.api = SimpleNamespace(
+                art=SimpleNamespace(final_progress_update=lambda total: None),
+                worker_response=lambda code, message: None,
+            )
+            self.queued: list[dict] = []
+            self.image_export_worker = SimpleNamespace(
+                add_to_queue=self.queued.append
+            )
+
+        def _apply_mandatory_output_gate(self, images):
+            return images
+
+        def _gate_nsfw_images(self, images):
+            return images, [False] * len(images)
+
+        def _build_export_data(self, nsfw_flags):
+            return {"current_prompt": "hello", "nsfw_detected": nsfw_flags}
+
+        def _build_image_response(self, data, images):
+            assert data["current_prompt"] == "hello"
+            return object(), None
+
+    data = {"prompt": "hello", "num_images_per_prompt": 2}
+    assert DummyMgr()._handle_generation_results(data, {"images": [object()]})
+    assert "current_prompt" not in data

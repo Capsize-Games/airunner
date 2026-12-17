@@ -208,20 +208,21 @@ class SDImageGenerationMixin:
                 total=self.image_request.steps
             )
 
-            data.update(self._build_export_data(nsfw_flags))
+            export_data = {**data, **self._build_export_data(nsfw_flags)}
 
             self.image_export_worker.add_to_queue(
                 {
                     "images": images,
-                    "data": data,
+                    "data": export_data,
                 }
             )
         else:
             images = images or []
             nsfw_flags = [False] * len(images)
+            export_data = data
 
         self._current_state = HandlerState.PREPARING_TO_GENERATE
-        response, code = self._build_image_response(data, images)
+        response, code = self._build_image_response(export_data, images)
         if self.image_request.callback:
             self.image_request.callback(response)
         self.api.worker_response(code=code, message=response)

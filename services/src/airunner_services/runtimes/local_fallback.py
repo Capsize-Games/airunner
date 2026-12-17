@@ -1217,7 +1217,7 @@ class LocalFallbackArtClient(LocalFallbackArtUnloadMixin, _SignalRuntimeClient):
             scale=invocation.cfg_scale,
             seed=invocation.seed or 42,
             random_seed=invocation.seed is None,
-            n_samples=invocation.num_images,
+            n_samples=1,
             images_per_batch=invocation.num_images,
             strength=_resolve_art_request_strength(metadata),
             width=invocation.width,

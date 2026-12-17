@@ -822,9 +822,10 @@ class SidecarArtClient(
 				"Timed out waiting for art response",
 			)
 		if terminal and finished and status == "completed":
+			count = max(1, int(response.get("image_count") or 1))
 			return (
 				messages.EnvelopeStatus.SUCCEEDED,
-				self._result_payload(job_id),
+				self._result_payload(job_id, image_count=count),
 				None,
 			)
 		if terminal and finished and status == "failed":
@@ -865,16 +866,24 @@ class SidecarArtClient(
 				"Art sidecar lacks physical execution completion status"
 			)
 
-	def _result_payload(self, job_id: str) -> dict[str, Any]:
-		"""Download one remote art result and encode it as base64 PNG."""
-		image_bytes = self._request(
-			"GET",
-			f"/result/{job_id}",
-			expect_json=False,
+	def _result_payload(
+		self, job_id: str, image_count: int = 1
+	) -> dict[str, Any]:
+		"""Download all remote art results and encode as base64 PNGs."""
+		paths = (
+			[f"/result/{job_id}"]
+			if image_count <= 1
+			else [f"/result/{job_id}/{idx}" for idx in range(image_count)]
 		)
+		encoded = [
+			base64.b64encode(
+				self._request("GET", path, expect_json=False)
+			).decode("ascii")
+			for path in paths
+		]
 		return {
-			"images": [base64.b64encode(image_bytes).decode("ascii")],
-			"image_count": 1,
+			"images": encoded,
+			"image_count": len(encoded),
 		}
 
 	def _loopback_headers(self) -> dict[str, str]:
