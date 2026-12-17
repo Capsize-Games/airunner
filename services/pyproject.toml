@@ -324,7 +324,7 @@ dependencies = [
 ]
 
 "webrouter" = [
-    "webrouter>=0.18,<0.19",
+    "webrouter>=0.19,<0.20",
 ]
 
 "computer-use" = [
