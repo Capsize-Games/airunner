@@ -58,7 +58,10 @@ class TestUwUChatCorsAndPna:
             "AIRUNNER_CORS_ORIGINS", "https://staging.uwuchat.com/"
         )
         app = create_app(enable_cors=True)
-        assert "https://staging.uwuchat.com" in app.state.allowed_origins
+        assert any(
+            origin == "https://staging.uwuchat.com"
+            for origin in app.state.allowed_origins
+        )
 
         monkeypatch.setenv("AIRUNNER_CORS_ORIGINS", "*")
         with pytest.raises(ValueError, match="wildcard CORS"):

@@ -32,23 +32,31 @@ def _safe_segment(value: str) -> bool:
 
 
 def _contained_child(root: Path, name: str) -> Optional[Path]:
-    """Resolve one child name and reject symlinks escaping its configured root.
+    """Find one direct child by name and reject symlinks escaping root.
 
-    The configured root is intentionally not constrained to AIRunner's default
-    model directory: operators may point the scanner at another cache. Only
-    children discovered beneath that root are confined to it.
+    Matches against existing entries from ``root.iterdir()`` rather than
+    constructing a path from ``name``, keeping user-supplied names out of
+    filesystem path operations. The configured root is intentionally not
+    constrained to AIRunner's default model directory: operators may point
+    the scanner at another cache.
     """
     if not _safe_segment(name):
         return None
     try:
         resolved_root = root.resolve()
-        child = root / name
-        resolved_child = child.resolve()
-        if not resolved_child.is_relative_to(resolved_root):
-            return None
+        entries = list(root.iterdir())
     except (OSError, RuntimeError, ValueError):
         return None
-    return child
+    for entry in entries:
+        if entry.name != name:
+            continue
+        try:
+            if entry.resolve().is_relative_to(resolved_root):
+                return entry
+        except (OSError, RuntimeError, ValueError):
+            return None
+        return None
+    return None
 
 
 def _resolves_within(path: Path, root: Path) -> bool:

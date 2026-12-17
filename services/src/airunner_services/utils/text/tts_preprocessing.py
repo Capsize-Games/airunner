@@ -32,6 +32,33 @@ def replace_unspeakable_characters(text: str) -> str:
     return text
 
 
+_EMOJI_CODEPOINT_RANGES: tuple[tuple[int, int], ...] = (
+    (0x1F000, 0x1F0FF),  # mahjong tiles, dominoes, playing cards
+    (0x1F100, 0x1F1FF),  # enclosed alphanumerics, flags
+    (0x1F200, 0x1F2FF),  # enclosed ideographs
+    (0x1F300, 0x1F5FF),  # misc symbols and pictographs, transport, map
+    (0x1F600, 0x1F64F),  # emoticons
+    (0x1F680, 0x1F6FF),  # transport and map symbols
+    (0x1F700, 0x1F77F),  # alchemical symbols
+    (0x1F780, 0x1F7FF),  # geometric shapes extended
+    (0x1F800, 0x1F8FF),  # supplemental arrows-C
+    (0x1F900, 0x1F9FF),  # supplemental symbols and pictographs
+    (0x1FA00, 0x1FA6F),  # chess symbols
+    (0x1FA70, 0x1FAFF),  # symbols and pictographs extended-A
+    (0x02600, 0x026FF),  # misc symbols (sun, warning, hearts)
+    (0x02700, 0x027BF),  # dingbats
+    (0x02B00, 0x02BFF),  # arrows and geometric shapes (stars)
+)
+_EMOJI_SINGLE_CODEPOINTS = frozenset({0x200D, 0x20E3, 0xFE0F})
+
+
+def _is_emoji_codepoint(codepoint: int) -> bool:
+    """Return True when ``codepoint`` is an emoji or emoji-plumbing scalar."""
+    if codepoint in _EMOJI_SINGLE_CODEPOINTS:
+        return True
+    return any(lo <= codepoint <= hi for lo, hi in _EMOJI_CODEPOINT_RANGES)
+
+
 def strip_emoji_characters(text: str) -> str:
     """Remove emoji code points before sending text to TTS.
 
@@ -42,30 +69,7 @@ def strip_emoji_characters(text: str) -> str:
     saw them (issue #2502). Keep the ranges explicit and stop well below
     ``U+2E80`` (CJK radicals) so script text survives.
     """
-    emoji_pattern = re.compile(
-        "["
-        "\U0001f000-\U0001f0ff"  # mahjong tiles, dominoes, playing cards
-        "\U0001f100-\U0001f1ff"  # enclosed alphanumerics, flags
-        "\U0001f200-\U0001f2ff"  # enclosed ideographs
-        "\U0001f300-\U0001f5ff"  # misc symbols and pictographs, transport, map
-        "\U0001f600-\U0001f64f"  # emoticons
-        "\U0001f680-\U0001f6ff"  # transport and map symbols
-        "\U0001f700-\U0001f77f"  # alchemical symbols
-        "\U0001f780-\U0001f7ff"  # geometric shapes extended
-        "\U0001f800-\U0001f8ff"  # supplemental arrows-C
-        "\U0001f900-\U0001f9ff"  # supplemental symbols and pictographs
-        "\U0001fa00-\U0001fa6f"  # chess symbols
-        "\U0001fa70-\U0001faff"  # symbols and pictographs extended-A
-        "\U00002600-\U000026ff"  # misc symbols (sun, warning, hearts)
-        "\U00002700-\U000027bf"  # dingbats
-        "\U00002b00-\U00002bff"  # arrows and geometric shapes (stars)
-        "\U0000200d"  # zero width joiner
-        "\U000020e3"  # combining enclosing keycap
-        "\U0000fe0f"  # variation selector-16
-        "]+",
-        flags=re.UNICODE,
-    )
-    return emoji_pattern.sub("", text)
+    return "".join(ch for ch in text if not _is_emoji_codepoint(ord(ch)))
 
 
 def replace_numbers_with_words(text: str) -> str:

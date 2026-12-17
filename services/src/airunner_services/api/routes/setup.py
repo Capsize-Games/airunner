@@ -69,7 +69,7 @@ def _resolve_base_path(raw: str) -> str:
     candidate = os.path.realpath(os.path.expanduser(raw or ""))
     for root in _allowed_base_roots():
         if candidate == root:
-            return candidate
+            return root
         if candidate.startswith(root + os.sep):
             raise HTTPException(
                 status_code=409,
