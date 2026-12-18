@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import functools
 import gzip
 import hashlib
 import json
@@ -673,8 +674,7 @@ def _download_candidate(config: Config) -> tuple[dict[str, Any], Path] | None:
             break
     else:
         raise PublisherError("GitHub release history exceeds the safety limit")
-    valid: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = []
-    inspected_candidates = 0
+    eligible: list[tuple[str, dict[str, Any], list[dict[str, Any]]]] = []
     for release in releases:
         if (
             not isinstance(release, dict)
@@ -698,6 +698,22 @@ def _download_candidate(config: Config) -> tuple[dict[str, Any], Path] | None:
         ]
         if not manifests:
             continue
+        eligible.append((tag_hint, release, manifests))
+
+    def _cmp_tag_desc(
+        left: tuple[str, dict[str, Any], list[dict[str, Any]]],
+        right: tuple[str, dict[str, Any], list[dict[str, Any]]],
+    ) -> int:
+        if left[0] == right[0]:
+            return 0
+        return -1 if _version_gt(left[0][1:], right[0][1:]) else 1
+
+    eligible.sort(key=functools.cmp_to_key(_cmp_tag_desc))
+
+    valid: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = []
+    inspected_candidates = 0
+    for _tag_hint, release, manifests in eligible:
+        assets = release["assets"]
         inspected_candidates += 1
         if inspected_candidates > _MAX_CANDIDATES_PER_POLL:
             break
@@ -758,6 +774,10 @@ def _download_candidate(config: Config) -> tuple[dict[str, Any], Path] | None:
             raise PublisherError("GitHub asset digest differs from the release manifest")
         _verify_remote_tag(config.api_base, candidate["tag"], candidate["source_commit"])
         valid.append((release, candidate, debs[0]))
+        # Eligible releases are sorted newest-first by validated tag version,
+        # so the first fully verified candidate is strictly newest; stopping
+        # here avoids exhausting the unauthenticated GitHub API rate limit.
+        break
     if not valid:
         return None
 

@@ -867,3 +867,123 @@ def test_validate_core_manifest_rejects_unverified_checks(
             expected_run_id=50026400775,
             deb_size=9,
         )
+
+
+def test_publish_sh_uses_world_readable_umask() -> None:
+    """Public apt metadata and pool files must be readable by _apt and nginx."""
+    script = (
+        Path(__file__).resolve().parents[2] / "packaging/apt/publish.sh"
+    ).read_text(encoding="utf-8")
+    assert "umask 022" in script
+    assert "umask 027" not in script
+
+
+def test_download_candidate_stops_after_newest_verified_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Polling inspects newest eligible tag first and skips older releases."""
+    new_bytes = b"deb-6.1.29\n"
+    new_sha = hashlib.sha256(new_bytes).hexdigest()
+    new_manifest = _core_manifest()
+    new_manifest["tag"] = "v6.1.29"
+    new_manifest["debian_version"] = "6.1.29-1"
+    new_manifest["debian_filename"] = "airunner_6.1.29-1_amd64.deb"
+    new_manifest["debian_sha256"] = new_sha
+    new_manifest["promotion_workflow_run_id"] = 9001
+    new_raw = json.dumps(new_manifest).encode("utf-8")
+
+    old_manifest = _core_manifest()
+    old_manifest["tag"] = "v6.1.28"
+    old_manifest["debian_version"] = "6.1.28-1"
+    old_manifest["debian_filename"] = "airunner_6.1.28-1_amd64.deb"
+    old_manifest["promotion_workflow_run_id"] = 8001
+
+    old_release = {
+        "tag_name": "v6.1.28",
+        "draft": False,
+        "prerelease": False,
+        "immutable": True,
+        "assets": [
+            {
+                "id": 101,
+                "name": "airunner-core-release.json",
+                "digest": "sha256:" + "0" * 64,
+            },
+            {
+                "id": 102,
+                "name": "airunner_6.1.28-1_amd64.deb",
+                "size": 9,
+                "digest": "sha256:" + "1" * 64,
+            },
+        ],
+    }
+    new_release = {
+        "tag_name": "v6.1.29",
+        "draft": False,
+        "prerelease": False,
+        "immutable": True,
+        "assets": [
+            {
+                "id": 201,
+                "name": "airunner-core-release.json",
+                "digest": f"sha256:{hashlib.sha256(new_raw).hexdigest()}",
+            },
+            {
+                "id": 202,
+                "name": "airunner_6.1.29-1_amd64.deb",
+                "size": len(new_bytes),
+                "digest": f"sha256:{new_sha}",
+            },
+        ],
+    }
+    config = _transaction_config(tmp_path)
+    seen_urls: list[str] = []
+
+    def api(url: str) -> object:
+        seen_urls.append(url)
+        if url.endswith("/releases?per_page=100&page=1"):
+            # Deliberately put older release first to verify descending sort.
+            return [old_release, new_release]
+        if url.endswith("/actions/runs/9001"):
+            run = _core_run()
+            run["id"] = 9001
+            run["head_branch"] = "v6.1.29"
+            return run
+        if url.endswith("/actions/runs/9001/jobs?per_page=100"):
+            return _core_run_jobs()
+        if url.endswith("/git/ref/tags/v6.1.29"):
+            return {"object": {"type": "tag", "sha": "b" * 40}}
+        if url.endswith("/git/tags/" + "b" * 40):
+            return {
+                "tag": "v6.1.29",
+                "object": {"type": "commit", "sha": new_manifest["source_sha"]},
+            }
+        if url.endswith("/repos/Capsize-Games/airunner"):
+            return {"default_branch": "master"}
+        if "/compare/" in url:
+            return {"status": "behind"}
+        raise AssertionError(f"unexpected API URL (should skip older): {url}")
+
+    monkeypatch.setattr(publisher, "_current_versions", lambda _cfg: ["6.1.11-1"])
+    monkeypatch.setattr(publisher, "_api_json", api)
+    monkeypatch.setattr(
+        publisher,
+        "_asset_bytes",
+        lambda asset, **_kw: new_raw if asset["id"] == 201 else new_bytes,
+    )
+    monkeypatch.setattr(
+        publisher,
+        "_run",
+        lambda args, **_kw: {
+            "Package": "airunner",
+            "Version": "6.1.29-1",
+            "Architecture": "amd64",
+        }[args[-1]],
+    )
+
+    result = publisher._download_candidate(config)
+    assert result is not None
+    actual_manifest, deb = result
+    assert actual_manifest["version"] == "6.1.29-1"
+    assert deb.read_bytes() == new_bytes
+    assert not any("8001" in url for url in seen_urls)

@@ -2,7 +2,9 @@
 # Add one verified .deb to a staged reprepro tree. The caller supplies the
 # live signing-key directory at runtime; this source file contains no key path.
 set -eu
-umask 027
+# Public APT metadata and pool .debs must remain world-readable (0644) for
+# unprivileged apt (_apt) and nginx readers; GNUPGHOME stays 0700 separately.
+umask 022
 
 if [ "$#" -ne 4 ]; then
     echo "usage: publish.sh STAGING_ROOT GNUPGHOME SUITE DEB" >&2
