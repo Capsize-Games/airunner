@@ -1,12 +1,12 @@
 {
   "distribution": "nvidia-nvshmem-cu12",
-  "version": "3.4.5+capsize.1",
-  "exact_pin": "nvidia-nvshmem-cu12==3.4.5+capsize.1",
-  "selected_wheel_sha256": "f2297cd80f097e40e0544672186c020d2ae12ddfa438f50626053e2de72c94ea",
+  "version": "3.4.5",
+  "exact_pin": "nvidia-nvshmem-cu12==3.4.5",
+  "selected_wheel_sha256": "042f2500f24c021db8a06c5eec2539027d57460e1c1a762055a6554f72c369bd",
   "vendor_document": {
     "publisher": "NVIDIA Corporation",
     "product": "NVIDIA NVSHMEM SDK",
-    "release_scope": "NVSHMEM source release v3.4.5-0; source License.txt includes the NVSHMEM supplement and additional licenses. The selected subset wheel removes only opt-in MPI/SHMEM bootstrap members, retains all other vendor binary members byte-for-byte, and receives the exact source License.txt as a separate bundle notice.",
+    "release_scope": "NVSHMEM source release v3.4.5-0; source License.txt includes the NVSHMEM supplement and additional licenses for the public PyPI nvidia-nvshmem-cu12==3.4.5 wheel, carried as a separate bundle notice.",
     "official_source_url": "https://github.com/NVIDIA/nvshmem/blob/131da55f643ac87c810ba0bc51d359258bf433a1/License.txt",
     "retrieved_date": "2026-11-02",
     "document_path": "packaging/licenses/nvidia-nvshmem-cu12-3.4.5-supplement/NVSHMEM-3.4.5-License.txt",

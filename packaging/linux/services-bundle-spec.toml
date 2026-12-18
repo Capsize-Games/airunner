@@ -75,7 +75,6 @@ required = true
 dest = "legal/dependencies"
 manifest = "dependency-notices.json"
 source_supplements = [
-    "packaging/licenses/kornia-rs-0.2.0-capsize.2-supplement/source-manifest.json",
     "packaging/licenses/torch-2.13.0-cu129-supplement/source-manifest.json",
     "packaging/licenses/langchain-core-1.4.7-supplement/source-manifest.json",
     "packaging/licenses/langchain-text-splitters-1.1.2-supplement/source-manifest.json",
@@ -481,14 +480,14 @@ stage = "root"
 required = true
 
 [[data]]
-source = "packaging/licenses/kornia-rs-0.2.0-capsize.2-supplement/THIRD_PARTY_NOTICES.txt"
+source = "packaging/licenses/kornia-rs-0.2.0-supplement/notice-manifest.json"
 dest = "legal/kornia-rs"
 stage = "root"
 required = true
 
 [[data]]
-source = "packaging/licenses/kornia-rs-0.2.0-capsize.2-supplement/notice-manifest.json"
-dest = "legal/kornia-rs"
+source = "packaging/licenses/kornia-rs-0.2.0-supplement/notices/*"
+dest = "legal/kornia-rs/notices"
 stage = "root"
 required = true
 
