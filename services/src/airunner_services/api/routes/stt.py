@@ -1,5 +1,6 @@
 """Speech-to-text routes backed by the runtime registry."""
 
+import asyncio
 import base64
 import os
 from pathlib import Path
@@ -62,20 +63,17 @@ async def transcribe_audio(
             len(audio_data),
         )
         client = resolve_stt_client(require_runtime_registry(req))
-        response = client.invoke(
-            RequestEnvelope(
-                runtime=RuntimeKind.STT,
-                action=RuntimeAction.INVOKE,
-                provider="local",
-                payload={
-                    "audio_b64": base64.b64encode(audio_data).decode(
-                        "ascii"
-                    ),
-                    "mime_type": audio.content_type
-                    or "application/octet-stream",
-                },
-            )
+        envelope = RequestEnvelope(
+            runtime=RuntimeKind.STT,
+            action=RuntimeAction.INVOKE,
+            provider="local",
+            payload={
+                "audio_b64": base64.b64encode(audio_data).decode("ascii"),
+                "mime_type": audio.content_type
+                or "application/octet-stream",
+            },
         )
+        response = await asyncio.to_thread(client.invoke, envelope)
         if not response_status_is(response, EnvelopeStatus.SUCCEEDED):
             if response.error:
                 logger.warning(

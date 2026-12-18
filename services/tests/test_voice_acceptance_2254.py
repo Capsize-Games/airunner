@@ -37,7 +37,9 @@ class _StubVoiceClient:
         self.calls: list[object] = []
 
     def healthcheck(self):
-        return SimpleNamespace(status="ready", metadata={"voice_ids": ["en-us"]})
+        return SimpleNamespace(
+            status="ready", metadata={"voice_ids": ["en-us"]}
+        )
 
     def list_voice_ids(self, model_type: str | None = None) -> list[str]:
         return ["en-us", "en-gb"]
@@ -114,7 +116,9 @@ def test_http_tts_and_stt_auth_matrix(authed_voice_app) -> None:
     assert (
         client.post(
             "/api/v1/stt/transcribe",
-            files={"audio": ("sample.wav", io.BytesIO(_WAV_BYTES), "audio/wav")},
+            files={
+                "audio": ("sample.wav", io.BytesIO(_WAV_BYTES), "audio/wav")
+            },
         ).status_code
         == 401
     )
@@ -175,9 +179,34 @@ def test_tts_and_stt_websocket_auth_and_timeout_cancel(
 
 def test_voice_engine_notices_and_openapi_contract_present() -> None:
     """Bundled voice engine notices and OpenAPI docs agree."""
-    notices = (_REPO_ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    notices = (_REPO_ROOT / "THIRD_PARTY_NOTICES.md").read_text(
+        encoding="utf-8"
+    )
     assert "openvoice" in notices.lower()
     assert "MIT License" in notices
+
+
+def test_http_stt_transcribe_runs_off_event_loop(authed_voice_app) -> None:
+    """POST /api/v1/stt/transcribe offloads client.invoke off the loop."""
+    import threading
+
+    client, headers, stub, _app = authed_voice_app
+    invoke_threads: list[int] = []
+    orig_invoke = stub.invoke
+
+    def tracking_invoke(envelope):
+        invoke_threads.append(threading.get_ident())
+        return orig_invoke(envelope)
+
+    stub.invoke = tracking_invoke
+    main_tid = threading.get_ident()
+    resp = client.post(
+        "/api/v1/stt/transcribe",
+        headers=headers,
+        files={"audio": ("sample.wav", io.BytesIO(_WAV_BYTES), "audio/wav")},
+    )
+    assert resp.status_code == 200
+    assert invoke_threads and invoke_threads[0] != main_tid
     openapi = (_REPO_ROOT / "docs" / "api" / "openapi-v1.json").read_text(
         encoding="utf-8"
     )
