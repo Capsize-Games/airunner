@@ -565,6 +565,11 @@ def test_clean_install_command_uses_digest_image_and_only_read_only_repo_mounts(
     assert len(mounts) == 2
     assert all("readonly" in mount for mount in mounts)
     assert all("docker.sock" not in mount for mount in mounts)
+    assert "--cap-add=FOWNER" in command
+    smoke_script = command[-1]
+    assert smoke_script.index("ca-certificates") < smoke_script.index(
+        "airunner-apt.list"
+    )
     assert any("apt-get update" in item for item in command)
     assert any("airunner-headless --daemon-config" in item for item in command)
 

@@ -833,13 +833,15 @@ def _docker_smoke(
     source: str,
 ) -> None:
     script = r"""set -euo pipefail
-install -d -m 0755 /etc/apt/keyrings
-install -m 0644 /run/airunner-apt-keyring.gpg /etc/apt/keyrings/airunner-apt.gpg
-printf 'deb [arch=amd64 signed-by=/etc/apt/keyrings/airunner-apt.gpg] %s %s main\n' "$APT_SOURCE" "$APT_SUITE" > /etc/apt/sources.list.d/airunner-apt.list
 printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
 chmod 0755 /usr/sbin/policy-rc.d
 apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "airunner=$APT_VERSION" curl
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl
+install -d -m 0755 /etc/apt/keyrings
+install -m 0644 /run/airunner-apt-keyring.gpg /etc/apt/keyrings/airunner-apt.gpg
+printf 'deb [arch=amd64 signed-by=/etc/apt/keyrings/airunner-apt.gpg] %s %s main\n' "$APT_SOURCE" "$APT_SUITE" > /etc/apt/sources.list.d/airunner-apt.list
+apt-get update
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "airunner=$APT_VERSION"
 test "$(dpkg-query -W -f='${Version}' airunner)" = "$APT_VERSION"
 mkdir -p /var/lib/airunner/runtime/configs /var/lib/airunner/runtime/sockets /var/lib/airunner/cache /var/lib/airunner/models /var/log/airunner
 chown -R airunner:airunner /var/lib/airunner /var/log/airunner
@@ -860,6 +862,7 @@ trap finish EXIT
         "--security-opt=no-new-privileges",
         "--cap-drop=ALL",
         "--cap-add=CHOWN",
+        "--cap-add=FOWNER",
         "--cap-add=SETUID",
         "--cap-add=SETGID",
         "--cap-add=DAC_OVERRIDE",
