@@ -185,9 +185,9 @@ def _format_tools_for_prompt(tools: list[dict[str, Any]]) -> str:
         lines.extend(_tool_description_lines(tool))
     lines.extend(
         [
-            "\nTo use a tool, respond ONLY with a JSON object in this format:",
-            '{"tool_call": {"name": "tool_name", '
-            '"arguments": {"arg1": "value1"}}}',
+            "\nTo use a tool, respond ONLY with one valid JSON object in "
+            "this exact format:",
+            '{"tool_call": "tool_name", "arguments": {"arg1": "value1"}}',
             "\nTool usage rules:",
             "- Call a matching tool when the request asks to look up, "
             "search, convert, or calculate something.",
@@ -213,32 +213,62 @@ def _enhance_system_prompt(
     return "\n\n".join(sections)
 
 
-def _parsed_tool_call_match(
-    match: str,
+def _build_tool_call_entry(
+    payload: Any,
     allowed_names: set[str] | None = None,
 ) -> dict[str, Any] | None:
-    """Return one parsed tool-call entry from a JSON snippet."""
-    try:
-        parsed = json.loads(match)
-    except json.JSONDecodeError:
+    """Validate and wrap one decoded tool-call payload dict."""
+    if not isinstance(payload, dict):
         return None
-    tool_call = parsed.get("tool_call") if isinstance(parsed, dict) else None
-    if not isinstance(tool_call, dict):
-        return None
-    name = tool_call.get("name", "")
-    arguments = tool_call.get("arguments", {})
-    if not isinstance(name, str) or not name or not isinstance(arguments, dict):
+    name = payload.get("name", "")
+    arguments = payload.get("arguments", {})
+    if (
+        not isinstance(name, str)
+        or not name
+        or not isinstance(arguments, dict)
+    ):
         return None
     if allowed_names is not None and name not in allowed_names:
         return None
     return {
         "id": f"call_{uuid.uuid4().hex[:8]}",
         "type": "function",
-        "function": {
-            "name": name,
-            "arguments": json.dumps(arguments),
-        },
+        "function": {"name": name, "arguments": json.dumps(arguments)},
     }
+
+
+def _parsed_tool_call_match(
+    match: str,
+    allowed_names: set[str] | None = None,
+) -> dict[str, Any] | None:
+    """Return one parsed tool-call entry from a strict JSON snippet."""
+    try:
+        parsed = json.loads(match)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    tool_call = parsed.get("tool_call")
+    if isinstance(tool_call, str):
+        payload = {"name": tool_call, "arguments": parsed.get("arguments", {})}
+    else:
+        payload = tool_call
+    return _build_tool_call_entry(payload, allowed_names)
+
+
+def _extract_embedded_tool_calls(
+    text: str,
+    allowed_names: set[str] | None,
+) -> tuple[list[tuple[int, int]], list[dict[str, Any]]]:
+    """Extract valid {"tool_call": ...} spans and entries."""
+    spans: list[tuple[int, int]] = []
+    calls: list[dict[str, Any]] = []
+    for start, end in _balanced_tool_call_spans(text):
+        entry = _parsed_tool_call_match(text[start:end], allowed_names)
+        if entry is not None:
+            spans.append((start, end))
+            calls.append(entry)
+    return spans, calls
 
 
 def _parse_tool_calls_from_response(
@@ -248,29 +278,20 @@ def _parse_tool_calls_from_response(
     """Extract tool calls from model text and strip them from content."""
     if not tools or not response_text:
         return response_text, []
-    allowed_names = {
+    allowed = {
         str(tool.get("function", {}).get("name") or "")
         for tool in tools
         if isinstance(tool, dict)
     } - {""}
-    spans = _balanced_tool_call_spans(response_text)
-    tool_calls = [
-        entry
-        for start, end in spans
-        if (
-            entry := _parsed_tool_call_match(
-                response_text[start:end], allowed_names or None
-            )
-        )
-        is not None
-    ]
+    spans, tool_calls = _extract_embedded_tool_calls(
+        response_text, allowed or None
+    )
     if not tool_calls:
         return response_text, []
     remaining = response_text
     for start, end in sorted(spans, reverse=True):
         remaining = remaining[:start] + remaining[end:]
-    content = remaining.strip()
-    return content or None, tool_calls
+    return remaining.strip() or None, tool_calls
 
 
 def _build_usage(prompt: str, completion: str) -> dict[str, int]:

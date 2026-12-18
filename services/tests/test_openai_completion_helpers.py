@@ -174,3 +174,29 @@ def test_parse_ignores_undeclared_tool_name():
     content, calls = _parse_tool_calls_from_response(text, tools)
     assert calls == []
     assert content == text
+
+
+def test_parse_flat_tool_call_and_rejects_malformed():
+    """Flat {"tool_call": name, "arguments": {...}} parses strictly."""
+    from airunner_services.api.routes.legacy_openai_compat import (
+        _parse_tool_calls_from_response,
+    )
+
+    tools = [{"type": "function", "function": {"name": "search_catalog"}}]
+    valid = (
+        '{"tool_call": "search_catalog", '
+        '"arguments": {"query": "lichen illustrations", "limit": 3}}'
+    )
+    content, calls = _parse_tool_calls_from_response(valid, tools)
+    assert content is None
+    assert len(calls) == 1
+    assert calls[0]["function"]["name"] == "search_catalog"
+    assert json.loads(calls[0]["function"]["arguments"]) == {
+        "query": "lichen illustrations",
+        "limit": 3,
+    }
+
+    malformed = '{"tool_call": "search_catalog", "arguments": {"query": "x"}'
+    m_content, m_calls = _parse_tool_calls_from_response(malformed, tools)
+    assert m_calls == []
+    assert m_content == malformed
