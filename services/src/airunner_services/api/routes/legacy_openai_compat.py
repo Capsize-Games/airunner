@@ -136,22 +136,43 @@ def _extract_prompt_and_system(
     return "\n\n".join(lines), system_prompt
 
 
+def _format_param_constraints(info: dict[str, Any]) -> str:
+    """Return compact schema constraint text for one tool parameter."""
+    parts: list[str] = []
+    if isinstance(info.get("enum"), list) and info["enum"]:
+        parts.append(f"allowed values: {json.dumps(info['enum'])}")
+    if "minimum" in info:
+        parts.append(f"min: {info['minimum']}")
+    if "maximum" in info:
+        parts.append(f"max: {info['maximum']}")
+    if "default" in info:
+        parts.append(f"default: {json.dumps(info['default'])}")
+    description = str(info.get("description") or "").strip()
+    if description:
+        parts.append(description)
+    return "; ".join(parts)
+
+
 def _tool_description_lines(tool: dict[str, Any]) -> list[str]:
     """Return formatted prompt lines for one function tool definition."""
     if tool.get("type") != "function":
         return []
     function = tool.get("function", {})
-    lines = [f"\n**{function.get('name', '')}**: {function.get('description', '')}"]
+    name = function.get("name", "")
+    desc = function.get("description", "")
+    lines = [f"\n**{name}**: {desc}"]
     parameters = function.get("parameters", {})
     properties = parameters.get("properties") or {}
     if not properties:
         return lines
+    required_names = set(parameters.get("required") or [])
     lines.append("  Parameters:")
-    for name, info in properties.items():
+    for param_name, info in properties.items():
         param_type = info.get("type", "any")
-        required = " (required)" if name in parameters.get("required", []) else " (optional)"
-        description = info.get("description", "")
-        lines.append(f"    - {name}: {param_type}{required} - {description}")
+        req = " (required)" if param_name in required_names else " (optional)"
+        detail = _format_param_constraints(info)
+        suffix = f" - {detail}" if detail else ""
+        lines.append(f"    - {param_name}: {param_type}{req}{suffix}")
     return lines
 
 
@@ -164,9 +185,19 @@ def _format_tools_for_prompt(tools: list[dict[str, Any]]) -> str:
         lines.extend(_tool_description_lines(tool))
     lines.extend(
         [
-            "\nTo use a tool, respond with a JSON object in this format:",
-            '{"tool_call": {"name": "tool_name", "arguments": {"arg1": "value1"}}}',
-            "\nOnly use a tool if it's necessary to answer the user's question.",
+            "\nTo use a tool, respond ONLY with a JSON object in this format:",
+            '{"tool_call": {"name": "tool_name", '
+            '"arguments": {"arg1": "value1"}}}',
+            "\nTool usage rules:",
+            "- Call a matching tool when the request asks to look up, "
+            "search, convert, or calculate something.",
+            "- Do NOT call any tool if the user explicitly asks not to use "
+            "a tool, asks to answer directly/mentally, or provides all "
+            "needed facts in the message.",
+            "- Follow parameter schemas strictly: use exact allowed enum "
+            "values, stay within min/max bounds, and preserve exact "
+            "phrasing from the user's request.",
+            "- If no tool is needed, reply directly in plain text.",
         ]
     )
     return "\n".join(lines)
@@ -182,21 +213,30 @@ def _enhance_system_prompt(
     return "\n\n".join(sections)
 
 
-def _parsed_tool_call_match(match: str) -> dict[str, Any] | None:
+def _parsed_tool_call_match(
+    match: str,
+    allowed_names: set[str] | None = None,
+) -> dict[str, Any] | None:
     """Return one parsed tool-call entry from a JSON snippet."""
     try:
         parsed = json.loads(match)
     except json.JSONDecodeError:
         return None
-    if "tool_call" not in parsed:
+    tool_call = parsed.get("tool_call") if isinstance(parsed, dict) else None
+    if not isinstance(tool_call, dict):
         return None
-    tool_call = parsed["tool_call"]
+    name = tool_call.get("name", "")
+    arguments = tool_call.get("arguments", {})
+    if not isinstance(name, str) or not name or not isinstance(arguments, dict):
+        return None
+    if allowed_names is not None and name not in allowed_names:
+        return None
     return {
         "id": f"call_{uuid.uuid4().hex[:8]}",
         "type": "function",
         "function": {
-            "name": tool_call.get("name", ""),
-            "arguments": json.dumps(tool_call.get("arguments", {})),
+            "name": name,
+            "arguments": json.dumps(arguments),
         },
     }
 
@@ -208,11 +248,20 @@ def _parse_tool_calls_from_response(
     """Extract tool calls from model text and strip them from content."""
     if not tools or not response_text:
         return response_text, []
+    allowed_names = {
+        str(tool.get("function", {}).get("name") or "")
+        for tool in tools
+        if isinstance(tool, dict)
+    } - {""}
     spans = _balanced_tool_call_spans(response_text)
     tool_calls = [
         entry
         for start, end in spans
-        if (entry := _parsed_tool_call_match(response_text[start:end]))
+        if (
+            entry := _parsed_tool_call_match(
+                response_text[start:end], allowed_names or None
+            )
+        )
         is not None
     ]
     if not tool_calls:

@@ -125,3 +125,52 @@ def test_parse_plain_answer_returns_no_calls():
     content, calls = _parse_tool_calls_from_response("plain answer", tools)
     assert content == "plain answer"
     assert calls == []
+
+
+def test_format_tools_preserves_enum_and_numeric_bounds():
+    """Tool schema prompt formatting includes enum and min/max constraints."""
+    from airunner_services.api.routes.legacy_openai_compat import (
+        _format_tools_for_prompt,
+    )
+
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "convert_units",
+                "description": "Convert values.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "from_unit": {
+                            "type": "string",
+                            "enum": ["km", "mi"],
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 5,
+                        },
+                    },
+                    "required": ["from_unit"],
+                },
+            },
+        }
+    ]
+    prompt = _format_tools_for_prompt(tools)
+    assert 'allowed values: ["km", "mi"]' in prompt
+    assert "min: 1" in prompt
+    assert "max: 5" in prompt
+
+
+def test_parse_ignores_undeclared_tool_name():
+    """Calls targeting undeclared tool names are not emitted."""
+    from airunner_services.api.routes.legacy_openai_compat import (
+        _parse_tool_calls_from_response,
+    )
+
+    tools = [{"type": "function", "function": {"name": "lookup_train"}}]
+    text = '{"tool_call": {"name": "invented_tool", "arguments": {}}}'
+    content, calls = _parse_tool_calls_from_response(text, tools)
+    assert calls == []
+    assert content == text
