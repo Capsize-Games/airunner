@@ -443,6 +443,10 @@ class SidecarArtLauncherMixin:
             "version": self._settings.art_model_version,
             "scheduler": self._settings.art_scheduler,
         }
+        for field in ("pipeline", "strength", "image_b64", "mask_b64"):
+            value = metadata.get(field)
+            if value is not None:
+                payload[field] = value
         if metadata.get("skip_auto_export", False):
             payload["skip_auto_export"] = True
         response = self._request("POST", "/generate", json_payload=payload)

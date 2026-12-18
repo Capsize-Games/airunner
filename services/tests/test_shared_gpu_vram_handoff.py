@@ -167,3 +167,37 @@ def test_handle_generate_signal_resets_state_after_oom_error() -> None:
     mgr.handle_generate_signal({"image_request": req})
     assert mgr.calls == 2
     assert mgr._current_state is HandlerState.READY
+
+
+def test_sidecar_art_submit_job_forwards_img2img_fields() -> None:
+    """SidecarArtClient._submit_job must forward img2img metadata fields."""
+    from airunner_services.runtimes.art_daemon_runtime_settings import (
+        resolve_art_daemon_runtime_settings,
+    )
+    from airunner_services.runtimes.contracts import ArtInvocationRequest
+    from airunner_services.runtimes.sidecar_art_client import SidecarArtClient
+
+    captured: list[dict] = []
+    client = object.__new__(SidecarArtClient)
+    client._settings = resolve_art_daemon_runtime_settings()
+
+    def fake_request(method: str, path: str, json_payload=None, **_kw):
+        assert method == "POST" and path == "/generate"
+        captured.append(dict(json_payload or {}))
+        return {"job_id": "img2img-job-1"}
+
+    client._request = fake_request
+    inv = ArtInvocationRequest(
+        prompt="oil painting version",
+        metadata={
+            "pipeline": "img2img",
+            "strength": 0.65,
+            "image_b64": "ZmFrZQ==",
+            "skip_auto_export": True,
+        },
+    )
+    assert client._submit_job(inv) == "img2img-job-1"
+    assert captured[0]["pipeline"] == "img2img"
+    assert captured[0]["strength"] == 0.65
+    assert captured[0]["image_b64"] == "ZmFrZQ=="
+    assert captured[0]["skip_auto_export"] is True
