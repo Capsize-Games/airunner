@@ -27,12 +27,11 @@ permissions:
 
 jobs:
   build-and-push:
-    # R4 remains deferred: the full image OS/Python closure is not reviewed.
-    # A CORE checkpoint must not activate this separate distribution. Restore
-    # this job with the reviewed, locked OS inputs tracked by issue #2449.
-    if: >-
-      false && (github.event_name != 'workflow_run' ||
-      github.event.workflow_run.conclusion == 'success')
+    # Full Docker image inputs (OS, standalone Python 3.13.5, libpq, eSpeak,
+    # native CPU/CUDA sidecars, and wheels) are hash-locked (issue #2449).
+    # Keep GHCR publication explicit via workflow_dispatch so CORE checkpoints
+    # do not auto-publish full ML images or exhaust standard CI runner disk.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
 
     strategy:
@@ -70,6 +69,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          python scripts/fetch_vendor_binaries.py
           inputs="$RUNNER_TEMP/docker-release-inputs"
           python scripts/stage_docker_release_inputs.py --output-dir "$inputs"
           echo "DOCKER_RELEASE_INPUTS=$inputs" >> "$GITHUB_ENV"
@@ -97,6 +97,17 @@ jobs:
             --kind build-supplement \
             --output-dir "$DOCKER_RELEASE_INPUTS/postgresql-build-supplement" \
             --cache-dir /var/cache/apt/archives
+
+      - name: Stage exact reviewed Ubuntu OS and standalone Python 3.13.5 closures
+        run: |
+          set -euo pipefail
+          python scripts/stage_docker_os_runtime.py \
+            --kind os-runtime \
+            --output-dir "$DOCKER_RELEASE_INPUTS/os-runtime" \
+            --cache-dir /var/cache/apt/archives
+          python scripts/stage_docker_os_runtime.py \
+            --kind python-standalone \
+            --output-dir "$DOCKER_RELEASE_INPUTS/python-standalone"
 
       - name: Validate manual image publication source
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_image }}

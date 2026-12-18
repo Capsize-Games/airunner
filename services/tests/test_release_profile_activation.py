@@ -65,11 +65,17 @@ def test_docker_default_uses_release_profile_and_blocks_vendor_profiles_early() 
 
     assert "ARG AIRUNNER_INSTALL_PROFILES=linux-release" in dockerfile
     guard = dockerfile.index("activates deferred airunner-tts-vendor")
-    apt_install = dockerfile.index("apt-get update && apt-get install")
-    assert guard < apt_install
+    first_offline_install = dockerfile.index("xargs -r apt-get")
+    assert guard < first_offline_install
     assert "reviewed Docker inputs cover only AIRUNNER_INSTALL_PROFILES=linux-release" in dockerfile
-    assert "ffmpeg libsndfile1 portaudio19-dev" in dockerfile
-    assert "pulseaudio libasound2-dev" in dockerfile
+    assert "source=os-runtime,target=/tmp/release-inputs/os-runtime,ro" in dockerfile
+    assert "source=python-standalone,target=/tmp/release-inputs/python-standalone,ro" in dockerfile
+    assert "ppa:deadsnakes/ppa" not in dockerfile
+    assert "add-apt-repository" not in dockerfile
+    assert "pulseaudio" not in dockerfile
+    assert "portaudio19-dev" not in dockerfile
+    assert "libasound2-dev" not in dockerfile
+    assert "apt-get update && apt-get install" not in dockerfile
     assert "--no-index --find-links=/tmp/release-inputs/runtime" in dockerfile
     assert "pip-26.2.2-py3-none-any.whl" in dockerfile
     assert "https://bootstrap.pypa.io/get-pip.py" not in dockerfile
@@ -87,7 +93,7 @@ def test_docker_default_uses_release_profile_and_blocks_vendor_profiles_early() 
     assert "collect_runtime_dependency_notices.py" in dockerfile
     assert "desktop-equivalent release aggregate" not in dockerfile
     guard = dockerfile[dockerfile.index("RUN case "):dockerfile.index(
-        "# Install system dependencies"
+        "# Validate every staged .deb"
     )]
     for legacy_profile in (
         "tts-python", "headless", "desktop", "all", "all_dev",

@@ -36,14 +36,18 @@ RUN if [ "${AIRUNNER_INSTALL_PROFILES}" != "linux-release" ]; then \
         exit 1; \
     fi
 
-# Validate every staged .deb and the associated lock receipt before the first
-# package installation in this image build.
+# Validate every staged .deb, standalone Python archive, and lock receipt
+# before the first package installation in this image build.
 RUN --network=none \
     --mount=type=bind,from=reviewed-inputs,source=postgresql,target=/tmp/release-inputs/postgresql,ro \
     --mount=type=bind,from=reviewed-inputs,source=postgresql-build-supplement,target=/tmp/release-inputs/postgresql-build-supplement,ro \
+    --mount=type=bind,from=reviewed-inputs,source=os-runtime,target=/tmp/release-inputs/os-runtime,ro \
+    --mount=type=bind,from=reviewed-inputs,source=python-standalone,target=/tmp/release-inputs/python-standalone,ro \
     set -eu; \
     (cd /tmp/release-inputs/postgresql && sha256sum -c SHA256SUMS); \
-    (cd /tmp/release-inputs/postgresql-build-supplement && sha256sum -c SHA256SUMS)
+    (cd /tmp/release-inputs/postgresql-build-supplement && sha256sum -c SHA256SUMS); \
+    (cd /tmp/release-inputs/os-runtime && sha256sum -c SHA256SUMS); \
+    (cd /tmp/release-inputs/python-standalone && sha256sum -c SHA256SUMS)
 
 # The full Linux/NVIDIA image carries both CPU sidecars and the separately
 # verified CUDA profile. Validate the staged tree offline before it enters an
@@ -63,39 +67,31 @@ RUN --network=none \
     test -x "$payload/share/airunner/native-runtimes/cuda-sm120a/bin/llama-server-cuda"; \
     test -f "$payload/share/airunner/native-runtimes/cuda-sm120a/profile-manifest.json"
 
-# Install system dependencies required by the selected runtime profiles.
-# REVIEW-TRACKED (#2449): these apt package names resolve mutable archive
-# versions and are NOT covered by the reviewed hash-locked closures (the
-# PostgreSQL and wheel closures below). Full inventory, removal candidates
-# from retired local-interface behavior, and the offline-staging plan are in
-# release-planning/services/input-reviews/docker-os-closure-24.04.md. Do not
-# extend this list without updating that review.
-RUN set -e; \
-    packages="software-properties-common curl wget git build-essential"; \
-    packages="$packages cmake pkg-config libprotobuf-dev"; \
-    packages="$packages protobuf-compiler"; \
-    packages="$packages ffmpeg libsndfile1 portaudio19-dev"; \
-    packages="$packages pulseaudio libasound2-dev"; \
-    apt-get update && apt-get install -y $packages && \
-    rm -rf /var/lib/apt/lists/*
-
-# Install the reviewed Noble libpq closure and the glibc build compatibility
-# supplement from verified local inputs. Full package control metadata comes
-# from the verified .debs, so apt sees Provides/Breaks/Replaces/Multi-Arch.
+# Install the reviewed Noble libpq closure, glibc build compatibility
+# supplement, and minimal headless OS runtime closure (curl + libsndfile1)
+# offline from verified local inputs (issue #2449). Full package control
+# metadata comes from the verified .debs, so apt sees Provides/Breaks/Replaces.
+# Retired desktop audio packages, unused build tools, and external PPAs are
+# excluded; CUDA build-essential and ca-certificates come from the base image.
 RUN --network=none \
     --mount=type=bind,from=reviewed-inputs,source=postgresql,target=/tmp/release-inputs/postgresql,ro \
     --mount=type=bind,from=reviewed-inputs,source=postgresql-build-supplement,target=/tmp/release-inputs/postgresql-build-supplement,ro \
+    --mount=type=bind,from=reviewed-inputs,source=os-runtime,target=/tmp/release-inputs/os-runtime,ro \
     set -eu; \
     runtime_inputs=/tmp/release-inputs/postgresql; \
     supplement_inputs=/tmp/release-inputs/postgresql-build-supplement; \
+    os_inputs=/tmp/release-inputs/os-runtime; \
     (cd "$runtime_inputs" && sha256sum -c SHA256SUMS); \
     (cd "$supplement_inputs" && sha256sum -c SHA256SUMS); \
+    (cd "$os_inputs" && sha256sum -c SHA256SUMS); \
     repo=/tmp/airunner-postgresql-local; \
     mkdir -p "$repo/debs"; \
     cp "$runtime_inputs"/debs/*.deb "$repo/debs/"; \
     cp "$supplement_inputs"/debs/*.deb "$repo/debs/"; \
+    cp "$os_inputs"/debs/*.deb "$repo/debs/"; \
     cp "$runtime_inputs/install-packages.txt" "$repo/install-packages.txt"; \
     cat "$supplement_inputs/install-packages.txt" >> "$repo/install-packages.txt"; \
+    cat "$os_inputs/install-packages.txt" >> "$repo/install-packages.txt"; \
     : > "$repo/Packages"; \
     for deb in "$repo"/debs/*.deb; do \
         metadata="$(dpkg-deb -f "$deb")"; \
@@ -110,11 +106,12 @@ RUN --network=none \
     packages_size="$(stat -c %s "$repo/Packages")"; \
     compressed_sha="$(sha256sum "$repo/Packages.gz")"; compressed_sha="${compressed_sha%% *}"; \
     compressed_size="$(stat -c %s "$repo/Packages.gz")"; \
-    { printf 'Origin: AIRunner reviewed local PostgreSQL runtime inputs\nLabel: AIRunner Noble libpq runtime plus glibc build supplement\nSuite: noble-local\nCodename: noble-local\nArchitectures: amd64\nComponents: main\nDate: %s\nDescription: Hash-verified Ubuntu package inputs\nSHA256:\n' "$(date -Ru)"; \
+    { printf 'Origin: AIRunner reviewed local Ubuntu Noble runtime inputs\nLabel: AIRunner Noble libpq, glibc supplement, and headless OS closure\nSuite: noble-local\nCodename: noble-local\nArchitectures: amd64\nComponents: main\nDate: %s\nDescription: Hash-verified Ubuntu package inputs\nSHA256:\n' "$(date -Ru)"; \
       printf ' %s %s Packages\n %s %s Packages.gz\n' "$packages_sha" "$packages_size" "$compressed_sha" "$compressed_size"; } \
         > "$repo/Release"; \
     mkdir -p /usr/share/doc/airunner/release-inputs/postgresql \
-        /usr/share/doc/airunner/release-inputs/postgresql-build-supplement; \
+        /usr/share/doc/airunner/release-inputs/postgresql-build-supplement \
+        /usr/share/doc/airunner/release-inputs/os-runtime; \
     cp "$runtime_inputs/SHA256SUMS" "$runtime_inputs/install-packages.txt" \
         "$runtime_inputs/staging-receipt.json" \
         "$runtime_inputs/postgresql-libpq-noble-runtime-lock.json" \
@@ -123,6 +120,10 @@ RUN --network=none \
         "$supplement_inputs/staging-receipt.json" \
         "$supplement_inputs/postgresql-libpq-noble-build-supplement-lock.json" \
         /usr/share/doc/airunner/release-inputs/postgresql-build-supplement/; \
+    cp "$os_inputs/SHA256SUMS" "$os_inputs/install-packages.txt" \
+        "$os_inputs/staging-receipt.json" \
+        "$os_inputs/docker-os-noble-runtime-lock.json" \
+        /usr/share/doc/airunner/release-inputs/os-runtime/; \
     apt_source=/tmp/airunner-postgresql-runtime.sources.list; \
     printf '%s\n' 'deb [trusted=yes] file:/tmp/airunner-postgresql-local ./' > "$apt_source"; \
     apt-get \
@@ -139,33 +140,50 @@ RUN --network=none \
     rm -f "$apt_source"; \
     rm -rf "$repo" /var/lib/apt/lists/* /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*
 
-# Install Python 3.13.
-# REVIEW-TRACKED (#2449): the deadsnakes PPA is an additional mutable apt
-# origin outside the reviewed closures; python3.13/python3.13-dev resolve
-# archive-current versions. See
-# release-planning/services/input-reviews/docker-os-closure-24.04.md for the
-# pin-or-vendor plan. A rebuild must reject versions outside the reviewed set.
-RUN set -e; \
-    add-apt-repository ppa:deadsnakes/ppa -y; \
-    apt-get update; \
-    apt-get install -y python3.13 python3.13-dev && rm -rf /var/lib/apt/lists/*
+# Install hash-verified standalone CPython 3.13.5 offline (replaces the
+# mutable deadsnakes PPA, issue #2449). Preserve license and lock receipts.
+RUN --network=none \
+    --mount=type=bind,from=reviewed-inputs,source=python-standalone,target=/tmp/release-inputs/python-standalone,ro \
+    set -eu; \
+    py_inputs=/tmp/release-inputs/python-standalone; \
+    (cd "$py_inputs" && sha256sum -c SHA256SUMS); \
+    mkdir -p /opt/python-3.13.5 \
+        /usr/share/doc/airunner/release-inputs/python-standalone \
+        /usr/share/doc/airunner/legal/python-standalone; \
+    tar -xzf "$py_inputs/cpython-3.13.5+20250712-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz" \
+        --strip-components=1 -C /opt/python-3.13.5; \
+    test -x /opt/python-3.13.5/bin/python3.13; \
+    test -f /opt/python-3.13.5/include/python3.13/Python.h; \
+    test -f /opt/python-3.13.5/lib/python3.13/LICENSE.txt; \
+    cp /opt/python-3.13.5/lib/python3.13/LICENSE.txt \
+        /usr/share/doc/airunner/legal/python-standalone/LICENSE.txt; \
+    cp "$py_inputs/SHA256SUMS" "$py_inputs/staging-receipt.json" \
+        "$py_inputs/python-standalone-3.13.5-lock.json" \
+        /usr/share/doc/airunner/release-inputs/python-standalone/
 
-# Check the reviewed OS closure after all subsequent system package installs.
-RUN python3.13 - <<'PY'
+ENV PATH="/opt/python-3.13.5/bin:${PATH}"
+
+# Check all reviewed OS package closures and Python 3.13.5 after installation.
+RUN --network=none /opt/python-3.13.5/bin/python3.13 - <<'PY'
 import json
 from pathlib import Path
 import subprocess
+import sys
+
+if sys.version_info[:3] != (3, 13, 5):
+    raise SystemExit(f"unexpected Python version: {sys.version_info[:3]}")
 
 receipt_paths = (
     (Path("/usr/share/doc/airunner/release-inputs/postgresql/staging-receipt.json"), "runtime", 24),
     (Path("/usr/share/doc/airunner/release-inputs/postgresql-build-supplement/staging-receipt.json"), "build-supplement", 2),
+    (Path("/usr/share/doc/airunner/release-inputs/os-runtime/staging-receipt.json"), "docker-os-runtime", 15),
 )
 format_field = chr(36) + "{Version}"
 checked = 0
 for receipt_path, kind, expected_count in receipt_paths:
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     if receipt.get("kind") != kind or receipt.get("package_count") != expected_count:
-        raise SystemExit(f"reviewed PostgreSQL {kind} receipt has an unexpected shape")
+        raise SystemExit(f"reviewed {kind} receipt has an unexpected shape")
     for package in receipt["packages"]:
         name = package["package"]
         expected = package["version"]
@@ -179,15 +197,15 @@ for receipt_path, kind, expected_count in receipt_paths:
                 f"reviewed PostgreSQL runtime drift: {name} expected {expected}, got {actual}"
             )
         checked += 1
-print(f"verified {checked} reviewed Ubuntu PostgreSQL runtime/build package identities")
+print(f"verified {checked} reviewed Ubuntu Noble package identities and Python 3.13.5")
 PY
 
-# Keep application wheels separate from Debian's Python packages. This image's
+# Keep application wheels separate from system Python packages. This image's
 # supported offline bootstrap uses the standard-library environment creator and
 # the reviewed, hash-pinned pip wheel rather than a network bootstrap installer.
-RUN python3.13 -m venv --without-pip /opt/airunner-venv
+RUN --network=none /opt/python-3.13.5/bin/python3.13 -m venv --without-pip /opt/airunner-venv
 ENV VIRTUAL_ENV=/opt/airunner-venv
-ENV PATH="/opt/airunner-venv/bin:${PATH}"
+ENV PATH="/opt/airunner-venv/bin:/opt/python-3.13.5/bin:${PATH}"
 
 # Set working directory
 WORKDIR /app

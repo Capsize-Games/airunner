@@ -1,0 +1,216 @@
+{
+  "schema_version": 1,
+  "kind": "docker-os-runtime",
+  "purpose": "Minimal reviewed Ubuntu 24.04 (Noble) main OS runtime closure for the headless AIRunner Docker image (curl for container health checks and libsndfile1 for audio runtime support). Depends on the separate reviewed PostgreSQL libpq + glibc Noble closures installed first.",
+  "roots": [
+    "curl=8.5.0-2ubuntu10.17",
+    "libsndfile1=1.2.2-1ubuntu5.24.04.3"
+  ],
+  "resolution_policy": "amd64 Depends and Pre-Depends closure from signed Ubuntu Noble main, updates and security indexes assuming the pinned CUDA base and reviewed 24+2 PostgreSQL/glibc Noble closures; recommends omitted",
+  "origin_indexes": [
+    {
+      "name": "noble-main-amd64-Packages.gz",
+      "url": "https://archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz",
+      "size_bytes": 1808488,
+      "sha256": "e0d7e4cbb09d2aa7f9e104a1488817417bc9d85f3e5d9a21156a52ec641ae531",
+      "signer_fingerprint": "F6ECB3762474EDA9D21B7022871920D1991BC93C"
+    },
+    {
+      "name": "noble-security-main-amd64-Packages.gz",
+      "url": "https://archive.ubuntu.com/ubuntu/dists/noble-security/main/binary-amd64/Packages.gz",
+      "size_bytes": 1620822,
+      "sha256": "4b101684a4cd41d27f0e8f4c53ded34791feafea6107d2246f226e23224c76c3",
+      "signer_fingerprint": "F6ECB3762474EDA9D21B7022871920D1991BC93C"
+    },
+    {
+      "name": "noble-updates-main-amd64-Packages.gz",
+      "url": "https://archive.ubuntu.com/ubuntu/dists/noble-updates/main/binary-amd64/Packages.gz",
+      "size_bytes": 1921550,
+      "sha256": "40227448c0f63198635d0fd69678b18ecce4922119bb1183e0d02f61c743ad0f",
+      "signer_fingerprint": "F6ECB3762474EDA9D21B7022871920D1991BC93C"
+    }
+  ],
+  "package_count": 15,
+  "packages": [
+    {
+      "Package": "curl",
+      "Version": "8.5.0-2ubuntu10.17",
+      "Architecture": "amd64",
+      "Source": "curl",
+      "Filename": "pool/main/c/curl/curl_8.5.0-2ubuntu10.17_amd64.deb",
+      "Size": "226490",
+      "SHA256": "b981dd27b940902363c8d29a508971b0158e910c80600fed8b4067bad7c52faa",
+      "Depends": "libc6 (>= 2.34), libcurl4t64 (= 8.5.0-2ubuntu10.17), zlib1g (>= 1:1.1.4)",
+      "Pre-Depends": "",
+      "OriginIndex": "noble-updates-main-amd64-Packages.gz"
+    },
+    {
+      "Package": "libbrotli1",
+      "Version": "1.1.0-2ubuntu0.1",
+      "Architecture": "amd64",
+      "Source": "brotli",
+      "Filename": "pool/main/b/brotli/libbrotli1_1.1.0-2ubuntu0.1_amd64.deb",
+      "Size": "330968",
+      "SHA256": "70b188a86d81f30d7510aab30e25d638ed5037dded6691af1533952b71ac61de",
+      "Depends": "libc6 (>= 2.29)",
+      "Pre-Depends": "",
+      "OriginIndex": "noble-updates-main-amd64-Packages.gz"
+    },
+    {
+      "Package": "libcurl4t64",
+      "Version": "8.5.0-2ubuntu10.17",
+      "Architecture": "amd64",
+      "Source": "curl",
+      "Filename": "pool/main/c/curl/libcurl4t64_8.5.0-2ubuntu10.17_amd64.deb",
+      "Size": "344790",
+      "SHA256": "02325919a8fcfda5f0cd5de7516409530adad2ef7e11cf1b7cf78afd33121c2c",
+      "Depends": "libbrotli1 (>= 0.6.0), libc6 (>= 2.34), libgssapi-krb5-2 (>= 1.17), libidn2-0 (>= 2.0.0), libldap2 (>= 2.6.2), libnghttp2-14 (>= 1.50.0), libpsl5t64 (>= 0.16.0), librtmp1 (>= 2.3), libssh-4 (>= 0.9.0), libssl3t64 (>= 3.0.0), libzstd1 (>= 1.5.5), zlib1g (>= 1:1.1.4)",
+      "Pre-Depends": "",
+      "OriginIndex": "noble-updates-main-amd64-Packages.gz"
+    },
+    {
+      "Package": "libflac12t64",
+      "Version": "1.4.3+ds-2.1ubuntu2",
+      "Architecture": "amd64",
+      "Source": "flac",
+      "Filename": "pool/main/f/flac/libflac12t64_1.4.3+ds-2.1ubuntu2_amd64.deb",
+      "Size": "197320",
+      "SHA256": "f2396692573407b2fbc92cd83148342d4aec717d42d5e24ac64c471204a0b7a9",
+      "Depends": "libc6 (>= 2.33), libogg0 (>= 1.0rc3)",
+      "Pre-Depends": "",
+      "OriginIndex": "noble-main-amd64-Packages.gz"
+    },
+    {
+      "Package": "libmp3lame0",
+      "Version": "3.100-6build1",
+      "Architecture": "amd64",
+      "Source": "lame",
+      "Filename": "pool/main/l/lame/libmp3lame0_3.100-6build1_amd64.deb",
+      "Size": "142342",
+      "SHA256": "d739e9a3565f98b8b72a9e203a9a537bd1090af6cafb94c98adf8e27f9d3fb94",
+      "Depends": "libc6 (>= 2.38)",
+      "Pre-Depends": "",
+      "OriginIndex": "noble-main-amd64-Packages.gz"
+    },
+    {
+      "Package": "libmpg123-0t64",
+      "Version": "1.32.5-1ubuntu1.1",
+      "Architecture": "amd64",
+      "Source": "mpg123",
+      "Filename": "pool/main/m/mpg123/libmpg123-0t64_1.32.5-1ubuntu1.1_amd64.deb",
+      "Size": "169494",
+      "SHA256": "bbe32128e3358f141f9f58ef6e76a7bef3e07d09165203665d30fdc27372b418",
+      "Depends": "libc6 (>= 2.29)",
+      "Pre-Depends": "",
+      "OriginIndex": "noble-updates-main-amd64-Packages.gz"
+    },
+    {
+      "Package": "libnghttp2-14",
+      "Version": "1.59.0-1ubuntu0.5",
+      "Architecture": "amd64",
+      "Source": "nghttp2",
+      "Filename": "pool/main/n/nghttp2/libnghttp2-14_1.59.0-1ubuntu0.5_amd64.deb",
+      "Size": "74682",
+      "SHA256": "6df9ad33bf0962b5a1c290cf463920e5f1ca99a127e0084611faf8ddfa31d3c9",
+      "Depends": "libc6 (>= 2.17)",
+      "Pre-Depends": "",
+      "OriginIndex": "noble-updates-main-amd64-Packages.gz"
+    },
+    {
+      "Package": "libogg0",
+      "Version": "1.3.5-3build1",
+      "Architecture": "amd64",
+      "Source": "libogg",
+      "Filename": "pool/main/libo/libogg/libogg0_1.3.5-3build1_amd64.deb",
+      "Size": "22686",
+      "SHA256": "fbdb2fedbafb02c3f07f2c2ddeb4018b5e94e13462f93fbececdcefc06fe2ac1",
+      "Depends": "libc6 (>= 2.14)",
+      "Pre-Depends": "",
+      "OriginIndex": "noble-main-amd64-Packages.gz"
+    },
+    {
+      "Package": "libopus0",
+      "Version": "1.4-1build1",
+      "Architecture": "amd64",
+      "Source": "opus",
+      "Filename": "pool/main/o/opus/libopus0_1.4-1build1_amd64.deb",
+      "Size": "208122",
+      "SHA256": "6d8da32a832e655c9603543b47a0bc90c6f60bdee0c00fe7499bd50acad566cf",
+      "Depends": "libc6 (>= 2.29)",
+      "Pre-Depends": "",
+      "OriginIndex": "noble-main-amd64-Packages.gz"
+    },
+    {
+      "Package": "libpsl5t64",
+      "Version": "0.21.2-1.1build1",
+      "Architecture": "amd64",
+      "Source": "libpsl",
+      "Filename": "pool/main/libp/libpsl/libpsl5t64_0.21.2-1.1build1_amd64.deb",
+      "Size": "57072",
+      "SHA256": "a6c85d1303ae90b6a3209d73c4f047f82c27cdc963c48adfd95dd7abca64f039",
+      "Depends": "libidn2-0 (>= 0.16), libc6 (>= 2.33), libunistring5 (>= 1.1)",
+      "Pre-Depends": "",
+      "OriginIndex": "noble-main-amd64-Packages.gz"
+    },
+    {
+      "Package": "librtmp1",
+      "Version": "2.4+20151223.gitfa8646d.1-2build7",
+      "Architecture": "amd64",
+      "Source": "rtmpdump",
+      "Filename": "pool/main/r/rtmpdump/librtmp1_2.4+20151223.gitfa8646d.1-2build7_amd64.deb",
+      "Size": "56342",
+      "SHA256": "967a39dbc14236d1580ede01d80fd78444668572e716734e1ac66c175052594e",
+      "Depends": "libc6 (>= 2.34), libgmp10 (>= 2:6.3.0+dfsg), libgnutls30 (>= 3.8.1), libhogweed6, libnettle8, zlib1g (>= 1:1.1.4)",
+      "Pre-Depends": "",
+      "OriginIndex": "noble-main-amd64-Packages.gz"
+    },
+    {
+      "Package": "libsndfile1",
+      "Version": "1.2.2-1ubuntu5.24.04.3",
+      "Architecture": "amd64",
+      "Source": "libsndfile",
+      "Filename": "pool/main/libs/libsndfile/libsndfile1_1.2.2-1ubuntu5.24.04.3_amd64.deb",
+      "Size": "209566",
+      "SHA256": "ee0d03d217e5478154c559938160363dbc27218d69570c2b1954bc4c283d4f63",
+      "Depends": "libc6 (>= 2.38), libflac12t64 (>= 1.3.0), libmp3lame0 (>= 3.100), libmpg123-0t64 (>= 1.28.0), libogg0 (>= 1.3.0), libopus0 (>= 1.1), libvorbis0a (>= 1.2.3), libvorbisenc2 (>= 1.1.2)",
+      "Pre-Depends": "",
+      "OriginIndex": "noble-updates-main-amd64-Packages.gz"
+    },
+    {
+      "Package": "libssh-4",
+      "Version": "0.10.6-2ubuntu0.6",
+      "Architecture": "amd64",
+      "Source": "libssh",
+      "Filename": "pool/main/libs/libssh/libssh-4_0.10.6-2ubuntu0.6_amd64.deb",
+      "Size": "191214",
+      "SHA256": "f9b019abe7ccae2d618108305f2f14eec8e52377623cbee1bcb11494a93156e2",
+      "Depends": "libc6 (>= 2.33), libgssapi-krb5-2 (>= 1.17), libssl3t64 (>= 3.0.0), zlib1g (>= 1:1.1.4)",
+      "Pre-Depends": "",
+      "OriginIndex": "noble-updates-main-amd64-Packages.gz"
+    },
+    {
+      "Package": "libvorbis0a",
+      "Version": "1.3.7-1build3",
+      "Architecture": "amd64",
+      "Source": "libvorbis",
+      "Filename": "pool/main/libv/libvorbis/libvorbis0a_1.3.7-1build3_amd64.deb",
+      "Size": "97554",
+      "SHA256": "d704ac0a5dd7a9797a2f2dc86fc8333c9973023b98b3510dcd2f1cc00da3624d",
+      "Depends": "libc6 (>= 2.29), libogg0 (>= 1.1.0)",
+      "Pre-Depends": "",
+      "OriginIndex": "noble-main-amd64-Packages.gz"
+    },
+    {
+      "Package": "libvorbisenc2",
+      "Version": "1.3.7-1build3",
+      "Architecture": "amd64",
+      "Source": "libvorbis",
+      "Filename": "pool/main/libv/libvorbis/libvorbisenc2_1.3.7-1build3_amd64.deb",
+      "Size": "80818",
+      "SHA256": "866c561fe81d4430a48c820f4e62f3cd138f4c8c7664f9203f02c1ced2eb55d4",
+      "Depends": "libc6 (>= 2.4), libvorbis0a (= 1.3.7-1build3)",
+      "Pre-Depends": "",
+      "OriginIndex": "noble-main-amd64-Packages.gz"
+    }
+  ]
+}

@@ -14,7 +14,7 @@ import stat
 import tempfile
 from datetime import datetime, timezone
 from typing import BinaryIO, Callable
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
@@ -24,6 +24,9 @@ LOCK_PATH = ROOT / "packaging/linux/postgresql-libpq-noble-runtime-lock.json"
 BUILD_SUPPLEMENT_LOCK_PATH = ROOT / "packaging/linux/postgresql-libpq-noble-build-supplement-lock.json"
 ARCHIVE_BASE = "https://archive.ubuntu.com/ubuntu/"
 ARCHIVE_HOST = "archive.ubuntu.com"
+SNAPSHOT_BASE = "https://snapshot.ubuntu.com/ubuntu/20261103T180000Z/"
+SNAPSHOT_HOST = "snapshot.ubuntu.com"
+ALLOWED_ARCHIVE_HOSTS = frozenset({ARCHIVE_HOST, SNAPSHOT_HOST})
 EXPECTED_ROOT = "libpq5=16.15-0ubuntu0.24.04.1"
 EXPECTED_SUPPLEMENT_ROOT = "libc6-dev=2.39-0ubuntu8.9"
 EXPECTED_ORIGIN_INDEXES = (
@@ -329,6 +332,45 @@ def _stream_checked(source: BinaryIO, destination: Path, expected_size: int, exp
         raise StageError("package size or SHA-256 differs from the reviewed lock")
 
 
+def _fetch_from_ubuntu(
+    rel_filename: str,
+    temp: Path,
+    size: int,
+    expected_hash: str,
+    opener: Callable,
+) -> tuple[str, str]:
+    """Fetch one locked .deb from archive.ubuntu.com or pinned snapshot."""
+    candidates = (
+        ("canonical_archive_download", ARCHIVE_BASE + rel_filename),
+        ("canonical_snapshot_download", SNAPSHOT_BASE + rel_filename),
+    )
+    last_error: Exception | None = None
+    for idx, (source_kind, url) in enumerate(candidates):
+        request = Request(
+            url, headers={"User-Agent": "airunner-libpq-input-stager/1"}
+        )
+        try:
+            with opener(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+                final_url = urlparse(response.geturl())
+                if (
+                    final_url.scheme != "https"
+                    or final_url.hostname not in ALLOWED_ARCHIVE_HOSTS
+                ):
+                    raise StageError(
+                        "Ubuntu package download redirected outside "
+                        "the pinned archive host"
+                    )
+                _stream_checked(response, temp, size, expected_hash)
+            return source_kind, url
+        except HTTPError as exc:
+            last_error = exc
+            if exc.code == 404 and idx + 1 < len(candidates):
+                temp.unlink(missing_ok=True)
+                continue
+            raise
+    raise StageError(f"failed to fetch reviewed package: {last_error}")
+
+
 def _stage_one(package: dict, deb_dir: Path, cache_dir: Path | None,
                opener: Callable = urlopen) -> dict:
     filename = _safe_filename(package["Filename"]).name
@@ -349,22 +391,18 @@ def _stage_one(package: dict, deb_dir: Path, cache_dir: Path | None,
         source_kind = "verified_private_cache"
         source_url = None
     else:
-        url = ARCHIVE_BASE + package["Filename"]
-        request = Request(url, headers={"User-Agent": "airunner-libpq-input-stager/1"})
         temp = deb_dir / f".{filename}.partial"
         try:
-            with opener(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-                final_url = urlparse(response.geturl())
-                if final_url.scheme != "https" or final_url.hostname != ARCHIVE_HOST:
-                    raise StageError("Ubuntu package download redirected outside the pinned archive host")
-                _stream_checked(response, temp, size, expected_hash)
-                os.replace(temp, destination)
+            source_kind, source_url = _fetch_from_ubuntu(
+                package["Filename"], temp, size, expected_hash, opener
+            )
+            os.replace(temp, destination)
         except (OSError, URLError, TimeoutError) as exc:
-            raise StageError(f"failed to fetch reviewed package {package['Package']}: {exc}") from exc
+            raise StageError(
+                f"failed to fetch reviewed package {package['Package']}: {exc}"
+            ) from exc
         finally:
             temp.unlink(missing_ok=True)
-        source_kind = "canonical_archive_download"
-        source_url = url
     return {
         "package": package["Package"],
         "version": package["Version"],

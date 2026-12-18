@@ -326,8 +326,11 @@ def test_docker_release_uses_hash_checked_local_closure_without_glibc_overlay():
     assert "--kind build-supplement" in workflow
     assert "source=postgresql,target=/tmp/release-inputs/postgresql,ro" in dockerfile
     assert "source=postgresql-build-supplement,target=/tmp/release-inputs/postgresql-build-supplement,ro" in dockerfile
-    assert dockerfile.index("sha256sum -c SHA256SUMS") < dockerfile.index("apt-get install -y $packages")
-    assert dockerfile.index("sha256sum -c SHA256SUMS", dockerfile.index("apt-get install -y $packages")) < dockerfile.index("xargs -r apt-get")
+    assert "source=os-runtime,target=/tmp/release-inputs/os-runtime,ro" in dockerfile
+    assert "source=python-standalone,target=/tmp/release-inputs/python-standalone,ro" in dockerfile
+    assert "apt-get install -y $packages" not in dockerfile
+    assert "ppa:deadsnakes/ppa" not in dockerfile
+    assert dockerfile.index("sha256sum -c SHA256SUMS") < dockerfile.index("xargs -r apt-get")
     assert "--network=none" in dockerfile
     assert 'cp "$repo"/debs/*.deb /var/cache/apt/archives/' in dockerfile
     assert 'metadata="$(dpkg-deb -f "$deb")"' in dockerfile
@@ -346,3 +349,31 @@ def test_docker_release_uses_hash_checked_local_closure_without_glibc_overlay():
     lock = json.loads((root / "packaging/linux/postgresql-libpq-noble-runtime-lock.json").read_text())
     packages = {package["Package"] for package in lock["packages"]}
     assert {"libpq5", "libssl3t64", "libldap2", "libsasl2-2"} <= packages
+
+
+def test_stage_falls_back_to_ubuntu_snapshot_on_404(tmp_path):
+    from urllib.error import HTTPError
+
+    lock, payloads = _lock_and_payloads()
+    lock_path = tmp_path / "lock.json"
+    _write_lock(lock_path, lock)
+    seen_hosts: set[str] = set()
+
+    def fake_open(request, timeout=30):
+        url = request.full_url
+        if "archive.ubuntu.com" in url:
+            seen_hosts.add("archive.ubuntu.com")
+            raise HTTPError(url, 404, "Not Found", {}, None)
+        seen_hosts.add("snapshot.ubuntu.com")
+        filename = url.rsplit("/", 1)[-1]
+        return _Response(payloads[filename], url)
+
+    receipt = stager.stage(
+        tmp_path / "snap-stage", opener=fake_open, lock_path=lock_path
+    )
+    assert receipt["package_count"] == 24
+    assert seen_hosts == {"archive.ubuntu.com", "snapshot.ubuntu.com"}
+    assert all(
+        item["source"] == "canonical_snapshot_download"
+        for item in receipt["packages"]
+    )

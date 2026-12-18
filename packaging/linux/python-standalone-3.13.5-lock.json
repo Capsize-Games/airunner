@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "kind": "python-standalone",
+  "purpose": "Hash-pinned standalone CPython 3.13.5 runtime for the headless Docker image, replacing the mutable ppa:deadsnakes/ppa apt origin (issue #2449).",
+  "python_version": "3.13.5",
+  "release_tag": "20250712",
+  "release_url": "https://github.com/astral-sh/python-build-standalone/releases/tag/20250712",
+  "filename": "cpython-3.13.5+20250712-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+  "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20250712/cpython-3.13.5%2B20250712-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+  "sha256": "e42827755c227d3ea31b0c887230db1cd411e8bddf84f16341a989de2d352c51",
+  "size_bytes": 35449370,
+  "license": "PSF-2.0 (with bundled CPython third-party licenses in lib/python3.13/LICENSE.txt)",
+  "expected_files": [
+    "python/bin/python3.13",
+    "python/include/python3.13/Python.h",
+    "python/lib/python3.13/LICENSE.txt"
+  ]
+}
