@@ -1,3 +1,22 @@
+airunner (6.1.29-1) unstable; urgency=medium
+
+  * Forward img2img/inpaint fields (pipeline, strength, image_b64, mask_b64)
+    in SidecarArtClient (#2122).
+  * Preserve JSON Schema enums/bounds, validate declared tool names, and use
+    a flat two-level JSON tool-call format with legacy nested parser
+    compatibility for OpenAI tool calling (#2149).
+  * Offload blocking Whisper transcription calls via asyncio.to_thread so
+    /health remains responsive during CPU STT inference (#2148).
+  * Lock the offline Ubuntu 24.04 Docker OS closure and standalone Python
+    3.13.5 runtime with canonical snapshot.ubuntu.com 404 fallback, removing
+    mutable apt-get and ppa:deadsnakes/ppa from Dockerfile (#2449, #2448,
+    #2446).
+  * Align runtime dependency notice manifests and sdist-verified license
+    supplements with public kornia-rs, nvidia-nvshmem-cu12, primp 2.0.1, and
+    tokenizers 0.23.1 pins (#2449).
+
+ -- Capsize LLC <contact@capsizegames.com>  Fri, 18 Dec 2026 05:33:00 -0700
+
 airunner (6.1.28-1) unstable; urgency=medium
 
   * Remediate all 22 open CodeQL alerts (path-injection, emoji regex range,
