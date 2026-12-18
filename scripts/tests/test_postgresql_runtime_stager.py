@@ -353,6 +353,7 @@ def test_docker_release_uses_hash_checked_local_closure_without_glibc_overlay():
 
 def test_stage_falls_back_to_ubuntu_snapshot_on_404(tmp_path):
     from urllib.error import HTTPError
+    from urllib.parse import urlparse
 
     lock, payloads = _lock_and_payloads()
     lock_path = tmp_path / "lock.json"
@@ -361,10 +362,11 @@ def test_stage_falls_back_to_ubuntu_snapshot_on_404(tmp_path):
 
     def fake_open(request, timeout=30):
         url = request.full_url
-        if "archive.ubuntu.com" in url:
-            seen_hosts.add("archive.ubuntu.com")
+        host = urlparse(url).hostname or ""
+        if host == "archive.ubuntu.com":
+            seen_hosts.add(host)
             raise HTTPError(url, 404, "Not Found", {}, None)
-        seen_hosts.add("snapshot.ubuntu.com")
+        seen_hosts.add(host)
         filename = url.rsplit("/", 1)[-1]
         return _Response(payloads[filename], url)
 

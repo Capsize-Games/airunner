@@ -7,6 +7,7 @@ import io
 import json
 from pathlib import Path
 from urllib.error import HTTPError
+from urllib.parse import urlparse
 
 import pytest
 
@@ -84,7 +85,7 @@ def test_stage_os_runtime_uses_snapshot_fallback_on_404(
     def fake_open(req, timeout=60):
         url = req.full_url
         seen_urls.append(url)
-        if "archive.ubuntu.com" in url:
+        if urlparse(url).hostname == "archive.ubuntu.com":
             raise HTTPError(url, 404, "Not Found", {}, None)
         return _FakeResponse(payload, url)
 
@@ -93,7 +94,9 @@ def test_stage_os_runtime_uses_snapshot_fallback_on_404(
         out, opener=fake_open, lock_path=lock_path
     )
     assert receipt["package_count"] == 1
-    assert any("snapshot.ubuntu.com" in u for u in seen_urls)
+    assert any(
+        urlparse(u).hostname == "snapshot.ubuntu.com" for u in seen_urls
+    )
     deb_path = out / "debs/curl_8.5.0-2ubuntu10.17_amd64.deb"
     assert deb_path.read_bytes() == payload
     assert (out / "SHA256SUMS").is_file()
