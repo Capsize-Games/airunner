@@ -1,0 +1,22 @@
+{
+  "distribution": "tokenizers",
+  "version": "0.23.1",
+  "exact_pin": "tokenizers==0.23.1",
+  "license_source": "hash-verified PyPI source distribution; texts copied byte-for-byte",
+  "source_distribution": {
+    "filename": "tokenizers-0.23.1.tar.gz",
+    "sha256": "1feeeadf865a7915adc25445dea30e9933e593c31bb96c277cee36de227c8bfa"
+  },
+  "selected_wheel": {
+    "filename": "tokenizers-0.23.1-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+    "sha256": "5075b405006415ea148a992d093699c66eb01952bf59f4d5727089a98bda45a4"
+  },
+  "files": [
+    {
+      "path": "packaging/licenses/tokenizers-0.23.1-supplement/tokenizers--LICENSE",
+      "source_archive_path": "tokenizers-0.23.1/tokenizers/LICENSE",
+      "size_bytes": 11357,
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    }
+  ]
+}

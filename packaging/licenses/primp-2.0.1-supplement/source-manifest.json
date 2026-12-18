@@ -1,0 +1,52 @@
+{
+  "distribution": "primp",
+  "version": "2.0.1",
+  "exact_pin": "primp==2.0.1",
+  "license_source": "hash-verified PyPI source distribution; texts copied byte-for-byte",
+  "source_distribution": {
+    "filename": "primp-2.0.1.tar.gz",
+    "sha256": "82ba17b077bef19a189d9ec8d77ca632496cb444e0f4fa37e27e90041cf0da8f"
+  },
+  "selected_wheel": {
+    "filename": "primp-2.0.1-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+    "sha256": "9a7be373adfded677a9092ae2743873d5c8a9573148d617a189d26715f7d8ea5"
+  },
+  "files": [
+    {
+      "path": "packaging/licenses/primp-2.0.1-supplement/crates--primp--LICENSE",
+      "source_archive_path": "primp-2.0.1/crates/primp/LICENSE",
+      "size_bytes": 1063,
+      "sha256": "64f0fdb426abd21f75b48e2ff93b9976b8c374bab3538af33d3c6d3f7c7efae7"
+    },
+    {
+      "path": "packaging/licenses/primp-2.0.1-supplement/crates--primp-h2--LICENSE",
+      "source_archive_path": "primp-2.0.1/crates/primp-h2/LICENSE",
+      "size_bytes": 1054,
+      "sha256": "b21623012e6c453d944b0342c515b631cfcbf30704c2621b291526b69c10724d"
+    },
+    {
+      "path": "packaging/licenses/primp-2.0.1-supplement/crates--primp-rustls--rustls--LICENSE",
+      "source_archive_path": "primp-2.0.1/crates/primp-rustls/rustls/LICENSE",
+      "size_bytes": 286,
+      "sha256": "d75967ce788187f83c3bd3328210974acfc443d4dc44909f1d7e34f21623a0c6"
+    },
+    {
+      "path": "packaging/licenses/primp-2.0.1-supplement/crates--primp-rustls--rustls--LICENSE-APACHE",
+      "source_archive_path": "primp-2.0.1/crates/primp-rustls/rustls/LICENSE-APACHE",
+      "size_bytes": 10847,
+      "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+    },
+    {
+      "path": "packaging/licenses/primp-2.0.1-supplement/crates--primp-rustls--rustls--LICENSE-ISC",
+      "source_archive_path": "primp-2.0.1/crates/primp-rustls/rustls/LICENSE-ISC",
+      "size_bytes": 775,
+      "sha256": "7cfafc877eccc46c0e346ccbaa5c51bb6b894d2b818e617d970211e232785ad4"
+    },
+    {
+      "path": "packaging/licenses/primp-2.0.1-supplement/crates--primp-rustls--rustls--LICENSE-MIT",
+      "source_archive_path": "primp-2.0.1/crates/primp-rustls/rustls/LICENSE-MIT",
+      "size_bytes": 1082,
+      "sha256": "709e3175b4212f7b13aa93971c9f62ff8c69ec45ad8c6532a7e0c41d7a7d6f8c"
+    }
+  ]
+}
