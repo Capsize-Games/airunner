@@ -489,7 +489,7 @@ def test_remote_tag_containment_uses_default_branch_as_compare_base(
 
 def test_signed_metadata_digest_and_debian_index_are_parsed_strictly() -> None:
     """Signed InRelease index identity and package stanza checks are exact."""
-    package_path = "stable/main/binary-amd64/Packages.gz"
+    package_path = "main/binary-amd64/Packages.gz"
     signed = (
         "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\n"
         "Suite: stable\nSHA256:\n"
@@ -505,7 +505,7 @@ def test_signed_metadata_digest_and_debian_index_are_parsed_strictly() -> None:
     records = publisher._parse_packages(gzip.compress(index))
     assert records[("airunner", "6.1.9-1")]["Architecture"] == "amd64"
     with pytest.raises(publisher.PublisherError):
-        publisher._signed_hash(signed, "stable/main/binary-amd64/Release")
+        publisher._signed_hash(signed, "main/binary-amd64/Release")
 
 
 def _transaction_config(tmp_path: Path) -> publisher.Config:
@@ -987,3 +987,59 @@ def test_download_candidate_stops_after_newest_verified_release(
     assert actual_manifest["version"] == "6.1.29-1"
     assert deb.read_bytes() == new_bytes
     assert not any("8001" in url for url in seen_urls)
+
+
+def test_live_metadata_matches_uses_suite_relative_inrelease_index_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """InRelease lists suite-relative index paths without repeating suite."""
+    config = _transaction_config(tmp_path)
+    config.work_dir.mkdir(parents=True, exist_ok=True)
+    deb_bytes = b"live-deb-payload\n"
+    deb_sha = hashlib.sha256(deb_bytes).hexdigest()
+    packages_gz = gzip.compress(
+        (
+            "Package: airunner\nVersion: 6.1.29-1\nArchitecture: amd64\n"
+            "Filename: pool/main/a/airunner/airunner_6.1.29-1_amd64.deb\n"
+            f"SHA256: {deb_sha}\nSize: {len(deb_bytes)}\n"
+        ).encode("utf-8")
+    )
+    packages_sha = hashlib.sha256(packages_gz).hexdigest()
+    inrelease = (
+        "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\n"
+        "Suite: stable\nSHA256:\n"
+        f" {packages_sha} {len(packages_gz)} main/binary-amd64/Packages.gz\n"
+        "-----BEGIN PGP SIGNATURE-----\nfixture\n"
+    ).encode("utf-8")
+    responses = {
+        f"{config.apt_base_url}/dists/stable/InRelease": inrelease,
+        f"{config.apt_base_url}/dists/stable/main/binary-amd64/Packages.gz": packages_gz,
+        f"{config.apt_base_url}/pool/main/a/airunner/airunner_6.1.29-1_amd64.deb": deb_bytes,
+    }
+
+    class _FakeResp:
+        def __init__(self, payload: bytes) -> None:
+            self._payload = payload
+
+        def read(self, _n: int = -1) -> bytes:
+            return self._payload
+
+        def __enter__(self) -> _FakeResp:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+    monkeypatch.setattr(
+        publisher,
+        "_open_https",
+        lambda req, **_kw: _FakeResp(responses[req.full_url]),
+    )
+    monkeypatch.setattr(publisher, "_run", lambda *_a, **_kw: "")
+
+    manifest = {
+        "version": "6.1.29-1",
+        "sha256": deb_sha,
+        "size": len(deb_bytes),
+    }
+    assert publisher._live_metadata_matches(config, manifest) is True

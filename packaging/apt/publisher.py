@@ -931,10 +931,12 @@ def _live_metadata_matches(config: Config, manifest: dict[str, Any]) -> bool:
         inrelease_path = config.work_dir / "live-InRelease"
         inrelease_path.write_bytes(inrelease)
         _run(["gpgv", "--keyring", str(config.public_key_file), str(inrelease_path)], timeout=20)
-        index_path = f"{config.suite}/main/binary-amd64/Packages.gz"
-        expected_index_sha, expected_index_size = _signed_hash(inrelease, index_path)
+        relative_index = "main/binary-amd64/Packages.gz"
+        expected_index_sha, expected_index_size = _signed_hash(
+            inrelease, relative_index
+        )
         packages_request = Request(
-            f"{config.apt_base_url}/dists/{index_path}",
+            f"{config.apt_base_url}/dists/{config.suite}/{relative_index}",
             headers={"Cache-Control": "no-cache", "User-Agent": "airunner-apt-publisher"},
         )
         with _open_https(packages_request, origins={origin}, timeout=20) as response:
