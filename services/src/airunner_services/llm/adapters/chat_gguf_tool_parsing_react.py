@@ -102,11 +102,22 @@ def _unwrap_double_braces(normalized: str) -> str:
 
 def _balance_react_braces(normalized: str) -> str:
     """Fix one-sided doubled braces around a JSON payload."""
+    if _is_valid_json(normalized):
+        return normalized
     if normalized.startswith("{") and normalized.endswith("}}"):
         return normalized[:-1]
     if normalized.startswith("{{") and normalized.endswith("}"):
         return normalized[1:]
     return normalized
+
+
+def _is_valid_json(normalized: str) -> bool:
+    """Return True when the payload already parses as JSON."""
+    try:
+        json.loads(normalized, strict=False)
+    except json.JSONDecodeError:
+        return False
+    return True
 
 
 def _is_json_object(normalized: str) -> bool:
