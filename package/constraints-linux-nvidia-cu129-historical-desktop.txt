@@ -4661,9 +4661,9 @@ scipy==1.18.1 \
     #   scikit-learn
     #   sentence-transformers
     # from https://pypi.org/simple
-scrapy==2.14.2 \
-    --hash=sha256:23bf5d37503ad16973bd09604b9c36249bd4bbc282c48ddedbf58105d4639337 \
-    --hash=sha256:dc6ddf6e1601fc6c50191d2e4d4a65497e37c4b848f542f21c9278a55f86af42
+scrapy==2.20.0 \
+    --hash=sha256:27af677573787a15800332f1998b3e05c48eb06f0e02c1702542e71ccd327b1a \
+    --hash=sha256:e425ff161422de4916206cef4381ac31a5df50c47fab39ad16d9c7551597dd47
     # via airunner-services
     # from https://pypi.org/simple
 send2trash==2.1.0 \
