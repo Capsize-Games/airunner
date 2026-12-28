@@ -248,8 +248,10 @@ nvidia-cuda-nvrtc-cu12==12.9.86 \
     --hash=sha256:210cf05005a447e29214e9ce50851e83fc5f4358df8b453155d5e1918094dcb4
 nvidia-cuda-runtime-cu12==12.9.79 \
     --hash=sha256:25bba2dfb01d48a9b59ca474a1ac43c6ebf7011f1b0b8cc44f54eb6ac48a96c3
-nvidia-cudnn-cu12==9.20.0.48 \
-    --hash=sha256:7d7479e1321c7a039b33827f0247791ee1be091759032c1f66a287c4a643396a
+nvidia-cudnn-cu12==9.29.0.40 \
+    --hash=sha256:39ebddf6846e0a7db26fc22ce19388dfd668985ebe1f416c385f6fa1bbdf1bc7 \
+    --hash=sha256:69e3b98a4307d9981cdb9503e252a9c7d1d760ded838b5728db98b714ba97088 \
+    --hash=sha256:d9b9184290e7f9997bcd7ccaef4e992f7f736e0717755bbd6002afac611e97aa
 nvidia-cufft-cu12==11.4.1.4 \
     --hash=sha256:c67884f2a7d276b4b80eb56a79322a95df592ae5e765cf1243693365ccab4e28
 nvidia-cufile-cu12==1.14.1.1 \

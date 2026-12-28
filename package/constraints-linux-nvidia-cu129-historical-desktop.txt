@@ -2966,10 +2966,10 @@ nvidia-cuda-runtime-cu12==12.9.79 \
     #   airunner-services
     #   cuda-toolkit
     # from https://download.pytorch.org/whl/cu129
-nvidia-cudnn-cu12==9.20.0.48 \
-    --hash=sha256:7d7479e1321c7a039b33827f0247791ee1be091759032c1f66a287c4a643396a \
-    --hash=sha256:9cac47d5be5e5d84f53358fa688d41f2ae35e9a920c0e3eeb48bce4ada5460d9 \
-    --hash=sha256:d9da9c15344323afae571751393552652c52486eab0b886530997bef664e29de
+nvidia-cudnn-cu12==9.29.0.40 \
+    --hash=sha256:39ebddf6846e0a7db26fc22ce19388dfd668985ebe1f416c385f6fa1bbdf1bc7 \
+    --hash=sha256:69e3b98a4307d9981cdb9503e252a9c7d1d760ded838b5728db98b714ba97088 \
+    --hash=sha256:d9b9184290e7f9997bcd7ccaef4e992f7f736e0717755bbd6002afac611e97aa
     # via torch
     # from https://download.pytorch.org/whl/cu129
 nvidia-cufft-cu12==11.4.1.4 \
