@@ -15,6 +15,7 @@ from airunner_services.llm.tools.research_validation_tools_helpers import (
 from airunner_common.settings import AIRUNNER_LOG_LEVEL
 from airunner_services.downloads.policy import (
 	is_duckduckgo_allowed,
+	is_searchapi_allowed,
 	is_webrouter_allowed,
 )
 from airunner_services.utils.application.get_logger import get_logger
@@ -31,9 +32,11 @@ _cooldown_lock = threading.Lock()
 
 # Local setting that picks the web search backend for search_web.
 # "duckduckgo" (default) or "webrouter" (opt-in, keyless; also needs the
-# privacy/allow_webrouter switch and the optional "webrouter" extra).
+# privacy/allow_webrouter switch and the optional "webrouter" extra) or
+# "searchapi" (opt-in; also needs the privacy/allow_searchapi switch and the
+# SEARCHAPI_API_KEY environment variable).
 WEB_SEARCH_PROVIDER_KEY = "search/web_provider"
-_WEB_SEARCH_PROVIDERS = ("duckduckgo", "webrouter")
+_WEB_SEARCH_PROVIDERS = ("duckduckgo", "searchapi", "webrouter")
 
 
 def _respect_search_cooldown(search_label: str) -> None:
@@ -117,6 +120,18 @@ def _web_search_provider() -> str:
 	return value if value in _WEB_SEARCH_PROVIDERS else "duckduckgo"
 
 
+def _searchapi_web_results(query: str, num_results: int = 10) -> list[dict]:
+	"""Return Google web results from SearchApi for one query."""
+	from airunner_services.tools.search_providers.searchapi_provider import (
+		SearchApiProvider,
+	)
+
+	provider = SearchApiProvider()
+	return _run_provider_coro(
+		lambda: provider.search(query, num_results=num_results)
+	)
+
+
 def _webrouter_web_results(query: str, num_results: int = 10) -> list[dict]:
 	"""Return keyless WebRouter web results for one query."""
 	from airunner_services.tools.search_providers.webrouter_provider import (
@@ -196,6 +211,8 @@ def _web_search_allowed(provider: str) -> bool:
 	"""Return whether the chosen web search backend may be contacted."""
 	if provider == "webrouter":
 		return is_webrouter_allowed()
+	if provider == "searchapi":
+		return is_searchapi_allowed()
 	return is_duckduckgo_allowed()
 
 
@@ -203,6 +220,8 @@ def _web_search_fetcher(provider: str):
 	"""Return the results function of the chosen web search backend."""
 	if provider == "webrouter":
 		return _webrouter_web_results
+	if provider == "searchapi":
+		return _searchapi_web_results
 	return _duckduckgo_web_results
 
 

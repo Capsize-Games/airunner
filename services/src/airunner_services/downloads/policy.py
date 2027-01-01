@@ -16,6 +16,7 @@ SERVICE_OPENMETEO_KEY = "privacy/allow_openmeteo"
 SERVICE_OPENROUTER_KEY = "privacy/allow_openrouter"
 SERVICE_OPENAI_KEY = "privacy/allow_openai"
 SERVICE_WEBROUTER_KEY = "privacy/allow_webrouter"
+SERVICE_SEARCHAPI_KEY = "privacy/allow_searchapi"
 
 SERVICE_POLICY_KEYS = (
     SERVICE_HUGGINGFACE_KEY,
@@ -25,6 +26,7 @@ SERVICE_POLICY_KEYS = (
     SERVICE_OPENROUTER_KEY,
     SERVICE_OPENAI_KEY,
     SERVICE_WEBROUTER_KEY,
+    SERVICE_SEARCHAPI_KEY,
 )
 
 _SERVICE_DEFAULTS = {
@@ -34,6 +36,7 @@ _SERVICE_DEFAULTS = {
     SERVICE_OPENAI_KEY: True,
     SERVICE_OPENMETEO_KEY: False,
     SERVICE_OPENROUTER_KEY: True,
+    SERVICE_SEARCHAPI_KEY: False,
     SERVICE_WEBROUTER_KEY: False,
 }
 
@@ -106,6 +109,11 @@ def is_webrouter_allowed() -> bool:
     return is_service_allowed(SERVICE_WEBROUTER_KEY)
 
 
+def is_searchapi_allowed() -> bool:
+    """Return whether SearchApi search is allowed (off by default)."""
+    return is_service_allowed(SERVICE_SEARCHAPI_KEY)
+
+
 def is_openmeteo_allowed() -> bool:
     """Return whether Open-Meteo weather access is allowed."""
     return is_service_allowed(SERVICE_OPENMETEO_KEY)
@@ -130,6 +138,7 @@ __all__ = [
     "SERVICE_OPENMETEO_KEY",
     "SERVICE_OPENROUTER_KEY",
     "SERVICE_POLICY_KEYS",
+    "SERVICE_SEARCHAPI_KEY",
     "SERVICE_WEBROUTER_KEY",
     "is_civitai_allowed",
     "is_duckduckgo_allowed",
@@ -137,6 +146,7 @@ __all__ = [
     "is_openai_allowed",
     "is_openmeteo_allowed",
     "is_openrouter_allowed",
+    "is_searchapi_allowed",
     "is_service_allowed",
     "is_webrouter_allowed",
     "privacy_consent_shown",
