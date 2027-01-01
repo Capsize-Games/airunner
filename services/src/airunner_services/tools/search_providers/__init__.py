@@ -13,6 +13,7 @@ __all__ = [
     "BaseSearchProvider",
     "ArxivProvider",
     "DuckDuckGoProvider",
+    "SearchApiProvider",
     "WebRouterProvider",
 ]
 
@@ -28,6 +29,10 @@ _LAZY_EXPORTS = {
     "DuckDuckGoProvider": (
         "airunner_services.tools.search_providers.duckduckgo_provider",
         "DuckDuckGoProvider",
+    ),
+    "SearchApiProvider": (
+        "airunner_services.tools.search_providers.searchapi_provider",
+        "SearchApiProvider",
     ),
     "WebRouterProvider": (
         "airunner_services.tools.search_providers.webrouter_provider",
